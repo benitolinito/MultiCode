@@ -11,3 +11,4 @@ export { agentVersionContracts, checkAgentVersion } from "./versions.js";
 export type { AgentVersionCheck, AgentVersionStatus } from "./versions.js";
 export { killProcessTree, resolveWindowsCommand, windowsLaunch } from "./windows-spawn.js";
 export type { KillableProcess, TaskkillSpawn, WindowsFileAccess, WindowsLaunch } from "./windows-spawn.js";
+export { claudeProjectDirectory, claudeProjectKey, claudeTranscriptPaths, exportClaudeTranscript, installClaudeTranscript, type ClaudeTranscript, type ClaudeTranscriptFile } from "./claude-transcript.js";

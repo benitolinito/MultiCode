@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseHostCommand, pullRequestHiddenCharactersWarning, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
-import { discardUsage, executeHostCommand, parseSlashCommand, renderForTerminal, rewindUsage, usageLines, type HostEngine } from "./host-commands.js";
+import { discardUsage, executeHostCommand, handoffUsage, parseSlashCommand, renderForTerminal, rewindUsage, usageLines, type HostEngine } from "./host-commands.js";
 
 const participant = (id: string, name: string, capabilities: RoomParticipant["capabilities"] = ["viewer"]) => ({ id, name, capabilities }) as RoomParticipant;
 const usage = { usage: [], promptLimit: null };
@@ -37,6 +37,8 @@ function fakeEngine(people: RoomParticipant[] = []) {
     end: record("end", Promise.resolve({ ending: true as const })),
     previewPullRequest: record("previewPullRequest", Promise.resolve({ title: "T", base: "main", body: "B", commitMessage: "C", previewId: "id" })),
     openPullRequest: record("openPullRequest", Promise.resolve({ branch: "b", base: "main", files: 1, additions: 2, deletions: 0 })),
+    transfer: record("transfer", Promise.resolve({ offered: true as const, participant: "Grace" })),
+    cancelTransfer: record("cancelTransfer", { cancelled: true }),
   };
   return { engine, calls };
 }
@@ -57,6 +59,12 @@ describe("parseSlashCommand", () => {
     ["/discard", { error: discardUsage }],
     ["/discarded is a word", { prompt: "/discarded is a word" }],
     ["/end", { command: { type: "end" } }],
+    ["/handoff Grace full", { command: { type: "transfer", participant: "Grace", conversation: "transcript" } }],
+    ["/handoff Grace Hopper summary", { command: { type: "transfer", participant: "Grace Hopper", conversation: "summary" } }],
+    ["/handoff cancel", { command: { type: "transfer-cancel" } }],
+    ["/handoff Grace", { error: handoffUsage }],
+    ["/handoff", { error: handoffUsage }],
+    ["/handoffs are fun", { prompt: "/handoffs are fun" }],
     ["/viewer-invite", { command: { type: "viewer-invite", action: "share" } }],
     ["/viewer-invite patches", { command: { type: "viewer-invite", action: "share-patches" } }],
     ["/viewer-invite stop", { command: { type: "viewer-invite", action: "stop" } }],
@@ -133,6 +141,8 @@ describe("executeHostCommand", () => {
     [{ type: "pr", title: "T" }, "openPullRequest", [{ title: "T", draft: true }]],
     [{ type: "pr", draft: false }, "openPullRequest", [{ draft: false }]],
     [{ type: "end" }, "end", []],
+    [{ type: "transfer", participant: "Grace", conversation: "summary" }, "transfer", ["Grace", "summary"]],
+    [{ type: "transfer-cancel" }, "cancelTransfer", []],
   ])("runs %j with one engine call", async (command, name, args) => {
     const { engine, calls } = fakeEngine();
     await executeHostCommand(engine, command);

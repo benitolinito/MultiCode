@@ -1,6 +1,6 @@
 import { Socket } from "node:net";
 import { z } from "zod";
-import { imageMatchesType, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, sessionStatusFdEnv, type AgentConfig, type PromptImage, type RoomParticipant, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { imageMatchesType, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, sessionStatusFdEnv, type AgentConfig, type PromptImage, type RoomParticipant, type RoomServerMessage, type SessionStatusEvent, type TransferOffer } from "@multicode/protocol";
 
 /**
  * The interactive terminal UI runs each room in a child process. The child
@@ -22,7 +22,14 @@ export type UiEvent =
   | { kind: "connection"; state: ConnectionState }
   | { kind: "hosting"; self: RoomParticipant; roomCode: string; agentConfig?: AgentConfig }
   /** `command` holds no secret; `invite` (the token, or a direct room's URL) is pasted when it asks. */
-  | { kind: "invite"; token: string; command: string; invite: string; relayUrl?: string; localOnly?: boolean };
+  | { kind: "invite"; token: string; command: string; invite: string; relayUrl?: string; localOnly?: boolean }
+  /**
+   * A room handoff offered to this participant: `offered` until they answer or it ends (`cleared`); `hosting` once the
+   * room is in place here, for the UI to start hosting it; `notice` a line to show.
+   */
+  | { kind: "transfer"; state: "offered"; offer: TransferOffer }
+  | { kind: "transfer"; state: "cleared" | "hosting" }
+  | { kind: "transfer"; state: "notice"; text: string };
 
 /** Room messages that only matter to the workspace sync machinery, never to the transcript. */
 const unrendered = new Set<RoomServerMessage["type"]>([

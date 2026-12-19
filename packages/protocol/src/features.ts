@@ -56,9 +56,11 @@ export function isProtocolCapability(value: string): value is ProtocolCapability
 /**
  * Features a client advertises in `hello.client.features`. `approvalViewV2`: the client's approvalView shows a request's
  * `arguments`, how a command runs (`outsideSandbox`, `background`, `timeoutMs`), and spells hidden characters out
- * (`hiddenCharacters`); the host warns when a client without it becomes a reviewer.
+ * (`hiddenCharacters`); the host warns when a client without it becomes a reviewer. `hostTransfer`: the client can take
+ * the room over as its host (see transfer.ts); a host offers a handoff only to a client that lists it, and only that
+ * client is ever sent the `room.transfer.*` messages. Not in the baseline: only an app that can host sends it.
  */
-export const clientFeature = { decisionDigest: "decision-digest-v1", approvalViewV2: "approval-view-v2" } as const;
+export const clientFeature = { decisionDigest: "decision-digest-v1", approvalViewV2: "approval-view-v2", hostTransfer: "host-transfer-v1" } as const;
 /** Features every RoomClient supports. Per-app features stay with each app. */
 export const baselineClientFeatures: readonly string[] = [clientFeature.decisionDigest, clientFeature.approvalViewV2];
 

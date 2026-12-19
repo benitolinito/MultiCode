@@ -4,7 +4,7 @@ import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@mult
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, parseSpendLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
 import { workspaceActionText } from "@multicode/protocol/room-reducer";
 import type { WorkspaceActionAppliedEvent, AgentAdapter, AgentInputAnswers, ConversationRewind, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
-import { closeDirectHostedWorkspace, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
+import { closeDirectHostedWorkspace, createHandoffBundle, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
 import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
@@ -24,6 +24,8 @@ import { RoomSaver } from "./room-saver.js";
 import { resumableForMs, savedAgentModeFields, savedClaudeSandbox, savedConversation, type RoomStateStore, type SavedRoom } from "./room-state.js";
 import { currentRoomStateVersion } from "./room-state-schema.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport, RoomSuperseded } from "./transports.js";
+import { conversationSummary, encodeCommit, encodePackage, handoffNote, takeHandoffNote, type CommitHeader, type HandoffNote } from "./transfer-package.js";
+import { TransferSender, type TransferOutcome } from "./transfer-sender.js";
 
 /** Start the agent in `cwd`, remember its session and show its thread; returns the thread. */
 export async function startAgent(adapter: AgentAdapter, cwd: string, options: { model?: string; effort?: string }, reporter: Pick<HostReporter, "info">): Promise<string> {
@@ -49,7 +51,8 @@ export function stopPlan(pausing: boolean, restored: boolean, running: boolean, 
   return { keep, forget: !keep && (!restored || running || relayConnected) };
 }
 
-type HostedRoomOutcome = "ended" | "paused" | "lost" | "superseded";
+/** `handed-off`: the room went to another participant's machine (see `transfer`). */
+type HostedRoomOutcome = "ended" | "paused" | "lost" | "superseded" | "handed-off";
 export type HostedRoomOptions = HostRoomOptions & {
   agent: AgentProvider;
   /** --legacy-reviewer-invite: mint v1 reviewer invites, which clients that predate v2 understand, for this room. */
@@ -128,6 +131,14 @@ export class HostedRoom implements HostEngine {
   private mirror: MirrorPublisher | undefined;
   private previewWatcher!: AgentPreviewWatcher;
   private workspaceWatcher!: HostWorkspaceWatcher;
+  private authority!: RoomAuthority;
+  private snapshotter!: WorkspaceSnapshotter;
+  /** The handoff under way, and whom it goes to. */
+  private handoff: { sender: TransferSender; participantId: string; name: string } | undefined;
+  /** Set once a handoff's commit is out, which closed the saver; a handoff that fails after it saves again. */
+  private savingStopped = false;
+  /** A room handed to this machine: what its agent is told with the first prompt (see transfer-package.ts). */
+  private arrival: HandoffNote | undefined;
 
   private constructor(private readonly saved: SavedRoom | undefined, private readonly options: HostedRoomOptions, private readonly deps: HostedRoomDeps, private readonly relayUrl: string, private readonly relay: RelayTransport | undefined, private readonly code: string) {
     this.done = new Promise((resolve, reject) => { this.settle = resolve; this.fail = reject; });
@@ -176,11 +187,11 @@ export class HostedRoom implements HostEngine {
     // A resumed room keeps its invites: a v1 secret until the first `--new`, v2 keys whose seeds died with the old process.
     this.reviewer = { ...(saved?.reviewerSecret ? { secret: saved.reviewerSecret } : {}), keys: [...(saved?.reviewerKeys ?? [])] };
     if (!saved) this.mintReviewerInvite(true);
-    const authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hosted.sessionDirectory });
+    const authority = this.authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hosted.sessionDirectory });
     const adapter = this.adapter = await (this.deps.createAdapter ?? ((launch, id) => adapterFor(launch, { roomId: id })))(options, roomId);
     const grants = this.grants = new SessionGrants({ resolveApproval: (requestId, decision, resolve) => adapter.resolveApproval(requestId, decision, resolve), announce: (text) => this.announce(text), warn: reporter.warn });
     // One persistent private index (a disposable cache, removed with the session) for checkpoints and undo snapshots alike.
-    const snapshotter = await WorkspaceSnapshotter.open({ root: workspacePath, indexPath: path.join(hosted.sessionDirectory, "snapshot.index") });
+    const snapshotter = this.snapshotter = await WorkspaceSnapshotter.open({ root: workspacePath, indexPath: path.join(hosted.sessionDirectory, "snapshot.index") });
     const turns = this.turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy, async () => (await snapshotter.capture()).tree);
     if (saved) await restoringPausedRoom(store, saved, () => turns.restore(saved.turns));
     this.threadId = saved?.agent.threadId;
@@ -205,7 +216,7 @@ export class HostedRoom implements HostEngine {
       onChange: (message) => saver.saveSoon(message),
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
-        const text = this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images));
+        const text = this.withArrivalNote(this.withWorkspaceNote(withImageNote(await this.withMentions(workspacePath, prompt, await filePolicy.catch(() => undefined)), prompt, images)));
         await turns.beforePrompt(prompt.participantName);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
@@ -227,7 +238,9 @@ export class HostedRoom implements HostEngine {
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
       onCheckpointRequest: async (participantId, sequence, { windowed, have }) => this.mirror?.bundleFor(participantId, sequence, { windowed, ...(have ? { have } : {}) }),
       onMirrorParticipant: () => this.mirror?.demand(),
+      onTransfer: (participantId, message) => { if (this.handoff?.participantId === participantId) this.handoff.sender.receive(message); },
       onRoomEvent: (message) => {
+        if (message.type === "participant.left" && message.participantId === this.handoff?.participantId) this.handoff.sender.targetLeft();
         this.browserShare?.observe(message);
         reporter.roomEvent?.(message);
       },
@@ -281,6 +294,12 @@ export class HostedRoom implements HostEngine {
     });
     this.relay?.onConnectionChange((state) => { reporter.status({ kind: "relay", state }); reporter.connection(state); });
     this.relay?.onLost((error) => {
+      if (error instanceof RoomSuperseded && this.handoff?.sender.credentialsSent) {
+        this.handoff.sender.takenOver();
+        reporter.info(out.success(`${this.handoff.name} is now hosting room ${code}. This checkout keeps the room's changes; the room carries on from their machine.`));
+        reporter.status({ kind: "resume-failed", reason: `the room was handed to ${this.handoff.name}` });
+        return void this.shutdown("handed-off").catch(() => undefined);
+      }
       if (error instanceof RoomSuperseded) {
         reporter.warn(`Another MultiCode host took over room ${code}; this one is stopping. Its changes stay in the checkout.`);
         reporter.status({ kind: "resume-failed", reason: "another host took over" });
@@ -317,6 +336,7 @@ export class HostedRoom implements HostEngine {
         this.reopening = false;
       }
     }
+    this.arrival = saved ? await takeHandoffNote((this.hosted as DirectHostedWorkspace).sessionDirectory) : undefined;
     this.threadId = await startAgent(this.adapter, this.workspacePath, this.options, reporter);
     // Stopped meanwhile (another host took the room over, say): the agent may have started after stopping stopped it.
     if (this.stopping) { await this.adapter.stop(); return; }
@@ -324,6 +344,7 @@ export class HostedRoom implements HostEngine {
     const { displayName, permissionMode } = this.adapter.configuration();
     if (this.options.announceMode && permissionMode) room.publishAgentEvent(legacyModeNotice(this.threadId, displayName, permissionMode));
     if (saved) this.publishUndoTarget();
+    if (this.arrival) this.announceArrival(this.arrival);
     this.previewWatcher.start();
     await this.publishUnlessPaused(true);
     this.workspaceWatcher.start();
@@ -440,16 +461,150 @@ export class HostedRoom implements HostEngine {
     return { ending: true };
   }
 
-  /** End the room now: forget its saved state (see `stopPlan`), release everything and close it on the transport. */
-  stop(): Promise<void> { return this.shutdown("ended"); }
+  /**
+   * End the room now: forget its saved state (see `stopPlan`), release everything and close it on the transport.
+   * Once a handoff's commit is out, the room is the new host's: this stops here without ending it.
+   */
+  stop(): Promise<void> { return this.shutdown(this.leavingHandoff() ? "handed-off" : "ended"); }
 
   /** Save the room and leave it open on the transport for a restarted host, or end it if it can't be kept yet. */
-  pause(): Promise<void> { return this.shutdown("paused"); }
+  pause(): Promise<void> { return this.shutdown(this.leavingHandoff() ? "handed-off" : "paused"); }
+
+  /** Whether stopping now leaves the room to a new host; a handoff not yet that far is cancelled. */
+  private leavingHandoff(): boolean {
+    const sender = this.handoff?.sender;
+    if (!sender || sender.finished) return false;
+    if (sender.committed) return true;
+    sender.cancel("The host stopped the room");
+    return false;
+  }
+
+  /**
+   * Offer the room to a participant (`/handoff`, `multicode handoff`). Answers once the offer is out; how it ends is
+   * told in the room. Until it ends no prompt starts and no one changes the files or settings, and from the moment
+   * the commit (the room's credentials) is out, stopping this host leaves the room to the new one.
+   */
+  async transfer(query: string, conversation: "transcript" | "summary"): Promise<HostCommandResults["transfer"]> {
+    const { room, relay, options } = this;
+    if (this.state !== "running") throw new Error("The room isn't running");
+    if (!relay) throw new Error("Only a room on a relay can be handed off: a --local room's address is this machine");
+    if (this.handoff && !this.handoff.sender.finished) throw new Error(`The room is already being handed to ${this.handoff.name}. /handoff cancel stops that.`);
+    const peer = room.transferPeer(query);
+    const blocker = room.handoffBlocker();
+    if (blocker) throw new Error(blocker);
+    room.holdForHandoff(`The room is being handed to ${peer.name}. Prompts wait in the queue and travel with the room; file changes wait until it's done.`);
+    try {
+      const { workspacePath, baseCommit } = this.hosted as DirectHostedWorkspace;
+      const safety = this.safety as HostGitSafety;
+      const bundle = await this.authority.withWorkspaceLock(async () => createHandoffBundle({ root: workspacePath, roomId: this.roomId, baseCommit, tree: (await this.snapshotter.capture()).tree, consent: safety.consent }));
+      const wantsTranscript = conversation === "transcript" && options.agent === "claude" && Boolean(this.threadId);
+      const packed = await encodePackage({
+        baseCommit,
+        handoff: bundle,
+        summary: conversationSummary(room.snapshot().transcript.entries),
+        ...(wantsTranscript ? { transcriptOf: { sessionId: this.threadId as string, cwd: workspacePath } } : {}),
+      });
+      if (conversation === "transcript" && options.agent !== "claude") this.announce("Codex conversations can't move to another machine yet, so the new host's agent gets a summary of this one.", "handoff");
+      else if (conversation === "transcript" && packed.conversation === "summary") this.announce(`The full conversation couldn't be packed (${packed.transcriptError ?? "it has no transcript yet"}), so the new host's agent gets a summary.`, "handoff");
+      const config = this.adapter.configuration();
+      const sender = new TransferSender({
+        code: this.code,
+        rejoinKey: peer.rejoinKey,
+        offer: {
+          from: { name: options.name },
+          agent: { provider: options.agent, ...room.agentSettings(), ...(config.permissionMode ? { permissionMode: config.permissionMode } : {}), ...(launchedClaudeSandbox(this.adapter, options).claudeSandbox ? { sandboxed: true } : {}) },
+          conversation: packed.conversation,
+          workspace: { baseCommit, changedFiles: bundle.changed.length, withheld: bundle.withheld, held: bundle.held },
+        },
+        package: packed.plaintext,
+        commit: () => this.handoffCommit(bundle.commit),
+        send: (message) => room.sendToParticipant(peer.participantId, message),
+        // From here a restart of this host must not take the room back: the new host holds its credentials.
+        onCommitted: () => { this.savingStopped = true; void this.saver?.close(false); void this.forget(); },
+      });
+      this.handoff = { sender, participantId: peer.participantId, name: peer.name };
+      void sender.done.then((outcome) => this.handoffEnded(outcome, peer.name, sender));
+      sender.start();
+      this.announce(`${options.name} offered to hand the room to ${peer.name}. Prompts wait in the queue until it's done.`, "handoff");
+      return { offered: true, participant: peer.name };
+    } catch (error) {
+      room.holdForHandoff(undefined);
+      throw error;
+    }
+  }
+
+  /** Stop the handoff under way, if its commit isn't out yet. */
+  cancelTransfer(): HostCommandResults["transfer-cancel"] {
+    return { cancelled: this.handoff?.sender.cancel() ?? false };
+  }
+
+  /** The commit's plaintext: what changed since the package, and the room itself. */
+  private async handoffCommit(previous: string): Promise<Buffer> {
+    const { workspacePath, baseCommit } = this.hosted as DirectHostedWorkspace;
+    const safety = this.safety as HostGitSafety;
+    const relay = this.relay as RelayTransport;
+    const latest = await this.authority.withWorkspaceLock(async () => createHandoffBundle({ root: workspacePath, roomId: this.roomId, baseCommit, tree: (await this.snapshotter.capture()).tree, consent: safety.consent, previous }));
+    const resumeToken = relay.credentials.resumeToken;
+    if (!resumeToken) throw new Error("the relay hasn't given this room a resume token yet");
+    const provider = this.options.agent;
+    const header: CommitHeader = {
+      kind: "multicode-handoff-commit",
+      version: 1,
+      from: this.options.name,
+      room: {
+        code: canonicalRoomCode(this.code) ?? this.code,
+        secret: this.secret,
+        ...(this.reviewer.secret ? { reviewerSecret: this.reviewer.secret } : {}),
+        ...(this.reviewer.keys.length ? { reviewerKeys: this.reviewer.keys.map((key) => ({ ...key })) } : {}),
+        relay: { url: this.relayUrl, resumeToken },
+      },
+      agent: { provider, ...this.room.agentSettings(), ...savedAgentModeFields(provider, this.adapter.configuration().permissionMode), ...savedClaudeSandbox(provider, launchedClaudeSandbox(this.adapter, this.options)) },
+      checkpointSequence: this.checkpoints.state.sequence,
+      handoff: { commit: latest.commit, ref: latest.ref },
+      room_state: this.room.snapshot(),
+    };
+    return encodeCommit(header, latest.bundle);
+  }
+
+  /** A handoff that ended without the new host taking over: the room carries on here, saved again if it had stopped saving. */
+  private handoffEnded(outcome: TransferOutcome, name: string, sender: TransferSender): void {
+    if (outcome.outcome === "taken-over" || this.handoff?.sender !== sender || this.state !== "running") return;
+    this.handoff = undefined;
+    if (this.savingStopped) {
+      this.savingStopped = false;
+      const saver = this.saver = new RoomSaver(this.deps.store, () => this.snapshot(), this.deps.reporter.warn);
+      saver.enable();
+      void saver.saveNow();
+    }
+    this.room.holdForHandoff(undefined);
+    const what = outcome.outcome === "declined" ? `${name} declined` : outcome.outcome === "cancelled" ? "it was cancelled" : `it ${outcome.outcome === "timed-out" ? "timed out" : "failed"}: ${outcome.reason}`;
+    this.announce(`The room wasn't handed to ${name} (${outcome.outcome === "declined" ? `${what}: ${outcome.reason}` : what}). It carries on here.`, "handoff");
+  }
+
+  /** Tell the room it has a new host, and what did and didn't come along. */
+  private announceArrival(note: HandoffNote): void {
+    const parts = [`${note.from} handed the room to ${this.options.name}, who is hosting it now.`];
+    parts.push(note.conversation === "transcript" ? "The agent carries on the same conversation." : "The agent starts a new conversation with a summary of the old one.");
+    if (note.held.length) parts.push(`Kept as they were here (agent and editor settings, hooks and CI aren't taken from another machine): ${note.held.slice(0, 5).join(", ")}${note.held.length > 5 ? ", …" : ""}.`);
+    if (note.withheld.length) parts.push(`Sensitive files that stayed on ${note.from}'s machine: ${note.withheld.slice(0, 5).join(", ")}${note.withheld.length > 5 ? ", …" : ""}.`);
+    parts.push(`The room's changes are uncommitted on branch ${note.branch}.`);
+    this.announce(parts.join(" "), "handoff");
+  }
+
+  /** The first prompt on a room handed to this machine carries the handoff note; later ones don't. */
+  private withArrivalNote(text: string): string {
+    const note = this.arrival;
+    if (!note) return text;
+    this.arrival = undefined;
+    return `${handoffNote(note)}\n\n${text}`;
+  }
 
   /** Runs once, in the mode asked first, which `done` settles with. Superseded: another host owns the room and its saved state, so neither is touched. */
-  private shutdown(mode: "ended" | "paused" | "superseded"): Promise<void> {
+  private shutdown(mode: "ended" | "paused" | "superseded" | "handed-off"): Promise<void> {
     this.stopping ??= (async () => {
-      const superseded = mode === "superseded";
+      // Handed off: the new host owns the room, as when superseded, and this checkout's saved state must not resume it.
+      const superseded = mode === "superseded" || mode === "handed-off";
+      if (mode === "handed-off") await this.forget();
       const { keep, forget } = superseded ? { keep: true, forget: false } : stopPlan(mode === "paused", this.restored, this.state === "running", Boolean(this.relay?.connected));
       // Ended (`multicode end`, say) while a resumed room's reopen was still trying: the room is paused on the relay, so end it there too.
       const endPaused = mode === "ended" && !keep && !forget && this.reopening;

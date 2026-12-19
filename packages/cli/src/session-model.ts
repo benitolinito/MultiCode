@@ -18,10 +18,12 @@ import {
   type RoomCommandId,
   type RoomParticipant,
   type WorkspaceDiffFile,
+  type TransferOffer,
 } from "@multicode/protocol";
 import { canCompact, canRewindConversation, decisionExpiryNotice, filesFromPatch, historyTruncatedNotice, hostingView, createRoomView, isWorking, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
+import { handoffOfferText } from "./room/transfer-receiver.js";
 
 type Distribute<T> = T extends unknown ? T & { id: number } : never;
 
@@ -82,6 +84,10 @@ export interface SessionState {
   latestDiff?: LatestDiff;
   /** The last conversation rewind the room reported: the turn asked for, the turns the agent forgot (none: it kept them), and when (a transcript ID). */
   conversationRewind?: { turnId: string; forgotten: string[]; at: number };
+  /** Someone offered this participant the room (see join.ts), until they answer or it ends. */
+  handoffOffer?: TransferOffer;
+  /** The room was handed to this participant and saved here: the UI hosts it once this session ends. */
+  handedOver?: boolean;
 }
 
 export interface TurnPrompt { author: string; self: boolean; text: string }
@@ -115,6 +121,9 @@ const slashCommands: SlashCommand[] = [
   { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", command: "revoke" },
   { name: "/revoke-grants", description: "Drop every command allowed for this session", command: "revoke-grants" },
   { name: "/invite", description: "Show the invite again", command: "invite" },
+  { name: "/handoff", args: "<name> full|summary | cancel", description: "Hand the room to someone, who hosts it from their machine and agent account", command: "handoff" },
+  { name: "/accept-handoff", description: "Take over the room you were offered" },
+  { name: "/decline-handoff", description: "Say no to hosting the room you were offered" },
   { name: "/reviewer-invite", args: "[new]", description: "Show the reviewer invite; new replaces it", command: "reviewer-invite" },
   { name: "/viewer-invite", args: "[patches|stop]", description: "Share a one-hour read-only browser link", command: "viewer-invite" },
   { name: "/quit", description: "Leave the room" },
@@ -203,8 +212,9 @@ export function hostOffers(room: RoomView, feature: string): boolean {
  * The commands this participant can use now; /mode lists the modes the room's agent takes. /rewind and /discard need
  * a host that takes them, and /rewind is offered only while nothing runs.
  */
-export function availableCommands({ room }: Pick<SessionState, "room">): SlashCommand[] {
+export function availableCommands({ room, handoffOffer }: Pick<SessionState, "room" | "handoffOffer">): SlashCommand[] {
   return slashCommands.filter((command) => {
+    if (command.name === "/accept-handoff" || command.name === "/decline-handoff") return Boolean(handoffOffer);
     if (command.command && !canRun(room, command.command)) return false;
     if (command.name === "/rewind") return hostOffers(room, hostFeature.rewind) && !isWorking(room);
     if (command.name === "/discard") return hostOffers(room, hostFeature.revertHunk);
@@ -342,6 +352,12 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
       let next = view === state.room ? state : { ...state, room: view };
       for (const fact of facts) next = applyFact(next, fact);
       return next;
+    }
+    case "transfer": {
+      if (event.state === "offered") return append({ ...state, handoffOffer: event.offer }, ...handoffOfferText(sanitizeTerminalValue(event.offer)).map((text, index): NewItem => ({ kind: "event", tone: index ? "muted" : "warning", text })));
+      if (event.state === "notice") return append(state, { kind: "event", tone: "warning", text: sanitizeTerminalValue(event.text) });
+      const { handoffOffer: _offer, ...rest } = state;
+      return event.state === "hosting" ? { ...rest, handedOver: true } : rest;
     }
     default:
       // A parent that outlived an upgrade on disk can run a newer child; a kind it doesn't know is ignored.

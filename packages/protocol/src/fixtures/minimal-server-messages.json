@@ -388,6 +388,45 @@
   {
    "type": "room.error",
    "message": "Room error"
+  },
+  {
+   "type": "room.transfer.offer",
+   "offer": {
+    "transferId": "AAAAAAAAAAAAAAAAAAAAAA",
+    "from": {
+     "name": "Ada"
+    },
+    "hostDh": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "expiresAt": 1,
+    "agent": {
+     "provider": "claude"
+    },
+    "conversation": "summary",
+    "workspace": {
+     "baseCommit": "0000000000000000000000000000000000000000",
+     "changedFiles": 0,
+     "withheld": [
+      ".env"
+     ],
+     "held": [
+      ".claude/settings.json"
+     ]
+    },
+    "bytes": 1
+   }
+  },
+  {
+   "type": "room.transfer.chunk",
+   "transferId": "AAAAAAAAAAAAAAAAAAAAAA",
+   "phase": "package",
+   "index": 0,
+   "count": 1,
+   "data": "AAAA"
+  },
+  {
+   "type": "room.transfer.cancelled",
+   "transferId": "AAAAAAAAAAAAAAAAAAAAAA",
+   "reason": "Cancelled"
   }
  ]
 }

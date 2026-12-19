@@ -45,6 +45,7 @@ export const roomCommands = {
   "viewer-invite": { role: "host" },
   "reviewer-invite": { role: "host" },
   invite: { role: "host" },
+  handoff: { role: "host" },
   end: { role: "host" },
 } as const satisfies Record<string, RoomCommandEntry>;
 

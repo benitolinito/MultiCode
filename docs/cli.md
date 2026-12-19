@@ -145,6 +145,17 @@ The terminal UI also has two commands for the host and reviewers, with a host on
 
 Both ask for confirmation, starting on Cancel, since neither can be undone.
 
+### Hand off the room
+
+The host can hand a relay room to someone in it, who hosts it from their own machine and agent account from then on: `/handoff <name> full|summary` in the host terminal, or `multicode handoff <name> --conversation full|summary`. There is no default; choose every time what the new host's agent gets:
+
+- `full`: the whole Claude conversation, which holds everything the agent read on your machine, file contents and command output included. If it can't be resumed on their machine, their agent gets the summary instead.
+- `summary`: the prompts and the agent's answers, as text. Codex rooms always hand off a summary.
+
+The person must be in the room with `multicode join` (or the terminal UI) on this version, from the top folder of a clean checkout of the same repository that has the room's base commit. They see who is offering, what it costs them, and what moves, then type `/accept-handoff` or `/decline-handoff`. While the handoff runs, prompts wait in the queue (they travel with the room) and nobody can change the files or settings. `/handoff cancel` (or `multicode handoff --cancel`) stops it until the new host has the room.
+
+On the new host's machine the room's changes arrive uncommitted on a new branch, `multicode/handoff-<room>`, at the room's base commit. Agent and editor settings, hooks and CI files the room changed are kept as they were there, and sensitive files the room didn't share stay on your machine. Their terminal then hosts the room with the same invite, so everyone stays in it with the same roles and queue. Your checkout keeps its changes, and your host stops. If they don't take the room over within five minutes, it carries on with you.
+
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
 
 Use `multicode pr --preview` or `/pr --preview` to inspect the draft locally. The normal `multicode pr` and `/pr` commands push immediately. The description ends with "Created with MultiCode" and a link to multicode.party. To leave that line out, add `--no-credit-multicode` (or `/pr --no-credit`) to both the preview and the publish command. (MultiCode 0.5.5 to 0.5.9 leave it out unless you add `--credit-multicode`.)
@@ -169,6 +180,7 @@ multicode limit 10 --session <room-id>         # prompts per participant; "off" 
 multicode spend 5 --session <room-id>          # pause the queue once the room's cost estimate reaches $5; "off" removes it
 multicode pr --preview --session <room-id>   # preview the text locally without pushing
 multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one
+multicode handoff <participant> --conversation full|summary --session <room-id>   # hand the room to someone
 multicode end --session <room-id>             # end the room, running or paused
 multicode export <room-id> --format patch|branch|commit
 multicode leave <room-id>

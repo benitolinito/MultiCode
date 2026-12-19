@@ -20,7 +20,7 @@ const agentEventTypes = Object.keys({
   "workspace.undoable": 1, "workspace.action.applied": 1,
 } satisfies Record<AgentEvent["type"], 1>);
 /** Added after 4550694, so its fixture cannot hold them. */
-const laterMessageTypes = ["room.history", "room.usage"];
+const laterMessageTypes = ["room.history", "room.usage", "room.transfer.offer", "room.transfer.chunk", "room.transfer.cancelled"];
 const laterEventTypes = ["turn.usage", "context.usage", "plan.updated", "workspace.undoable", "agent.status"];
 
 const typesOf = (messages: Json[]) => ({

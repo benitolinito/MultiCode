@@ -89,6 +89,14 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("revoke-grants") }),
   /** Start queued prompts again after the queue paused for a usage limit. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("resume-queue") }),
+  /**
+   * Hand the room to another participant, resolved by exact id, then exact name. `conversation` has no default: the
+   * host picks the full transcript (everything the agent read on this machine) or a summary every time.
+   * Hosts before it answer `unsupportedHostCommand`.
+   */
+  z.object({ type: z.literal("transfer"), participant: z.string().min(1), conversation: z.enum(["transcript", "summary"]) }),
+  /** Stop a handoff before the new host has the room. Hosts before it answer `unsupportedHostCommand`. */
+  z.object({ type: z.literal("transfer-cancel") }),
 ]);
 export type HostCommand = z.infer<typeof hostCommandSchema>;
 export type HostCommandType = HostCommand["type"];
@@ -156,6 +164,10 @@ export interface HostCommandResults {
   "revoke-grants": { revoked: number };
   /** `reason`: why nothing resumed (the queue wasn't paused, or the agent has stopped). */
   "resume-queue": { resumed: boolean; reason?: string };
+  /** The offer went out; how it ends is told in the room. */
+  transfer: { offered: true; participant: string };
+  /** `cancelled`: false when there was nothing to cancel, or the new host already has the room. */
+  "transfer-cancel": { cancelled: boolean };
 }
 export type HostCommandResult<T extends HostCommandType> = HostCommandResults[T];
 
@@ -164,6 +176,7 @@ export function hostCommandTimeoutMs(type: HostCommandType): number {
   if (type === "workspace.action") return 30_000;
   if (type === "end") return 15_000;
   if (type === "pr" || type === "pr-preview") return 120_000;
+  if (type === "transfer") return 60_000;
   return 5_000;
 }
 

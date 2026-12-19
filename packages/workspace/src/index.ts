@@ -13,3 +13,4 @@ export { captureWorkspaceTree, commitWorkspaceTree, createWorkspaceCheckpoint, e
 export { assertRepositoryPath, changedPathsBetween, treeEntries, restoreWorkspacePaths, discardFileChanges, discardFileHunk, stageFile } from "./restore.js";
 export { MirrorReceiver, type MirrorReceiverOptions } from "./mirror-receiver.js";
 export { WorkspaceSnapshotter } from "./snapshotter.js";
+export { adoptDirectHostedWorkspace, createHandoffBundle, handoffRef, inspectAdoptableCheckout, receiveHandoffBundle, type HandoffBundle } from "./handoff.js";

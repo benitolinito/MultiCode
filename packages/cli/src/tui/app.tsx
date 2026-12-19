@@ -186,11 +186,11 @@ export function InteractiveCli({
         setConsentChoice(1);
         setScreen("consent");
       } else {
-        offerConversations(choice, login);
+        offerConversations(choice, login, resume);
       }
     }, (error: unknown) => {
       // Codex can run on a custom model provider that its login status does not know about.
-      if (provider === "codex") { offerConversations(choice); return; }
+      if (provider === "codex") { offerConversations(choice, undefined, resume); return; }
       setLauncherNotice(`Could not check how ${name} is signed in: ${error instanceof Error ? error.message : String(error)}`);
       setScreen("launcher");
     });
@@ -201,12 +201,12 @@ export function InteractiveCli({
     if (!pending?.login) return;
     if (!accepted) { setPendingHost(undefined); setScreen("launcher"); return; }
     const login = pending.login;
-    acceptPlan(pending.provider).catch(() => undefined).finally(() => offerConversations(pending.resume ? "resume" : pending.provider === "claude" ? "host-claude" : "host-codex", login));
+    acceptPlan(pending.provider).catch(() => undefined).finally(() => offerConversations(pending.resume ? "resume" : pending.provider === "claude" ? "host-claude" : "host-codex", login, pending.resume));
   };
 
   /** A new room asks which of the checkout's earlier conversations to continue, if it has any; a paused room carries on its own. */
-  const offerConversations = (choice: SessionChoice, login?: AgentLogin): void => {
-    if (choice !== "host-claude" && choice !== "host-codex") { startSession(choice, undefined, login); return; }
+  const offerConversations = (choice: SessionChoice, login?: AgentLogin, resume?: PausedRoom): void => {
+    if (choice !== "host-claude" && choice !== "host-codex") { startSession(choice, undefined, login, undefined, resume); return; }
     const provider = choice === "host-claude" ? "claude" : "codex";
     listConversations(provider, options.cwd ?? process.cwd()).then((listed) => {
       if (!listed.length) { startSession(choice, undefined, login); return; }
@@ -224,7 +224,7 @@ export function InteractiveCli({
     startSession(pending.provider === "claude" ? "host-claude" : "host-codex", undefined, pending.login, conversation?.sessionId);
   };
 
-  const startSession = (choice: SessionChoice, roomToken?: string, login?: AgentLogin, conversation?: string): void => {
+  const startSession = (choice: SessionChoice, roomToken?: string, login?: AgentLogin, conversation?: string, resumeRoom?: PausedRoom): void => {
     let args: string[];
     let title: string;
     let env: Record<string, string> | undefined;
@@ -234,7 +234,7 @@ export function InteractiveCli({
       env = { [joinInviteEnv]: roomToken ?? token };
       title = "Joining a room";
     } else {
-      const resume = choice === "resume" ? pendingHost?.resume ?? paused : undefined;
+      const resume = choice === "resume" ? resumeRoom ?? pendingHost?.resume ?? paused : undefined;
       const provider = resume?.provider ?? (choice === "host-claude" ? "claude" : "codex");
       args = ["host", ...(resume ? ["--resume", ...(resume.local ? ["--local"] : [])] : []), ...(conversation ? ["--resume-conversation", conversation] : []), "--agent", provider, ...(login?.claudeAuth ? ["--claude-auth", login.claudeAuth] : []), ...(options.name ? ["--name", options.name] : [])];
       title = resume ? `Resuming room ${resume.code} with ${provider === "claude" ? "Claude" : "Codex"}` : `Hosting with ${provider === "claude" ? "Claude" : "Codex"}${conversation ? ", continuing a conversation" : ""}`;
@@ -246,6 +246,15 @@ export function InteractiveCli({
     // A room that never opened (a dirty checkout, a join the relay refused) goes back to where it was asked for, saying
     // why, instead of closing the TUI: the person can fix it, or paste the invite again, and try again.
     const ended = (): boolean => {
+      // A room handed to this participant is saved here as paused: host it from here on.
+      if (choice === "join" && latest.current.handedOver) {
+        findPausedRoom(options.cwd ?? process.cwd()).then((room) => {
+          // Checked like any room this person hosts: their sign-in, and their say before a plan is shared.
+          if (room) { setPaused(room); prepareHost(room.provider, room); }
+          else { setLauncherNotice("The room was handed to you, but it couldn't be found here. Run multicode host --resume in its checkout."); setScreen("launcher"); }
+        }, () => undefined);
+        return true;
+      }
       if (reachedRoom.current) return false;
       const problem = lastProblem(latest.current) ?? (choice === "join" ? "Could not join the room." : "Could not start the room.");
       if (choice === "join") { setJoinError(problem); setScreen("join"); } else { setPaused(undefined); setLauncherNotice(problem); setScreen("launcher"); findPausedRoom(options.cwd ?? process.cwd()).then((room) => setPaused(room), () => undefined); }

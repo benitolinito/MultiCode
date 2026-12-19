@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { canRun, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { canRun, clientFeature, newRejoinIdentity, type TransferOffer, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { canRewindConversation, createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
@@ -10,8 +10,12 @@ import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 import { readGitAuthor } from "./pull-request.js";
+import { hostRoom } from "./host.js";
+import { RoomStateStore } from "./room/room-state.js";
+import { HandoffTarget } from "./room/transfer-package.js";
+import { TransferReceiver, handoffOfferText, isTransferServerMessage } from "./room/transfer-receiver.js";
 import { updateHint } from "./distribution.js";
-import { sanitizeTerminalText } from "./terminal-text.js";
+import { sanitizeTerminalText, sanitizeTerminalValue } from "./terminal-text.js";
 
 export const outdatedHint = updateHint();
 
@@ -152,6 +156,11 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
   let view = createRoomView();
   let finish: () => void = () => undefined;
   const finished = new Promise<void>((resolve) => { finish = resolve; });
+  // Kept for the whole run, so a handoff's answer can be signed with the key the host admitted this client under.
+  const identity = newRejoinIdentity();
+  // Only an interactive participant in a terminal can take the room over: it has a checkout and an agent account here.
+  const canHost = !options.viewer && !options.bootstrapOnly;
+  let handedOver: { provider: TransferOffer["agent"]["provider"] } | undefined;
 
   const room: RoomClient = new RoomClient({
     invite,
@@ -160,9 +169,12 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
       ...(author ? { author } : {}),
       ...(options.viewer ? { requestedRole: "viewer" as const } : {}),
       protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"],
+      rejoin: identity,
+      ...(canHost ? { client: { features: [clientFeature.hostTransfer] } } : {}),
     },
     clientVersion: productVersion,
     onMessage: (message) => {
+      if (isTransferServerMessage(message)) { if (canHost) receiver.receive(message); return; }
       view = reduceRoom(view, message, Date.now()).view;
       if (view.agentConfig) setActiveAgentDisplayName(view.agentConfig.displayName);
       printRoomMessage(message);
@@ -217,9 +229,49 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
     if (!room.send(message) && !room.admitted) console.error(err.warning("Not connected; that was not sent."));
   };
 
+  const target = new HandoffTarget({ code: invite.code, cwd: process.cwd(), name: options.name, store: new RoomStateStore() });
+  /** A line about the handoff: a notice in the terminal UI, a warning or success line in a plain terminal. Plain text in, sanitized here. */
+  const say = (text: string, good = false): void => {
+    const clean = sanitizeTerminalText(text);
+    if (uiEventsEnabled()) emitUiEvent({ kind: "transfer", state: "notice", text: clean }); else console.error(good ? err.success(clean) : err.warning(clean));
+  };
+  const receiver = new TransferReceiver({
+    code: invite.code,
+    identity,
+    send: (message) => room.send(message),
+    onOffer: (offer) => void target.refusal(offer).then((refusal) => {
+      if (refusal) { receiver.decline(refusal); say(`${offer.from.name} offered you the room, but it can't move here: ${refusal}`); return; }
+      emitUiEvent({ kind: "transfer", state: "offered", offer });
+      if (!uiEventsEnabled()) handoffOfferText(sanitizeTerminalValue(offer)).forEach((line, index) => console.error(index ? `  ${line}` : err.info("◆", line)));
+    }),
+    applyPackage: (offer, plaintext) => target.applyPackage(offer, plaintext),
+    applyCommit: (offer, plaintext) => target.applyCommit(offer, plaintext),
+    onEnd: (outcome, offer) => {
+      if (outcome.outcome === "hosting") {
+        handedOver = { provider: offer.agent.provider };
+        const adopted = target.adopted;
+        say(`The room is yours. Its changes are uncommitted on branch ${adopted?.branch ?? ""}; starting to host it…`, true);
+        emitUiEvent({ kind: "transfer", state: "hosting" });
+        room.close("Taking the room over");
+        finish();
+        return;
+      }
+      emitUiEvent({ kind: "transfer", state: "cleared" });
+      if (outcome.outcome !== "declined") say(`The handoff ${outcome.outcome === "cancelled" ? "was cancelled" : "failed"}: ${outcome.reason}`);
+    },
+  });
+
   const startPromptInput = (): void => {
     if (options.viewer || input) return;
     input = promptInput((text, images) => {
+      if (text === "/accept-handoff" || text === "/decline-handoff") {
+        const offered = receiver.pending;
+        if (!offered) { console.error(err.error("No one has offered you the room.")); return; }
+        if (text === "/decline-handoff") { receiver.decline(); emitUiEvent({ kind: "transfer", state: "cleared" }); return; }
+        if (!receiver.accept()) console.error(err.error("Not connected; the handoff wasn't accepted."));
+        else say("Receiving the room…", true);
+        return;
+      }
       const command = participantCommand(text, view);
       if ("error" in command) console.error(err.error(command.error));
       else if (!("prompt" in command)) send(command);
@@ -244,4 +296,6 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
     cleanupSignals();
     if (uiEventsEnabled()) process.stdin.off("end", leaveOnInputEnd).pause();
   }
+  // The terminal UI starts the host itself (it shows the room as a host); a plain terminal carries on here.
+  if (handedOver && !uiEventsEnabled()) await hostRoom({ name: options.name, agent: handedOver.provider, resume: true, resumeRoomOnly: true, listen: "127.0.0.1", port: "7337" });
 }

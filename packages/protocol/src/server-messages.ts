@@ -145,6 +145,21 @@ export const roomServerMessageGuards: Record<RoomServerMessage["type"], z.ZodTyp
   "workspace.checkpoint.complete": message({}),
   "collab.event": message({ event: collabEvent }),
   "room.error": message({ message: text, fatal: z.boolean().optional(), code: z.number().int().optional() }),
+  // Handed only to the client that can take the room over, which reads every field (see transfer.ts).
+  "room.transfer.offer": message({
+    offer: z.looseObject({
+      transferId: text,
+      from: z.looseObject({ name: text }),
+      hostDh: text,
+      expiresAt: z.number(),
+      agent: z.looseObject({ provider: text }),
+      conversation: text,
+      workspace: z.looseObject({ baseCommit: text, changedFiles: z.number(), withheld: strings, held: strings }),
+      bytes: z.number(),
+    }),
+  }),
+  "room.transfer.chunk": message({ transferId: text, phase: text, index: z.number().int().nonnegative(), count: z.number().int().positive(), data: text }),
+  "room.transfer.cancelled": message({ transferId: text, reason: text }),
 };
 
 export type RoomServerMessageCheck = { ok: true; message: RoomServerMessage } | { ok: false; type?: string; issue: string };
