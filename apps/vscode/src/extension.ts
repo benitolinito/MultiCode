@@ -7,7 +7,7 @@ import { AgentSignIn, type HostBilling } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
-import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
+import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, saveTranscript, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
@@ -107,6 +107,7 @@ export class MultiCodeController implements vscode.Disposable {
       approve: (requestId, decision, options) => this.chatAction(this.actions.approve(requestId, decision, options), true),
       answer: (requestId, answers) => this.chatAction(this.actions.answer(requestId, answers), true),
       copyInvite: () => copyInvite(this),
+      saveTranscript: () => saveTranscript(this),
       openOutput: () => this.output.show(true),
       reviewChanges: () => this.reviewChanges(),
       resumeQueue: () => { void vscode.commands.executeCommand("multicode.resumeQueue"); },

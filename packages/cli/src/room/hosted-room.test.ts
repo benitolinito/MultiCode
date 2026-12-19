@@ -168,6 +168,34 @@ describe("HostedRoom", () => {
     await expect.poll(async () => (await fetch(current)).status).toBe(410);
   });
 
+  it("saves the conversation as a redacted, script-free HTML file over host IPC", async () => {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const control = HostControlClient.forSession(room.status().roomId);
+    await control.request({ type: "prompt", text: "Deploy with ghp_0123456789abcdefghijABCDEFGHIJ <b>now</b>" });
+    await vi.waitFor(() => expect(agent.log).toContain("prompt:Deploy with ghp_0123456789abcdefghijABCDEFGHIJ <b>now</b>"), { timeout: 5_000 });
+    agent.emit({ type: "agent.reasoning.completed", threadId: "thread-1", turnId: "turn-1", itemId: "r", text: "private thoughts" });
+    agent.emit({ type: "agent.message.completed", threadId: "thread-1", turnId: "turn-1", itemId: "m", text: `Done in ${repo}/src.` });
+    await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "agent.message.completed")).toBe(true), { timeout: 5_000 });
+
+    const saved = await control.request({ type: "share.export" });
+    expect(path.dirname(saved.path)).toBe(path.join(process.env.HOME as string, ".multicode", "shares"));
+    expect(saved).toMatchObject({ entries: 2, truncated: false });
+    const html = await readFile(saved.path, "utf8");
+    expect(saved.bytes).toBe(Buffer.byteLength(html));
+    expect(html).toContain("Deploy with [REDACTED] &lt;b&gt;now&lt;/b&gt;");
+    expect(html).toContain("Done in ./src.");
+    expect(html).not.toMatch(/ghp_|private thoughts|<script/);
+
+    const chosen = path.join(repo, "..", `${path.basename(repo)}-share.html`);
+    directories.push(chosen);
+    await expect(control.request({ type: "share.export", path: chosen, anonymize: true })).resolves.toMatchObject({ path: chosen, entries: 2 });
+    expect(await readFile(chosen, "utf8")).not.toMatch(/\bAda\b/i);
+    await expect(control.request({ type: "share.export", path: "relative.html" })).rejects.toThrow(/absolute/);
+  });
+
   it("(a) holds a prompt sent over IPC during start until the agent has started", async () => {
     await freshRepo();
     let release: () => void = () => undefined;

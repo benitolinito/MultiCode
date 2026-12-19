@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseHostCommand, pullRequestHiddenCharactersWarning, reservedCommandNames, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
-import { discardUsage, executeHostCommand, parseSlashCommand, renderForTerminal, rewindUsage, usageLines, type HostEngine } from "./host-commands.js";
+import { discardUsage, executeHostCommand, parseSlashCommand, renderForTerminal, rewindUsage, shareUsage, usageLines, type HostEngine } from "./host-commands.js";
 
 const participant = (id: string, name: string, capabilities: RoomParticipant["capabilities"] = ["viewer"]) => ({ id, name, capabilities }) as RoomParticipant;
 const usage = { usage: [], promptLimit: null };
@@ -37,6 +37,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
     end: record("end", Promise.resolve({ ending: true as const })),
     previewPullRequest: record("previewPullRequest", Promise.resolve({ title: "T", base: "main", body: "B", commitMessage: "C", previewId: "id" })),
     openPullRequest: record("openPullRequest", Promise.resolve({ branch: "b", base: "main", files: 1, additions: 2, deletions: 0 })),
+    exportShare: record("exportShare", Promise.resolve({ path: "/home/ada/.multicode/shares/K7MNP-4XQ2R.html", bytes: 10, entries: 3, truncated: false })),
   };
   return { engine, calls };
 }
@@ -62,6 +63,14 @@ describe("parseSlashCommand", () => {
     ["/viewer-invite stop", { command: { type: "viewer-invite", action: "stop" } }],
     ["/reviewer-invite", { command: { type: "reviewer-invite", rotate: false } }],
     ["/reviewer-invite new", { command: { type: "reviewer-invite", rotate: true } }],
+    ["/share", { command: { type: "share.export" } }],
+    ["/share patches", { command: { type: "share.export", patches: true } }],
+    ["/share anonymous", { command: { type: "share.export", anonymize: true } }],
+    ["/share anonymous patches", { command: { type: "share.export", patches: true, anonymize: true } }],
+    ["/share  patches   anonymous", { command: { type: "share.export", patches: true, anonymize: true } }],
+    ["/share ~/notes.html", { error: shareUsage }],
+    ["/share patch", { error: shareUsage }],
+    ["/shared is a word", { prompt: "/shared is a word" }],
     ["/mode plan", { command: { type: "mode", mode: "plan" } }],
     ["/approve 12 accept", { command: { type: "approval.resolve", requestId: 12, decision: "accept" } }],
     ["/approve toolu_01 decline", { command: { type: "approval.resolve", requestId: "toolu_01", decision: "decline" } }],
@@ -114,7 +123,7 @@ describe("parseSlashCommand", () => {
   });
 
   it("parses only commands the IPC schema accepts", () => {
-    for (const text of ["/stop", "/undo", "/approve 12 accept", "/approve 12 accept-session", "/revoke-grants", "/limit 3", "/spend 2.50", "/pr title", "/grant bob viewer", "/reviewer-invite new"]) {
+    for (const text of ["/stop", "/undo", "/approve 12 accept", "/approve 12 accept-session", "/revoke-grants", "/limit 3", "/spend 2.50", "/pr title", "/grant bob viewer", "/reviewer-invite new", "/share", "/share patches anonymous"]) {
       const parsed = parseSlashCommand(text);
       if (!("command" in parsed)) throw new Error(text);
       expect(parseHostCommand(parsed.command)).toEqual({ ok: true, command: parsed.command });
@@ -142,6 +151,8 @@ describe("executeHostCommand", () => {
     [{ type: "pr", title: "T" }, "openPullRequest", [{ title: "T", draft: true }]],
     [{ type: "pr", draft: false }, "openPullRequest", [{ draft: false }]],
     [{ type: "end" }, "end", []],
+    [{ type: "share.export" }, "exportShare", [{}]],
+    [{ type: "share.export", path: "/tmp/room.html", patches: true, anonymize: true }, "exportShare", [{ path: "/tmp/room.html", patches: true, anonymize: true }]],
   ])("runs %j with one engine call", async (command, name, args) => {
     const { engine, calls } = fakeEngine();
     await executeHostCommand(engine, command);
@@ -192,6 +203,17 @@ describe("renderForTerminal", () => {
     await expect(executeHostCommand(engine, { type: "capabilities", participantId: "p1", capabilities: ["viewer"] })).resolves.toEqual({ updated: true, warning });
     expect(renderForTerminal(command, result).join("")).toContain(warning);
     expect(renderForTerminal(command, { participant: result.participant })).toEqual([]);
+  });
+
+  it("says where a saved transcript went, whether it is missing earlier activity, and what to check before sharing it", () => {
+    const saved = { path: "/home/ada/.multicode/shares/K7MNP-4XQ2R.html", bytes: 10, entries: 1, truncated: false };
+    const lines = renderForTerminal({ type: "share.export" }, saved);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("Saved a read-only transcript (1 entry) to /home/ada/.multicode/shares/K7MNP-4XQ2R.html");
+    expect(lines[1]).toContain("can't be revoked");
+    const truncated = renderForTerminal({ type: "share.export" }, { ...saved, entries: 40, truncated: true });
+    expect(truncated[0]).toContain("40 entries");
+    expect(truncated[1]).toContain("Earlier activity is not included");
   });
 
   it("prints the lines the host's terminal always printed", () => {

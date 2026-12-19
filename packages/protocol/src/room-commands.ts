@@ -44,6 +44,7 @@ export const roomCommands = {
   "resume-queue": { role: "host" },
   "viewer-invite": { role: "host" },
   "reviewer-invite": { role: "host" },
+  share: { role: "host" },
   invite: { role: "host" },
   end: { role: "host" },
 } as const satisfies Record<string, RoomCommandEntry>;

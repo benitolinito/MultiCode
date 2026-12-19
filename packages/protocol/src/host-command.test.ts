@@ -30,7 +30,7 @@ describe("host commands", () => {
   it("covers every command type today's hosts accept", () => {
     const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
     // The v1 fixture is frozen. Commands introduced later have their own parsing tests.
-    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit"]) covered.add(type);
+    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit", "share.export"]) covered.add(type);
     const known = hostCommandSchema.options.map((option) => option.shape.type.value);
     expect([...covered].sort()).toEqual([...known].sort());
   });
@@ -44,6 +44,15 @@ describe("host commands", () => {
 
   it("parses resume-queue, which takes nothing", () => {
     expect(parseHostCommand({ type: "resume-queue" })).toEqual({ ok: true, command: { type: "resume-queue" } });
+  });
+
+  it("parses share.export with its optional path and choices, and refuses wrong types", () => {
+    for (const command of [{ type: "share.export" }, { type: "share.export", path: "/tmp/room.html", patches: true, anonymize: false }]) {
+      expect(parseHostCommand(command)).toEqual({ ok: true, command });
+    }
+    expect(parseHostCommand({ type: "share.export", path: "" }).ok).toBe(false);
+    expect(parseHostCommand({ type: "share.export", patches: "yes" }).ok).toBe(false);
+    expect(hostCommandTimeoutMs("share.export")).toBe(30_000);
   });
 
   it("requires an explicit action for browser links and accepts no guest controls", () => {

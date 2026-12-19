@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
 import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, parseSpendLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
@@ -19,6 +20,8 @@ import { CheckpointPublisher } from "./checkpoint-publisher.js";
 import type { HostReporter } from "./host-reporter.js";
 import { MirrorPublisher } from "./mirror-publisher.js";
 import { restoringPausedRoom } from "./resume.js";
+import { buildShareDocument } from "./share-document.js";
+import { renderShareHtml, writeShareFile } from "./share-html.js";
 import { RoomHost } from "./room-host.js";
 import { RoomSaver } from "./room-saver.js";
 import { resumableForMs, savedAgentModeFields, savedClaudeSandbox, savedConversation, type RoomStateStore, type SavedRoom } from "./room-state.js";
@@ -384,6 +387,19 @@ export class HostedRoom implements HostEngine {
     const scope = action === "share-patches" ? "new messages and code changes" : "new messages";
     this.announce("The host is sharing " + scope + " with anyone who has the read-only browser link for up to an hour.", "browser-sharing");
     return { active: true, url: share.url, expires: share.expires };
+  }
+
+  /** Saves the conversation the room has kept as a redacted, read-only HTML file; see share-document.ts for what it holds. */
+  async exportShare(options: Parameters<HostEngine["exportShare"]>[0]): ReturnType<HostEngine["exportShare"]> {
+    if (!this.room || this.state === "closed") throw new Error("The room has ended, and its conversation with it.");
+    const document = buildShareDocument(this.room.snapshot().transcript, {
+      host: this.options.name, agent: this.adapter.configuration().displayName, names: this.room.participants().map((participant) => participant.name),
+      ...(this.hosted ? { workspacePath: this.hosted.workspacePath } : {}), home: homedir(),
+      ...(options.patches ? { patches: true } : {}), ...(options.anonymize ? { anonymize: true } : {}),
+    });
+    const html = renderShareHtml(document);
+    const file = await writeShareFile(html, { code: canonicalRoomCode(this.code) ?? this.code, ...(options.path !== undefined ? { requested: options.path } : {}) });
+    return { path: file, bytes: Buffer.byteLength(html, "utf8"), entries: document.rows.length, truncated: document.truncated };
   }
 
   /** Print the reviewer invite; `rotate` (`--new`) replaces every earlier one, the saved v1 secret included. */

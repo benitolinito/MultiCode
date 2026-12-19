@@ -138,7 +138,7 @@ A program that starts `multicode join` for someone, as the VS Code extension and
 
 ## Room commands
 
-Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
+Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
 
 The terminal UI also has two commands for the host and reviewers, with a host on this version:
 
@@ -148,6 +148,24 @@ The terminal UI also has two commands for the host and reviewers, with a host on
 Both ask for confirmation, starting on Cancel, since neither can be undone.
 
 In the interactive terminal UI, MultiCode rings the terminal bell when something needs you (an approval you can give, your prompt starting or finishing after a wait, or an `@name` mention); iTerm2, WezTerm, and Ghostty show it as a desktop notification. Set `MULTICODE_NOTIFY=off` to silence it.
+
+## Save a read-only transcript
+
+`multicode share` (or `/share`) saves the room's conversation as one HTML file that opens in any browser, for a code review or to show the session to someone. It holds the prompts and replies, with who wrote each and when, the commands the agent ran and whether they succeeded, the tools it used (by name, never their arguments), its plans, approvals and who decided them, and the changed files with their line counts. The page has no scripts and loads nothing, so it works offline and can be sent like any file.
+
+It leaves out the agent's reasoning, command and tool output, tool arguments, approval details, working directories and images. Text that looks like a secret is replaced with `[REDACTED]`: API keys and tokens by their usual shapes, private keys, passwords in URLs, `curl -u` and `mysql -p` passwords, `--password` and `--token` flags, `name=value` and `name: value` pairs whose name says it holds a secret, and the values of your environment variables named like secrets. Your home directory is shown as `~` and the checkout as `.`. Redaction is best effort, since a prompt or reply can still quote something private, so read the file before you share it. Anyone with the file can read it, and it can't be revoked.
+
+```bash
+multicode share --session <room-id>                       # a new file under ~/.multicode/shares/
+multicode share --output ~/Desktop/review.html --session <room-id>  # an absolute path ending in .html
+multicode share --output review.html --session <room-id>  # a bare name goes in ~/.multicode/shares/
+multicode share --patches --session <room-id>             # also the latest diff, which may contain private code
+multicode share --anonymize --session <room-id>           # Host, Participant 1, Participant 2… in place of names, in the text too
+```
+
+In the host terminal, `/share`, `/share patches` and `/share anonymous` write a new file under `~/.multicode/shares/`. In VS Code, type `/` in the chat and choose **Save transcript**, or run **MultiCode: Save Read-Only Transcript**. The file is written with mode 0600, readable by you only (Windows ignores this mode: there, the file has its folder's permissions). MultiCode never writes through a symlink or replaces a file that belongs to someone else.
+
+Save it before the room ends: the host deletes the conversation when the room ends. The host keeps about the last 1.5 MB of conversation, so the file of a long room says that earlier activity is not included.
 
 Use `multicode pr --preview` or `/pr --preview` to inspect the draft locally. The normal `multicode pr` and `/pr` commands push immediately. The description ends with "Created with MultiCode" and a link to multicode.party. To leave that line out, add `--no-credit-multicode` (or `/pr --no-credit`) to both the preview and the publish command. (MultiCode 0.5.5 to 0.5.9 leave it out unless you add `--credit-multicode`.)
 
@@ -171,6 +189,7 @@ multicode limit 10 --session <room-id>         # prompts per participant; "off" 
 multicode spend 5 --session <room-id>          # pause the queue once the room's cost estimate reaches $5; "off" removes it
 multicode pr --preview --session <room-id>   # preview the text locally without pushing
 multicode pr --title "Fix the parser" --session <room-id>   # draft pull request; --ready for a normal one
+multicode share --session <room-id>           # save the conversation as a read-only HTML file
 multicode end --session <room-id>             # end the room, running or paused
 multicode export <room-id> --format patch|branch|commit
 multicode leave <room-id>

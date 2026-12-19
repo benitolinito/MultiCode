@@ -31,6 +31,7 @@ function roomCommands(): RoomCommand[] {
     canInterrupt() && { id: 'stop', label: 'Stop the agent', detail: 'End the current turn', icon: 'stop', run: () => post('interrupt') },
     state.canCompact && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
     { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
+    allowed('share', 'host') && { id: 'share', label: 'Save transcript', detail: 'A read-only HTML file of the conversation', icon: 'read', run: () => post('saveTranscript') },
     allowed('invite', 'host') && { id: 'invite', label: 'Invite', detail: 'Collaborate or watch in a browser', icon: 'link', run: () => post('copyInvite') },
     allowed('resume-queue', 'host') && state.queuePaused && { id: 'resume-queue', label: 'Resume queue', detail: 'Start queued prompts again', icon: 'play', run: () => post('resumeQueue') },
     allowed('revoke-grants', 'host') && { id: 'revoke-grants', label: 'Revoke session approvals', detail: 'Commands allowed for the session ask again', icon: 'shield', run: () => post('revokeGrants') },

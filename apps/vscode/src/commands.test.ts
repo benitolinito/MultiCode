@@ -1,16 +1,19 @@
 import { pullRequestHiddenCharactersWarning, type HostCommandResult } from "@multicode/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { conversationAge, copyInvite, openPullRequest, parseConversations, pickConversation } from "./commands.js";
+import { conversationAge, copyInvite, openPullRequest, parseConversations, pickConversation, saveTranscript } from "./commands.js";
 import type { MultiCodeController } from "./extension.js";
 
 const { showWarningMessage } = vi.hoisted(() => ({ showWarningMessage: vi.fn((_message: string, _options?: unknown, ..._items: string[]): Promise<string | undefined> => Promise.resolve(undefined)) }));
 
 const { showQuickPick, writeText, settings } = vi.hoisted(() => ({ showQuickPick: vi.fn(), writeText: vi.fn(), settings: new Map<string, unknown>() }));
+const { showSaveDialog, showInformationMessage } = vi.hoisted(() => ({ showSaveDialog: vi.fn(), showInformationMessage: vi.fn() }));
 
 vi.mock("vscode", () => ({
-  env: { clipboard: { writeText } },
+  env: { clipboard: { writeText }, openExternal: vi.fn() },
+  commands: { executeCommand: vi.fn() },
+  Uri: { file: (fsPath: string) => ({ scheme: "file", fsPath }) },
   workspace: { getConfiguration: () => ({ get: <T>(key: string, fallback: T) => (settings.has(key) ? settings.get(key) : fallback) as T }) },
-  window: { showQuickPick, showInformationMessage: vi.fn(), showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined), withProgress: (_options: unknown, task: () => Promise<unknown>) => task() },
+  window: { showQuickPick, showSaveDialog, showInformationMessage, showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined), withProgress: (_options: unknown, task: () => Promise<unknown>) => task() },
   ProgressLocation: { Notification: 15 },
   QuickPickItemKind: { Separator: -1, Default: 0 },
 }));
@@ -128,6 +131,53 @@ describe("copyInvite", () => {
     showQuickPick.mockImplementationOnce(() => { state.hostControl = {}; return { action: "share" }; });
     await copyInvite({ state, actions: { viewerInvite } } as unknown as MultiCodeController);
     expect(viewerInvite).toHaveBeenCalledExactlyOnceWith("status");
+  });
+});
+
+describe("saveTranscript", () => {
+  beforeEach(() => { showQuickPick.mockReset(); showSaveDialog.mockReset(); showInformationMessage.mockReset(); showWarningMessage.mockClear(); });
+  const saved = { path: "/home/ada/Downloads/room.html", bytes: 10, entries: 2, truncated: false };
+
+  it("asks what to include, then where, and has the host write it there", async () => {
+    const shareExport = vi.fn(async () => ({ ok: true, value: saved }));
+    showQuickPick.mockImplementationOnce((items: Array<{ patches: boolean; anonymize: boolean }>) => {
+      expect(items.map((item) => [item.patches, item.anonymize])).toEqual([[false, false], [true, false], [false, true]]);
+      return items[1];
+    });
+    showSaveDialog.mockImplementationOnce((options: { defaultUri: { fsPath: string }; filters: unknown }) => {
+      expect(options.defaultUri.fsPath).toMatch(/[/\\]Downloads[/\\]multicode-K7MNP-4XQ2R-\d{4}-\d{2}-\d{2}\.html$/);
+      expect(options.filters).toEqual({ HTML: ["html"] });
+      return { scheme: "file", fsPath: "/home/ada/Downloads/room" };
+    });
+    await saveTranscript({ state: { mode: "host", roomCode: "K7MNP-4XQ2R" }, actions: { shareExport } } as unknown as MultiCodeController);
+    expect(shareExport).toHaveBeenCalledExactlyOnceWith("/home/ada/Downloads/room.html", expect.objectContaining({ patches: true, anonymize: false }));
+    expect(showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("Saved a read-only transcript."), "Open", "Reveal");
+  });
+
+  it("says when earlier activity is missing", async () => {
+    const shareExport = vi.fn(async () => ({ ok: true, value: { ...saved, truncated: true } }));
+    showQuickPick.mockImplementationOnce((items: unknown[]) => items[0]);
+    showSaveDialog.mockResolvedValueOnce({ scheme: "file", fsPath: "/tmp/room.html" });
+    await saveTranscript({ state: { mode: "host", roomCode: "K7MNP-4XQ2R" }, actions: { shareExport } } as unknown as MultiCodeController);
+    expect(shareExport).toHaveBeenCalledExactlyOnceWith("/tmp/room.html", expect.objectContaining({ patches: false, anonymize: false }));
+    expect(showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("Earlier activity is not included"), "Open", "Reveal");
+  });
+
+  it("writes nothing when cancelled, outside a hosted room, or for a file on another machine", async () => {
+    const shareExport = vi.fn();
+    await saveTranscript({ state: { mode: "join", roomCode: "K7MNP-4XQ2R" }, actions: { shareExport } } as unknown as MultiCodeController);
+    expect(showQuickPick).not.toHaveBeenCalled();
+    showQuickPick.mockResolvedValueOnce(undefined);
+    await saveTranscript({ state: { mode: "host", roomCode: "K7MNP-4XQ2R" }, actions: { shareExport } } as unknown as MultiCodeController);
+    expect(showSaveDialog).not.toHaveBeenCalled();
+    showQuickPick.mockImplementationOnce((items: unknown[]) => items[0]);
+    showSaveDialog.mockResolvedValueOnce(undefined);
+    await saveTranscript({ state: { mode: "host", roomCode: "K7MNP-4XQ2R" }, actions: { shareExport } } as unknown as MultiCodeController);
+    showQuickPick.mockImplementationOnce((items: unknown[]) => items[0]);
+    showSaveDialog.mockResolvedValueOnce({ scheme: "vscode-remote", fsPath: "/remote/room.html" });
+    await saveTranscript({ state: { mode: "host", roomCode: "K7MNP-4XQ2R" }, actions: { shareExport } } as unknown as MultiCodeController);
+    expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("on this computer"));
+    expect(shareExport).not.toHaveBeenCalled();
   });
 });
 

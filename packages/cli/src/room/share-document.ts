@@ -1,0 +1,367 @@
+import { redactSecrets } from "@multicode/agent-adapters";
+import type { AgentPlanItem, AgentQuestion, TranscriptEntry, WorkspaceDiffFile } from "@multicode/protocol";
+import type { TranscriptSnapshot } from "./transcript.js";
+
+/**
+ * A room's conversation as a read-only share (`multicode share`, `/share`):
+ * built field by field from the host's transcript, never by copying a room
+ * message, so nothing reaches it that this file does not name.
+ *
+ * Left out on purpose: the agent's reasoning, command and tool output, tool
+ * arguments and previews (file contents, queries, URLs), approval details
+ * (full patches and arguments), working directories, usage and cost, room
+ * errors and image bytes (the transcript has none). Everything kept, names
+ * included, goes through `redactShareText`.
+ */
+export interface ShareDocument {
+  version: 1;
+  host: string;
+  agent: string;
+  /** When the share was made, in milliseconds. */
+  createdAt: number;
+  /** When the first entry it holds happened, if any. */
+  startedAt?: number;
+  /** The room dropped its oldest conversation for space, or the share dropped its oldest rows: earlier activity is missing. */
+  truncated: boolean;
+  /** Some long entries were cut short. */
+  shortened: boolean;
+  /** Everyone who prompted, stopped the agent or decided something in the rows kept, in order of appearance. */
+  people: string[];
+  rows: ShareRow[];
+  /** The latest workspace diff: its files always, the patch only when the host asked for it. */
+  diff?: { files: WorkspaceDiffFile[]; additions: number; deletions: number; patch?: string; truncated?: boolean };
+}
+
+export type ShareRow = { at: number } & (
+  | { kind: "prompt" | "steer"; by: string; host?: true; text: string; images?: number }
+  | { kind: "reply"; text: string }
+  | { kind: "command"; text: string; ok?: boolean }
+  | { kind: "tool"; text: string; ok?: boolean }
+  | { kind: "plan"; items: AgentPlanItem[] }
+  | { kind: "decision"; text: string; by?: string }
+  | { kind: "question"; text: string; answer?: string; by?: string }
+  | { kind: "interrupt"; by: string }
+  | { kind: "event"; text: string }
+);
+
+export interface ShareOptions {
+  host: string;
+  agent: string;
+  /** Include the latest diff's patch text, which may contain private code. */
+  patches?: boolean;
+  /** Replace people's names with "Host" and "Participant 1", "Participant 2"…, in the text too. */
+  anonymize?: boolean;
+  /** Everyone in the room, so a name that only appears in the text is replaced too when anonymizing. */
+  names?: readonly string[];
+  /** Shown as `.` wherever it appears. */
+  workspacePath?: string;
+  /** Shown as `~` wherever it appears. */
+  home?: string;
+  /** Whose secret-looking variables' values are redacted; the host's own environment by default. */
+  environment?: NodeJS.ProcessEnv;
+  now?: number;
+}
+
+/** The most one entry keeps, in characters; the transcript already caps an event at 60,000. */
+export const maxShareRowText = 20_000;
+/** The most of a patch a share keeps, in characters. */
+export const maxSharePatch = 200_000;
+/** The most all rows together take, as JSON; the oldest go first past it. */
+export const maxShareRowsBytes = 3 * 1024 * 1024;
+const maxNameLength = 60;
+
+const redacted = "[REDACTED]";
+/** Variables whose names say they hold a secret: their values are redacted wherever they appear. */
+const secretName = /SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|(?:^|_)KEY$/i;
+const minimumSecretLength = 8;
+/** A key or variable name that says its value is a secret: db_password, API_KEY, clientSecret, auth_token… */
+// Bounded on both sides, so a long run of identifier characters (a base64 blob, say) costs little to scan.
+const secretKey = String.raw`[A-Za-z0-9_.-]{0,40}(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|private[_-]?key|access[_-]?key|credentials?)[A-Za-z0-9_.-]{0,40}`;
+/** A value: quoted (spaces allowed), or a bare word with at least one letter, so numeric settings such as max_tokens = 4096 stay. */
+const secretValue = String.raw`(?:"[^"\n]*"|'[^'\n]*'|(?=[^\s"',;}]*[A-Za-z])[^\s"',;}]{3,})`;
+const quotedLike = (value: string) => value.startsWith("\"") ? `"${redacted}"` : value.startsWith("'") ? `'${redacted}'` : redacted;
+
+const secretPatterns: Array<[RegExp, string | ((...groups: string[]) => string)]> = [
+  // PEM private keys, through their end line (or the end of the text, when it was cut).
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, redacted],
+  [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, redacted],
+  [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, redacted],
+  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, redacted],
+  [/\bAIza[0-9A-Za-z_-]{35}/g, redacted],
+  [/\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g, redacted],
+  [/\bnpm_[A-Za-z0-9]{36}\b/g, redacted],
+  // JSON Web Tokens: three base64url parts, the first a JSON header.
+  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, redacted],
+  // Credentials in a URL, scheme://user:password@host, up to the last @ before the host: a password may hold an @.
+  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:]+:[^\s/?#]*@/gi, `$1${redacted}@`],
+  // curl -u user:password (and --user): the user stays.
+  [/((?:^|\s)(?:-u|--user)(?:\s+|=))(["']?)([^\s:"']+):[^\s"']+\2/g, `$1$2$3:${redacted}$2`],
+  // MySQL and MariaDB clients take a password stuck to -p; only after their names, since -p means other things elsewhere.
+  [/(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]*?\s-p)(?=\S)("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, `$1${redacted}`],
+  // Command-line flags: --password=x, --password x, --token "a b", --api-key x…
+  [/(--(?:password|passwd|pass|token|auth-token|api[-_]?key|secret|client-secret|access[-_]?key)(?:=|\s+))(?!-)("[^"\n]*"|'[^'\n]*'|[^\s"']+)/gi, `$1${redacted}`],
+  // Assignments and keys, any case, quoted or not: export db_password=x, PASSWORD='a b', password: x, "apiKey": "x".
+  [new RegExp(String.raw`(?<![A-Za-z0-9_.-])(["']?)(${secretKey})\1(\s*[=:]\s*)(${secretValue})`, "gi"), (_match, quote, name, separator, value) => `${quote}${name}${quote}${separator}${quotedLike(value ?? "")}`],
+];
+
+/**
+ * `text` with credentials replaced by [REDACTED], best effort: the values of
+ * the environment's secret-looking variables, keys by their well-known shapes,
+ * private keys, URL and curl credentials, password flags, and secret
+ * assignments; then the workspace path as `.` and the home directory as `~`.
+ */
+export function redactShareText(text: string, options: Pick<ShareOptions, "environment" | "workspacePath" | "home"> = {}): string {
+  const environment = options.environment ?? process.env;
+  let result = redactSecrets(text, environment);
+  const values = Object.entries(environment)
+    .filter(([name, value]) => secretName.test(name) && typeof value === "string" && value.trim().length >= minimumSecretLength)
+    .map(([, value]) => (value as string).trim())
+    .sort((left, right) => right.length - left.length);
+  for (const value of values) result = result.split(value).join(redacted);
+  for (const [pattern, replacement] of secretPatterns) result = result.replace(pattern, replacement as string);
+  // The workspace first: it is usually inside the home directory.
+  for (const [prefix, shown] of [[options.workspacePath, "."], [options.home, "~"]] as const) {
+    if (prefix && prefix.length > 1) result = result.split(prefix).join(shown);
+  }
+  return result;
+}
+
+/** `value` cut to at most `limit` UTF-16 units, never between the two halves of a surrogate pair. */
+export function clipText(value: string, limit: number): string {
+  if (value.length <= limit) return value;
+  const last = value.charCodeAt(limit - 1);
+  return value.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
+/** Claude's file tools, whose summary is the display name and the file's path. */
+const fileTools = new Set(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+/** The share of a host's transcript; see `ShareDocument` for what it leaves out. */
+export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries" | "droppedThrough">, options: ShareOptions): ShareDocument {
+  let shortened = false;
+  const clean = (text: string, limit = maxShareRowText): string => {
+    const value = redactShareText(text, options);
+    if (value.length <= limit) return value;
+    shortened = true;
+    return clipText(value, limit) + "…";
+  };
+  const name = (value: string): string => clipText(redactShareText(value, options).replace(/\s+/g, " ").trim(), maxNameLength);
+  const host = name(options.host) || "Host";
+  const aliases = new Map<string, string>();
+  const alias = (shown: string): string => {
+    const key = shown.toLowerCase();
+    if (key === host.toLowerCase()) return "Host";
+    if (!aliases.has(key)) aliases.set(key, `Participant ${aliases.size + 1}`);
+    return aliases.get(key) as string;
+  };
+  const person = (value: string | undefined, isHost = false): string => {
+    const shown = name(value ?? "") || (isHost ? host : "Someone");
+    if (!options.anonymize) return shown;
+    return isHost ? "Host" : alias(shown);
+  };
+
+  const rows: ShareRow[] = [];
+  const keyed = new Map<string, ShareRow>();
+  const keep = (key: string | undefined, row: ShareRow): void => {
+    rows.push(row);
+    if (key) keyed.set(key, row);
+  };
+  /** A tool as its name only, never its arguments; a Claude file tool's path too when it is inside the workspace. */
+  const toolText = (event: { toolName: string; displayName: string; summary?: string }): string => {
+    const shown = clean(event.displayName, 200);
+    const prefix = `${event.displayName}: `;
+    if (!fileTools.has(event.toolName) || !event.summary?.startsWith(prefix)) return shown;
+    const target = redactShareText(event.summary.slice(prefix.length), options);
+    return /^\.\/[^\n]{1,500}$/.test(target) && !target.split("/").includes("..") ? `${shown}: ${target.slice(2)}` : shown;
+  };
+  const questions = new Map<string, AgentQuestion[]>();
+  let diff: ShareDocument["diff"];
+
+  for (const entry of transcript.entries as TranscriptEntry[]) {
+    const { message, at } = entry;
+    switch (message.type) {
+      case "prompt.started":
+      case "prompt.steered": {
+        const prompt = message.prompt;
+        const isHost = prompt.participantId === "host";
+        const images = prompt.attachments?.filter((attachment) => attachment.kind === "image").length ?? 0;
+        keep(undefined, { at, kind: message.type === "prompt.steered" ? "steer" : "prompt", by: person(prompt.participantName, isHost), ...(isHost ? { host: true as const } : {}), text: clean(prompt.text), ...(images ? { images } : {}) });
+        break;
+      }
+      case "agent.interrupt.requested":
+        keep(undefined, { at, kind: "interrupt", by: person(message.name, message.participantId === "host") });
+        break;
+      case "workspace.diff": {
+        const files = (message.diff.files ?? []).map((file) => ({ path: clean(file.path, 500), additions: file.additions, deletions: file.deletions, ...(file.binary ? { binary: true } : {}) }));
+        const sum = (field: "additions" | "deletions") => message.diff[field] ?? files.reduce((total, file) => total + file[field], 0);
+        let patch: string | undefined;
+        if (options.patches && !message.diff.text.startsWith("Unable to read workspace diff:")) patch = clean(message.diff.text, maxSharePatch);
+        diff = { files, additions: sum("additions"), deletions: sum("deletions"), ...(patch !== undefined ? { patch } : {}), ...(message.diff.truncated ? { truncated: true } : {}) };
+        break;
+      }
+      case "agent.event": {
+        const event = message.event;
+        switch (event.type) {
+          case "agent.message.delta":
+          case "agent.message.completed": {
+            const key = `reply:${event.turnId}:${event.itemId}`;
+            const row = keyed.get(key);
+            const previous = row?.kind === "reply" ? row.text : "";
+            const text = event.type === "agent.message.delta" ? previous + event.text : event.text || previous;
+            if (row?.kind === "reply") row.text = text;
+            else keep(key, { at, kind: "reply", text });
+            break;
+          }
+          case "command.started":
+            keep(`item:${event.turnId}:${event.itemId}`, { at, kind: "command", text: clean(event.command, 2_000) });
+            break;
+          case "command.exited": {
+            const row = keyed.get(`item:${event.turnId}:${event.itemId}`);
+            if (row?.kind === "command") row.ok = event.exitCode === 0;
+            break;
+          }
+          case "tool.started":
+            keep(`item:${event.turnId}:${event.itemId}`, { at, kind: "tool", text: toolText(event) });
+            break;
+          case "tool.completed": {
+            const row = keyed.get(`item:${event.turnId}:${event.itemId}`);
+            if (row?.kind === "tool") row.ok = event.status === "completed";
+            else keep(`item:${event.turnId}:${event.itemId}`, { at, kind: "tool", text: toolText(event), ok: event.status === "completed" });
+            break;
+          }
+          case "plan.updated": {
+            const items = event.items.slice(0, 50).map((item) => ({ text: clean(item.text, 500), status: item.status }));
+            const row = keyed.get(`plan:${event.turnId}`);
+            if (row?.kind === "plan") row.items = items;
+            else keep(`plan:${event.turnId}`, { at, kind: "plan", items });
+            break;
+          }
+          case "approval.requested":
+            keep(`approval:${event.requestId}`, { at, kind: "decision", text: `Asked to approve ${approvalKindText(event.request?.kind)}.` });
+            break;
+          case "approval.resolved": {
+            const row = keyed.get(`approval:${event.requestId}`);
+            const by = event.withdrawn || !event.actorName ? undefined : person(event.actorName, name(event.actorName).toLowerCase() === host.toLowerCase());
+            const text = event.withdrawn ? "The request was withdrawn." : event.decision === "accept" ? (event.scope === "session" ? "Approved for the session." : "Approved.") : event.decision === "decline" ? "Declined." : "Cancelled.";
+            if (row?.kind === "decision") { row.text = `${row.text.replace(/\.$/, "")}: ${text.charAt(0).toLowerCase()}${text.slice(1)}`; if (by) row.by = by; }
+            // A session grant answers requests that were never published.
+            else if (event.scope === "session" && !event.withdrawn) keep(undefined, { at, kind: "decision", text: "Allowed by a session approval.", ...(by ? { by } : {}) });
+            break;
+          }
+          case "input.requested":
+            questions.set(event.requestId, event.questions);
+            keep(`input:${event.requestId}`, { at, kind: "question", text: clean(event.questions.map((question) => question.question).join("\n"), 4_000) });
+            break;
+          case "input.answered": {
+            const row = keyed.get(`input:${event.requestId}`);
+            if (row?.kind !== "question") break;
+            const asked = questions.get(event.requestId) ?? [];
+            row.answer = clean(Object.entries(event.answers).map(([id, value]) => {
+              const label = asked.find((question) => question.id === id)?.header;
+              const answer = Array.isArray(value) ? value.join(", ") : value;
+              return label && asked.length > 1 ? `${label}: ${answer}` : answer;
+            }).join("\n"), 4_000);
+            if (event.actorName) row.by = person(event.actorName, name(event.actorName).toLowerCase() === host.toLowerCase());
+            break;
+          }
+          case "input.cancelled": {
+            const row = keyed.get(`input:${event.requestId}`);
+            if (row?.kind === "question") row.answer = "No answer.";
+            break;
+          }
+          case "turn.completed":
+            if (event.status === "interrupted" || event.status === "failed") keep(undefined, { at, kind: "event", text: event.status === "failed" ? "The turn failed." : "The turn was interrupted." });
+            break;
+          case "agent.error":
+            keep(undefined, { at, kind: "event", text: clean(`Error: ${event.message}`, 2_000) });
+            break;
+          case "agent.exited":
+            keep(undefined, { at, kind: "event", text: "The agent stopped." });
+            break;
+          // Everything else stays out: reasoning, command and tool output, statuses, undo and usage events.
+          default:
+            break;
+        }
+        break;
+      }
+      // Room errors and anything else the transcript keeps are not part of the share.
+      default:
+        break;
+    }
+  }
+
+  // Replies are cleaned once complete: a secret split across deltas is only found in the whole text.
+  for (const row of rows) if (row.kind === "reply") row.text = clean(row.text);
+
+  if (options.anonymize) {
+    // Everyone in the room gets a pseudonym, also those who only appear in the text.
+    for (const known of options.names ?? []) { const shown = name(known); if (shown) alias(shown); }
+    const replace = pseudonymize([[host, "Host"], ...[...aliases].map(([key, pseudonym]) => [key, pseudonym] as [string, string])]);
+    for (const row of rows) {
+      if ("text" in row) row.text = replace(row.text);
+      if (row.kind === "question" && row.answer !== undefined) row.answer = replace(row.answer);
+      if (row.kind === "plan") row.items = row.items.map((item) => ({ ...item, text: replace(item.text) }));
+    }
+    if (diff) diff = { ...diff, files: diff.files.map((file) => ({ ...file, path: replace(file.path) })), ...(diff.patch !== undefined ? { patch: replace(diff.patch) } : {}) };
+  }
+
+  let truncated = transcript.droppedThrough > 0;
+  let size = rows.reduce((total, row) => total + jsonBytes(row), 0);
+  while (rows.length > 1 && size > maxShareRowsBytes) {
+    size -= jsonBytes(rows.shift() as ShareRow);
+    truncated = true;
+  }
+  const people: string[] = [];
+  for (const row of rows) {
+    const by = "by" in row ? row.by : undefined;
+    if (by && !people.includes(by)) people.push(by);
+  }
+  const first = rows[0]?.at;
+  return {
+    version: 1,
+    host: options.anonymize ? "Host" : host,
+    agent: name(options.agent) || "Agent",
+    createdAt: options.now ?? Date.now(),
+    ...(first !== undefined ? { startedAt: first } : {}),
+    truncated,
+    shortened,
+    people,
+    rows,
+    ...(diff ? { diff } : {}),
+  };
+}
+
+/**
+ * Replaces each name, whole word and any case, with its pseudonym; a name of several words also by each word of three
+ * letters or more (a first name alone), and every email address, which names someone too.
+ */
+function pseudonymize(names: Array<[string, string]>): (text: string) => string {
+  const pairs = new Map<string, string>();
+  for (const [full, pseudonym] of names) {
+    const lower = full.toLowerCase();
+    if (lower.length >= 2 && !pairs.has(lower)) pairs.set(lower, pseudonym);
+    for (const part of lower.split(" ")) if (part.length >= 3 && !pairs.has(part)) pairs.set(part, pseudonym);
+  }
+  const ordered = [...pairs].sort(([left], [right]) => right.length - left.length);
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = ordered.length ? new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${ordered.map(([key]) => escape(key)).join("|")})(?![\p{L}\p{N}_])`, "giu") : undefined;
+  return (text) => {
+    const withoutEmail = text.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, "[email]");
+    return pattern ? withoutEmail.replace(pattern, (match) => pairs.get(match.toLowerCase()) ?? match) : withoutEmail;
+  };
+}
+
+function jsonBytes(value: unknown): number { return Buffer.byteLength(JSON.stringify(value), "utf8"); }
+
+/** An approval's kind as the share names it: never its details. */
+function approvalKindText(kind: string | undefined): string {
+  switch (kind) {
+    case "command": return "a command";
+    case "file-change": return "a file change";
+    case "plan": return "a plan";
+    case "permissions": return "more permissions";
+    case "network": return "network access";
+    case "tool": return "a tool call";
+    default: return "an action";
+  }
+}

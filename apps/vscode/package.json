@@ -251,6 +251,10 @@
         "title": "MultiCode: Invite or Manage Browser Guests"
       },
       {
+        "command": "multicode.saveTranscript",
+        "title": "MultiCode: Save Read-Only Transcript"
+      },
+      {
         "command": "multicode.copyReviewerInvite",
         "title": "MultiCode: Copy Reviewer Invite"
       },
@@ -356,6 +360,10 @@
         },
         {
           "command": "multicode.browserGuests",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.saveTranscript",
           "when": "multicode.hosting"
         }
       ],

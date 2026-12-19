@@ -122,6 +122,7 @@ const slashCommands: SlashCommand[] = [
   { name: "/invite", description: "Show the invite again", command: "invite" },
   { name: "/reviewer-invite", args: "[new]", description: "Show the reviewer invite; new replaces it", command: "reviewer-invite" },
   { name: "/viewer-invite", args: "[patches|stop]", description: "Share a one-hour read-only browser link", command: "viewer-invite" },
+  { name: "/share", args: "[patches] [anonymous]", description: "Save the conversation as a read-only HTML file", command: "share" },
   { name: "/quit", description: "Leave the room" },
 ];
 

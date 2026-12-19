@@ -78,6 +78,7 @@ export interface ChatActions {
   approve(requestId: string | number, decision: ApprovalDecision, options?: ApproveOptions): void | Promise<void>;
   answer(requestId: string, answers: AgentInputAnswers | null): void | Promise<void>;
   copyInvite(): void | Promise<void>;
+  saveTranscript(): void | Promise<void>;
   openOutput(): void | Promise<void>;
   reviewChanges(): void | Promise<void>;
   resumeQueue(): void | Promise<void>;
@@ -210,6 +211,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         break;
       }
       case "copyInvite": await this.actions.copyInvite(); break;
+      case "saveTranscript": await this.actions.saveTranscript(); break;
       case "openOutput": await this.actions.openOutput(); break;
       case "reviewChanges": await this.actions.reviewChanges(); break;
       case "resumeQueue": await this.actions.resumeQueue(); break;
