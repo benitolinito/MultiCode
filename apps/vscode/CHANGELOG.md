@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.7.0
 
 - Save a room's conversation as a read-only HTML file for a code review or to show the session off: type `/` in the chat and choose **Save transcript**, or run **MultiCode: Save Read-Only Transcript** (`multicode share` or `/share` in the terminal). It holds the prompts, replies, commands, plans and approvals, with names and times. You can include the latest diff or hide people's names. The agent's reasoning, command output and approval details are left out, and text that looks like a key or token is redacted. The file has no scripts and works offline. Save it before the room ends.
 - Cap what a room you host can spend: set **MultiCode: Set Spending Cap** (or `multicode.spendLimitUsd`, `--spend-limit`, `/spend` in the terminal) to an amount in dollars, and the queue pauses once the agent's cost estimate for the whole room reaches it. Everyone sees why; the host raises or removes the cap to carry on. The Usage panel shows what the room has spent against the cap. Meant for rooms billed per token; Codex reports no cost, so a cap there never pauses. Needs a host on this version.

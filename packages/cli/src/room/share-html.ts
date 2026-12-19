@@ -117,7 +117,7 @@ h1{margin:4px 0;font-size:24px}
 h2{font-size:17px;margin:0 0 8px}
 .meta,.muted,footer{color:var(--muted)}
 footer{font-size:13px;border-top:1px solid var(--line);margin-top:32px;padding-bottom:32px}
-.notice{border:1px solid var(--line);border-left:3px solid var(--accent);background:var(--card);padding:8px 12px;border-radius:6px}
+.notice{border:1px solid var(--accent);background:var(--card);padding:8px 12px;border-radius:6px}
 article{margin:18px 0;padding:12px 14px;border-radius:8px;border:1px solid var(--line)}
 article.prompt{background:var(--card)}
 .by{font-size:13px;margin-bottom:4px}
