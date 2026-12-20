@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { closeCode, closeDisposition, encodePipeData, maxPipeFrameBytes, pipeOp, type RelayControl } from "@multicode/protocol";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Peer } from "../../../packages/relay/src/conformance.js";
-import { startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
+import { expectWorkersServing, startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
 
 /**
  * Connections the Worker closed, or that closed themselves, while data was
@@ -37,6 +37,7 @@ function answerClose(peer: Peer): void {
 describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }, () => {
   const workers: TestWorker[] = [];
   const peers: Peer[] = [];
+  afterEach(async () => { await expectWorkersServing(workers); }, 30_000);
   afterAll(async () => {
     for (const peer of peers) peer.socket.terminate();
     await Promise.all(workers.map((worker) => worker.stop()));
