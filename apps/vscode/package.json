@@ -271,6 +271,22 @@
         "title": "MultiCode: Resume Prompt Queue"
       },
       {
+        "command": "multicode.handOff",
+        "title": "MultiCode: Hand Off Room…"
+      },
+      {
+        "command": "multicode.cancelHandoff",
+        "title": "MultiCode: Cancel Handoff"
+      },
+      {
+        "command": "multicode.acceptHandoff",
+        "title": "MultiCode: Accept Room Handoff…"
+      },
+      {
+        "command": "multicode.declineHandoff",
+        "title": "MultiCode: Decline Room Handoff"
+      },
+      {
         "command": "multicode.stop",
         "title": "MultiCode: Stop or Leave Room",
         "icon": "$(debug-stop)"
@@ -365,6 +381,22 @@
         {
           "command": "multicode.saveTranscript",
           "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.handOff",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.cancelHandoff",
+          "when": "multicode.handoffPending"
+        },
+        {
+          "command": "multicode.acceptHandoff",
+          "when": "multicode.handoffOffered"
+        },
+        {
+          "command": "multicode.declineHandoff",
+          "when": "multicode.handoffOffered"
         }
       ],
       "explorer/context": [

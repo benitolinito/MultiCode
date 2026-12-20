@@ -13,7 +13,7 @@ export const resetPeopleSignature = () => { peopleSignature = ''; };
 
 export function renderPeople() {
   const cap = window.innerWidth <= 370 ? 2 : 4;
-  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName, state.agentConfig?.mcpServers, state.projectCommands]);
+  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName, state.agentConfig?.mcpServers, state.projectCommands, state.handoffTo]);
   if (signature === peopleSignature) return;
   peopleSignature = signature;
   elements.people.replaceChildren();
@@ -71,6 +71,14 @@ function renderPeoplePanel() {
         toggle('prompter', 'Can prompt', person.canPrompt, 'Send prompts, and edit, steer, or stop queued ones'),
         toggle('reviewer', 'Can review', person.canReview, 'Approve commands, edits, and plans; undo and accept changes'),
       );
+      // Not while a handoff is under way: the / menu cancels that one.
+      if (!state.handoffTo) {
+        const handOff = node('button', 'ghost person-handoff', 'Hand off…');
+        handOff.title = 'Hand the room to ' + person.name + ', who hosts it from their machine';
+        handOff.setAttribute('aria-label', 'Hand off the room to ' + person.name);
+        handOff.addEventListener('click', () => { closePeople(); post('handOff', { participantIds: person.ids }); });
+        roles.append(handOff);
+      }
       row.append(roles);
     }
     rows.push(row);

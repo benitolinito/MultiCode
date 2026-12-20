@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
@@ -7,11 +7,13 @@ import { AgentSignIn, type HostBilling } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
-import { askContinueConversation, askRoomToken, copyInvite, doctor, openPullRequest, parseConversations, pickConversation, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, saveTranscript, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
+import { askContinueConversation, askRoomToken, cancelHandoff, copyInvite, doctor, handOffRoom, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, saveTranscript, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
+import { handoffExit, hostedResume, hostHandoffEvent, type HostHandoff } from "./host-handoff.js";
+import { IncomingHandoff, offerLines, type IncomingOutcome } from "./incoming-handoff.js";
 import { inviteShareText } from "./invite.js";
 import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, nodeTooOld, nodeVersion } from "./node-runtime.js";
 import { plainNotice } from "./notice.js";
@@ -22,7 +24,7 @@ import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./works
 import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
 import { parseInvite, publicRelayUrl, validDisplayName } from "@multicode/protocol";
-import type { AgentPermissionMode, AgentProvider, RoomAlert, SessionStatusEvent } from "@multicode/protocol";
+import type { AgentPermissionMode, AgentProvider, RoomAlert, SessionStatusEvent, TransferOffer } from "@multicode/protocol";
 import { programPath } from "@multicode/protocol/windows-command";
 import { inspectHosting, inspectManagedRoomWorktree } from "@multicode/workspace";
 
@@ -51,12 +53,15 @@ interface RoomSessionState {
   failure?: string | undefined;
   /** Join mode only: the host has admitted this window, so the room is showing (and a fatal error ends a room, not a join). */
   admitted?: boolean | undefined;
+  /** Host mode only: a handoff of the room, from the offer until the room carries on or the host stops (see host-handoff.ts). */
+  handoff?: HostHandoff | undefined;
 }
 const idleState = (): RoomSessionState => ({ ready: false });
 const conversationKey = (provider: AgentProvider, workspace: string) => `multicode.${provider}-conversation.${workspaceHandoffId(workspace)}`;
 /** Set once the participant has been told that a shared mirror needs no trust. */
 const mirrorTrustNoticeKey = "multicode.mirrorTrustNoticeShown";
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+const samePath = (left: string, right: string) => process.platform === "win32" ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase() : path.resolve(left) === path.resolve(right);
 
 export class MultiCodeController implements vscode.Disposable {
   readonly output = vscode.window.createOutputChannel("MultiCode");
@@ -75,6 +80,26 @@ export class MultiCodeController implements vscode.Disposable {
   /** Keeps the host room's handoff marked alive, so a reload can tell a room it just paused from an old one. */
   private aliveTimer: ReturnType<typeof setInterval> | undefined;
   private fileIndex: { root: string; files: string[]; at: number } | undefined;
+  /** A room handoff offered to this window, received by `multicode receive-handoff` in the checkout the person picks. */
+  private readonly incoming = new IncomingHandoff({
+    send: (message) => this.collaboration.sendTransfer(message),
+    spawn: (checkout) => {
+      const command = this.cli.command();
+      return spawn(command.executable, [...command.prefixArgs, "receive-handoff"], { cwd: checkout, env: this.cli.environment(), stdio: "pipe" });
+    },
+    log: (text) => this.output.append(text),
+    onOffer: (offer) => this.handoffOfferArrived(offer),
+    onWithdrawn: (offer, reason) => {
+      this.clearIncomingOffer();
+      const text = `The offer of the room from ${offer.from.name} ended: ${reason}.`;
+      this.chat.note(text);
+      void vscode.window.showInformationMessage(plainNotice(text));
+    },
+    onRefused: (offer, reason) => void this.handoffRefused(offer, reason),
+    onProgress: (phase, received, total) => this.setStatus(`$(sync~spin) MultiCode: receiving the room ${phase === "package" ? "" : "state "}${Math.min(100, Math.round(received / Math.max(1, total) * 100))}%`),
+    onCommitting: (offer, checkout) => void this.recordIncoming(offer, checkout, false),
+    onEnd: (outcome) => void this.incomingEnded(outcome),
+  });
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.cli = new MultiCodeCli(context.extensionPath, this.output, [context.globalStorageUri.fsPath]);
@@ -114,6 +139,10 @@ export class MultiCodeController implements vscode.Disposable {
       revokeGrants: () => { void vscode.commands.executeCommand("multicode.revokeSessionGrants"); },
       openChangedFile: (file) => this.openChangedFile(file),
       openWorkspaceFile: (reference) => this.openWorkspaceFile(reference),
+      handOff: (participantIds) => handOffRoom(this, participantIds),
+      cancelHandoff: () => cancelHandoff(this),
+      acceptHandoff: () => this.acceptHandoff(),
+      declineHandoff: () => this.declineHandoff(),
     });
     this.collaboration = new CollaborationBridge((message) => {
       if (message.type === "agent.config") {
@@ -133,7 +162,8 @@ export class MultiCodeController implements vscode.Disposable {
     }, (turnId, revision, diff) => this.chat.previewWorkspaceDiff(turnId, revision, diff),
     (workspace) => this.workspaceSynchronized(workspace), context.globalStorageUri.fsPath,
     (event, details) => this.output.appendLine(`[${new Date().toISOString()}] ${event} ${JSON.stringify(details)}`),
-    (message, info) => this.handleFatalRoomError(message, info?.outdated === true));
+    (message, info) => this.handleFatalRoomError(message, info?.outdated === true),
+    (message) => this.incoming.receive(message));
     this.status.name = "MultiCode";
     this.setIdle();
     this.status.show();
@@ -207,14 +237,18 @@ export class MultiCodeController implements vscode.Disposable {
     });
   }
 
-  /** `multicode host` arguments from the settings; the caller adds any resume flags. */
-  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, workspace: string, name?: string): string[] {
+  /**
+   * `multicode host` arguments from the settings; the caller adds any resume flags. A room `handedOver` from another
+   * machine keeps the room's own approval mode, limits and relay, as its new host accepted them: a mode or limit flag
+   * would change them, and a relay flag naming another relay would end the room instead of resuming it.
+   */
+  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, workspace: string, name?: string, handedOver = false): string[] {
     const config = vscode.workspace.getConfiguration("multicode");
     const args = ["host", "--agent", provider, "--name", name ?? this.displayName()];
     if (provider === "claude") {
       args.push("--claude-auth", claudeAuth ?? "api-key");
       const claudeMode = config.get<AgentPermissionMode>("claudeMode", "ask");
-      if (claudeMode !== "ask") args.push("--claude-mode", claudeMode);
+      if (claudeMode !== "ask" && !handedOver) args.push("--claude-mode", claudeMode);
       if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
       // Machine-scoped, so a workspace's settings cannot turn it off. An older CLI refuses the flag; RoomProcess explains that.
       args.push(...claudeSandboxArguments(config.get<boolean>("claudeSandbox", false), config.get<unknown>("claudeSandboxAllowedDomains", [])));
@@ -227,9 +261,10 @@ export class MultiCodeController implements vscode.Disposable {
       args.push(...commands.args);
     }
     // Only a mode other than the default is passed, so a custom multicode.executable from before Codex had modes still starts.
-    if (provider === "codex") args.push(...codexModeArguments(config.get<string>("codexMode"), config.inspect<string>("codexMode")?.defaultValue));
+    if (provider === "codex" && !handedOver) args.push(...codexModeArguments(config.get<string>("codexMode"), config.inspect<string>("codexMode")?.defaultValue));
     const providerExecutable = agentExecutable(provider);
     if (providerExecutable) args.push("--agent-executable", providerExecutable);
+    if (handedOver) return args;
     const relay = config.get<string>("relayUrl")?.trim();
     if (relay) args.push("--relay", relay);
     const promptLimit = config.get<number>("promptLimit", 0);
@@ -244,26 +279,33 @@ export class MultiCodeController implements vscode.Disposable {
    * After a window reload (or a VS Code restart) the host process is gone, but
    * its room is paused, not ended: the relay keeps it open for 10 minutes. A
    * room this window was hosting moments ago comes back by itself; an older one
-   * is offered, without a dialog in the way.
+   * is offered, without a dialog in the way. So is a room handed to this person:
+   * one that arrived comes back by itself, one whose handoff stopped partway is
+   * offered (see `hostedResume`).
    */
   private async resumeHostedRoom(handoff: WorkspaceHandoff, workspace: string): Promise<void> {
-    const age = Date.now() - handoff.updatedAt;
-    if (age > 11 * 60_000) { await this.handoffs.forget(workspace); return; }
+    const plan = hostedResume(handoff, Date.now());
+    if (plan.action === "forget") {
+      await this.handoffs.forget(workspace);
+      if (plan.text) void vscode.window.showWarningMessage(plainNotice(plan.text));
+      return;
+    }
     if (!await this.trustedToHost()) return;
-    if (age > 90_000) {
-      const choice = await vscode.window.showInformationMessage(`Your MultiCode room ${handoff.roomLabel} is paused. It stays open for participants for up to 10 minutes.`, "Resume Room", "End Room");
+    if (plan.action === "ask") {
+      const choice = await (handoff.handedOver ? vscode.window.showWarningMessage : vscode.window.showInformationMessage)(plainNotice(plan.text), plan.resume, plan.other);
+      if (choice === "Leave It") { await this.handoffs.forget(workspace); return; }
       if (choice === "End Room") {
         await this.handoffs.forget(workspace);
         await this.cli.run(["end"], workspace).catch((error: unknown) => this.output.appendLine(`Could not end the paused room: ${errorText(error)}`));
         return;
       }
-      if (choice !== "Resume Room" || this.process.running) return;
+      if (choice !== plan.resume || this.process.running) return;
     }
     const provider = handoff.provider ?? "codex";
     const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
     if (!launch || this.process.running) return;
     this.agentProvider = provider;
-    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, workspace, handoff.name), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
+    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, workspace, handoff.name, handoff.handedOver !== undefined), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
   }
 
   async restoreWorkspaceSession(): Promise<void> {
@@ -283,7 +325,7 @@ export class MultiCodeController implements vscode.Disposable {
     void vscode.commands.executeCommand("setContext", "multicode.connected", true);
     // Opening the room's mirror restarts the extension, and the host takes co-author credit from each new hello.
     await this.refreshAuthor();
-    this.collaboration.connect(handoff.relay, token, name, { role: handoff.role });
+    this.collaboration.connect(handoff.relay, token, name, { role: handoff.role, hostTransfer: true });
     this.openChat();
   }
 
@@ -330,6 +372,171 @@ export class MultiCodeController implements vscode.Disposable {
     const label = this.roomLabel() ?? "connected";
     this.chat.ready(label);
     this.setStatus(`$(people) MultiCode: ${label}`, "Open the shared agent room", "multicode.sendPrompt");
+  }
+
+  /** Host: the offer went out (`handOffRoom`); the host's `handoff` status events say the rest. */
+  handoffOffered(name: string): void {
+    if (this.state.handoff) return;
+    this.state.handoff = { name, state: "offered" };
+    this.chat.setHandoff({ handoffTo: name });
+    void vscode.commands.executeCommand("setContext", "multicode.handoffPending", true);
+  }
+
+  /** Host: where a handoff stands, as the host tells this window (for one started here or in a terminal). */
+  private hostHandoffStatus(event: Extract<SessionStatusEvent, { kind: "handoff" }>): void {
+    const { handoff, show, text } = hostHandoffEvent(this.state.handoff, event);
+    this.state.handoff = handoff;
+    if (!show) return;
+    this.chat.setHandoff(show === "pending" ? { handoffTo: event.participant.name } : {});
+    void vscode.commands.executeCommand("setContext", "multicode.handoffPending", show === "pending");
+    // A host that stops next says how the room ended as it exits (see handoffExit).
+    if (show === "carried-on" && text) void vscode.window.showWarningMessage(plainNotice(text));
+  }
+
+  /** The host stopped after a handoff: someone else hosts the room now, or it paused here because the handoff didn't finish. */
+  private endAfterHandoff(state: RoomSessionState, after: NonNullable<ReturnType<typeof handoffExit>>): void {
+    if (after.outcome === "handed-off") {
+      void this.forgetHandoff();
+      this.clearRoom();
+      this.chat.stopped(after.text);
+      void vscode.window.showInformationMessage(plainNotice(after.text));
+      return;
+    }
+    // The room is saved here, paused, and so is this window's record of it: the new host may hold it, or may not.
+    if (state.workspace) void this.handoffs.touch(state.workspace);
+    this.clearRoom();
+    this.chat.stopped(after.text);
+    void vscode.window.showWarningMessage(plainNotice(after.text), "Resume Room").then((choice) => { if (choice) void this.restoreWorkspaceSession(); });
+  }
+
+  /** An offer to hand this window the room: in the chat, the / menu and a notification, until it is answered or withdrawn. */
+  private handoffOfferArrived(offer: TransferOffer): void {
+    const lines = offerLines(offer);
+    this.chat.setHandoff({ handoffOffer: { from: offer.from.name } });
+    this.chat.note(`${lines.join(" ")} Accept or decline it from the / menu.`, true);
+    void vscode.commands.executeCommand("setContext", "multicode.handoffOffered", true);
+    void vscode.window.showInformationMessage(plainNotice(lines[0] ?? ""), "Accept…", "Decline", "Details").then((choice) => {
+      if (this.incoming.offer !== offer) return;
+      if (choice === "Accept…") void this.acceptHandoff();
+      else if (choice === "Decline") this.declineHandoff();
+      else if (choice === "Details") this.openChat();
+    });
+  }
+
+  private clearIncomingOffer(): void {
+    this.chat.setHandoff({});
+    void vscode.commands.executeCommand("setContext", "multicode.handoffOffered", false);
+  }
+
+  /**
+   * Take the room offered to this window, in a clean checkout of its repository that the person picks (this window's
+   * own folder is usually MultiCode's read-only mirror of the room). `multicode receive-handoff` checks the checkout,
+   * then receives the room into it; see IncomingHandoff.
+   */
+  async acceptHandoff(): Promise<void> {
+    const offer = this.incoming.offer;
+    if (!offer || this.incoming.receiving) { void vscode.window.showInformationMessage(this.incoming.receiving ? "The room is already on its way to you." : "No one has offered you the room."); return; }
+    const from = plainNotice(offer.from.name);
+    const checkout = await pickHandoffCheckout(this.handoffCheckouts(), from);
+    if (!checkout) return;
+    // Withdrawn or expired while the picker was open: its notification may have gone unseen behind the picker.
+    const gone = `The offer of the room from ${from} ended while you were choosing a folder, so nothing was taken over.`;
+    if (this.incoming.offer !== offer) { void vscode.window.showInformationMessage(gone); return; }
+    if (this.inMultiCodeStorage(checkout)) { void vscode.window.showWarningMessage("That folder is MultiCode's copy of the room. Choose your own clean checkout of the repository."); return; }
+    const take = "Take Over Room";
+    const detail = [...offerLines(offer), `It moves into ${checkout}, and this window then hosts the room from there.`].map(plainNotice).join("\n\n");
+    if (await vscode.window.showWarningMessage(`Take over the room from ${from}?`, { modal: true, detail }, take) !== take) return;
+    if (this.incoming.offer !== offer || this.incoming.receiving) { void vscode.window.showInformationMessage(this.incoming.receiving ? "The room is already on its way to you." : gone.replace("choosing a folder", "confirming")); return; }
+    const connection = this.collaboration.transferIdentity;
+    if (!connection) { void vscode.window.showWarningMessage("This window isn't connected to the room, so the handoff wasn't accepted."); return; }
+    if (!this.incoming.accept(checkout, { code: connection.code, name: this.state.active?.name ?? this.displayName(), identity: connection.identity })) return;
+    this.setStatus("$(sync~spin) MultiCode: receiving the room", "Checking your checkout, then receiving the room");
+    this.chat.note(`Checking ${checkout}, then receiving the room…`);
+  }
+
+  declineHandoff(): void {
+    if (this.incoming.receiving) { void vscode.window.showInformationMessage("The room is already on its way to you."); return; }
+    if (!this.incoming.decline()) void vscode.window.showInformationMessage("No one has offered you the room.");
+  }
+
+  /** This window's folders a room could move into: not the room's mirror, which MultiCode keeps in its own storage. */
+  private handoffCheckouts(): string[] {
+    return (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === "file").map((folder) => folder.uri.fsPath).filter((folder) => !this.inMultiCodeStorage(folder));
+  }
+
+  private inMultiCodeStorage(folder: string): boolean {
+    const relative = path.relative(this.context.globalStorageUri.fsPath, folder);
+    return !relative.startsWith("..") && !path.isAbsolute(relative);
+  }
+
+  /** The checkout can't take the room (or the CLI couldn't start): the offer still stands, so offer another folder. */
+  private async handoffRefused(offer: TransferOffer, reason: string): Promise<void> {
+    this.showConnection();
+    const text = `That folder can't take the room over: ${reason}`;
+    this.chat.note(text, true);
+    const choice = await vscode.window.showErrorMessage(plainNotice(text), "Choose Another Folder", "Decline");
+    if (this.incoming.offer !== offer || this.incoming.receiving) return;
+    if (choice === "Choose Another Folder") await this.acceptHandoff();
+    else if (choice === "Decline") this.declineHandoff();
+  }
+
+  private async incomingEnded(outcome: IncomingOutcome): Promise<void> {
+    this.clearIncomingOffer();
+    if (outcome.outcome === "hosting") { await this.takeOverRoom(outcome); return; }
+    this.showConnection();
+    if (outcome.outcome === "declined") { this.chat.note("You declined the room."); return; }
+    const ended = `The handoff ${outcome.outcome === "cancelled" ? "was cancelled" : "failed"}: ${outcome.reason}`;
+    if (!outcome.mayBeIn) {
+      this.chat.note(ended, true);
+      void vscode.window.showWarningMessage(plainNotice(ended));
+      return;
+    }
+    // The room's credentials reached the checkout, so the room may be saved there, as the old host's side says too.
+    // The record written as they arrived makes the window that opens the checkout ask before resuming it.
+    const from = outcome.offer.from.name;
+    const here = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const opensHere = here !== undefined && samePath(here, outcome.mayBeIn);
+    const text = `${ended}. The room may be saved, paused, in ${outcome.mayBeIn}. Resume it there only if ${from} doesn't have it: ${opensHere ? "leave the room and reload this window" : "open that folder"}, and MultiCode asks.`;
+    this.chat.note(text, true);
+    const open = "Open Folder";
+    const choice = await vscode.window.showWarningMessage(plainNotice(text), ...(opensHere ? [] : [open]));
+    if (choice === open) await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(outcome.mayBeIn), { forceNewWindow: false });
+  }
+
+  /**
+   * Note in the checkout's record that a room handed to this window is there (`arrived`), or may be: its state started
+   * arriving, so if the handoff stops or this window closes now, the window that opens the checkout can say so and ask.
+   */
+  private async recordIncoming(offer: TransferOffer, checkout: string, arrived: boolean): Promise<void> {
+    await this.handoffs.persist({
+      workspace: checkout,
+      connection: { relay: this.state.active?.relay ?? "", name: this.state.active?.name ?? this.displayName(), role: "participant" },
+      mode: "host",
+      provider: offer.agent.provider,
+      roomLabel: this.roomLabel() ?? "",
+      roomId: undefined,
+      now: Date.now(),
+      handedOver: { from: offer.from.name, arrived },
+    }).catch((error: unknown) => this.output.appendLine(`Could not note where the room is arriving: ${errorText(error)}`));
+  }
+
+  /**
+   * The room is saved in the checkout, paused: leave it as a participant and carry it on as its host, as the terminal
+   * does after /accept-handoff. In this window when it has the checkout open; otherwise the window opens the checkout,
+   * and the window that opens resumes the room (`handedOver`), as after a reload.
+   */
+  private async takeOverRoom(outcome: Extract<IncomingOutcome, { outcome: "hosting" }>): Promise<void> {
+    const { offer, checkout, branch, conversation } = outcome;
+    // This window's join is over; the checkout's record says the room arrived there, for whichever window carries it on.
+    await this.forgetHandoff().catch(() => undefined);
+    await this.recordIncoming(offer, checkout, true);
+    this.clearRoom();
+    const text = `The room is yours. Its changes are uncommitted on branch ${branch}. ${conversation} Starting to host it…`;
+    this.chat.stopped(text);
+    void vscode.window.showInformationMessage(plainNotice(text));
+    const here = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (here && samePath(here, checkout)) { await this.restoreWorkspaceSession(); return; }
+    await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(checkout), { forceNewWindow: false });
   }
 
   /** For the chat view: a failed request rejects, so the view reports it on the action (any failure with `rejectAll`); the rest are warnings. */
@@ -509,8 +716,11 @@ export class MultiCodeController implements vscode.Disposable {
       if (event.state !== "connected") this.chat.handle({ type: "room.error", message: event.state === "lost" ? "The relay closed the room, so participants can't reach it." : "Participants can't reach the room; reconnecting to the relay." });
     } else if (event.kind === "error") {
       state.failure = event.message;
+    } else if (event.kind === "handoff") {
+      this.hostHandoffStatus(event);
     } else if (event.kind === "resume-failed") {
-      state.resumeFailure = event.reason;
+      // A room handed to someone else stops this way too, after its `handoff` event: that is how a handoff ends well.
+      if (state.handoff?.state !== "handed-off") state.resumeFailure = event.reason;
     } else if (event.kind === "agent-version") {
       void this.warnAgentVersion(event);
     }
@@ -518,6 +728,8 @@ export class MultiCodeController implements vscode.Disposable {
 
   private onExit({ code, signal, stopping }: RoomProcessExit): void {
     const state = this.state;
+    const after = handoffExit(state.handoff);
+    if (after) { this.endAfterHandoff(state, after); return; }
     const unexpected = !stopping && code !== 0;
     const failure = unexpected ? state.failure : undefined;
     state.pending = undefined;
@@ -556,7 +768,8 @@ export class MultiCodeController implements vscode.Disposable {
     state.pending = undefined;
     state.active = connection;
     if (state.hostConnection) state.hostConnection.connect();
-    else this.collaboration.connect(connection.relay, connection.token, connection.name, { role: connection.role, mirrorWorkspace: state.mode !== "host" });
+    // A participant's window can take the room over (see IncomingHandoff); the host's own never is offered it.
+    else this.collaboration.connect(connection.relay, connection.token, connection.name, { role: connection.role, mirrorWorkspace: state.mode !== "host", hostTransfer: state.mode === "join" });
     // Saves `connection.relay`, never the host's loopback address.
     void this.persistHandoff();
     if (state.mode !== "host") return;
@@ -685,6 +898,7 @@ export class MultiCodeController implements vscode.Disposable {
 
   /** Forget the current room and return the status bar to idle. Call forgetHandoff first: it needs the room's workspace. */
   private clearRoom(): void {
+    this.incoming.dispose();
     this.state.hostConnection?.dispose();
     this.collaboration.disconnect();
     if (this.aliveTimer) clearInterval(this.aliveTimer);
@@ -693,6 +907,8 @@ export class MultiCodeController implements vscode.Disposable {
     this.setIdle();
     void vscode.commands.executeCommand("setContext", "multicode.connected", false);
     void vscode.commands.executeCommand("setContext", "multicode.hosting", false);
+    void vscode.commands.executeCommand("setContext", "multicode.handoffPending", false);
+    void vscode.commands.executeCommand("setContext", "multicode.handoffOffered", false);
   }
 
   private async ensureDirectWorkspace(directory: string): Promise<string | undefined> {

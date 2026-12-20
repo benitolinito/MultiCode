@@ -549,21 +549,18 @@ describe("HostedRoom", () => {
     return { room, agent, leasePath, takeover, before, after: await Promise.all(statePaths.map((file) => readFile(file))) };
   }
 
-  it("(handoff) pauses, never ends or carries on, when a handoff fails after the room's credentials went out", async () => {
-    await freshRepo();
-    const room = await open(scriptedAgent());
-    await room.start();
+  /** Bob joins able to take the room over, and answers its offer as `answer` says. */
+  async function handoffTo(room: HostedRoom, answer: (receiver: TransferReceiver) => void, applyCommit: () => Promise<undefined>): Promise<void> {
     const invite = parseInvite(readies[0]?.token as string, relayUrl);
     const identity = newRejoinIdentity();
     const welcomed: RoomServerMessage[] = [];
-    // Bob takes the package, then fails putting the room in place: the commit, and the credentials in it, reached him.
     const receiver: TransferReceiver = new TransferReceiver({
       code: invite.code,
       identity,
       send: (message) => bob.send(message),
-      onOffer: () => { receiver.accept(); },
+      onOffer: () => { answer(receiver); },
       applyPackage: async () => undefined,
-      applyCommit: async () => { throw new Error("disk full"); },
+      applyCommit,
       onEnd: () => undefined,
     });
     const bob: RoomClient = new RoomClient({
@@ -576,11 +573,59 @@ describe("HostedRoom", () => {
     bob.start();
     await vi.waitFor(() => expect(welcomed.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
     await expect(room.transfer("Bob", "summary")).resolves.toMatchObject({ offered: true });
+  }
+  const handoffStatuses = () => statuses.flatMap((event) => event.kind === "handoff" ? [event] : []);
+
+  it("(handoff) pauses, never ends or carries on, when a handoff fails after the room's credentials went out", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    // Bob takes the package, then fails putting the room in place: the commit, and the credentials in it, reached him.
+    await handoffTo(room, (receiver) => { receiver.accept(); }, async () => { throw new Error("disk full"); });
     expect(await room.done).toBe("paused");
+    // The parent hears the pause before the process exits, with whom it was offered to and why.
+    const [offered, paused, ...rest] = handoffStatuses();
+    expect(offered).toMatchObject({ state: "offered", participant: { name: "Bob" } });
+    expect(paused).toMatchObject({ state: "paused", participant: offered?.participant, transferId: offered?.transferId, reason: expect.stringContaining("disk full") });
+    expect(rest).toEqual([]);
+    // Stopping again (hostRoom's finally) says nothing more.
+    await room.stop();
+    expect(handoffStatuses()).toHaveLength(2);
     // The saved state stays, so the host can take the room back, and the relay holds the room paused, not ended.
     const saved = await savedRoom();
     if (saved.transport.kind !== "relay") throw new Error("expected a relay room");
     await expect(new RelayTransport(relayUrl).endPausedRoom(saved.code, saved.transport.resumeToken)).resolves.toBeUndefined();
+  });
+
+  it("(handoff) tells its parent the room was handed off when the new host takes it over", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    let committed = false;
+    await handoffTo(room, (receiver) => { receiver.accept(); }, async () => { committed = true; return undefined; });
+    await vi.waitFor(() => expect(committed).toBe(true), { timeout: 5_000 });
+    // The new host resumes the room with the credentials the commit carried, as a takeover does.
+    const saved = await savedRoom();
+    const takeover = new RelayTransport(relayUrl);
+    takeovers.push(takeover);
+    await takeover.reopen(saved.code, saved.transport.kind === "relay" ? saved.transport.resumeToken : "");
+    expect(await room.done).toBe("handed-off");
+    expect(handoffStatuses().map((event) => event.state)).toEqual(["offered", "handed-off"]);
+    // The 0.7.x extension still hears that the room was handed off, as it did before the handoff kind.
+    expect(statuses).toContainEqual({ kind: "resume-failed", reason: "the room was handed to Bob" });
+    await room.stop();
+    expect(handoffStatuses()).toHaveLength(2);
+  });
+
+  it("(handoff) tells its parent the room carries on when the offer is declined", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await handoffTo(room, (receiver) => { receiver.decline("Not now"); }, async () => undefined);
+    await vi.waitFor(() => expect(handoffStatuses().map((event) => event.state)).toEqual(["offered", "carried-on"]), { timeout: 5_000 });
+    expect(handoffStatuses()[1]).toMatchObject({ participant: { name: "Bob" }, reason: "Bob declined: Not now" });
+    expect(room.state).toBe("running");
+    await room.stop();
   });
 
   it("(g) stops when another host takes the room over, leaving its saved state and the other run's lease alone", async () => {

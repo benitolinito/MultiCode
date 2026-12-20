@@ -1,4 +1,4 @@
-import type { AgentInputAnswers, AgentPermissionMode, ApprovalDecision, ApprovalScope, GrantableCapability, HostCommand, PromptImage, HostCommandResult, WorkspaceAction } from "@multicode/protocol";
+import { unsupportedHostCommand, type AgentInputAnswers, type AgentPermissionMode, type ApprovalDecision, type ApprovalScope, type GrantableCapability, type HostCommand, type PromptImage, type HostCommandResult, type WorkspaceAction } from "@multicode/protocol";
 import type { CollaborationBridge } from "./collaboration.js";
 import type { HostControl } from "./host-control.js";
 
@@ -15,12 +15,13 @@ const fail = (reason: ActionFailure["reason"], message: string): ActionFailure =
 const reconnecting = (what: string) => fail("reconnecting", `MultiCode is reconnecting; ${what}.`);
 const sent = (delivered: boolean, what: string): ActionResult => delivered ? done : reconnecting(what);
 const onlyHost = "Only the host can do that, while their room is running.";
+const olderHostHandoff = "This room's host runs a MultiCode CLI from before handoffs (0.7.0). Update the CLI that multicode.executable names, then start the room again to hand it off.";
 
 /**
  * Where each room action goes, as one table:
  * - prompt, queue, steer and settings go over the bridge; the host falls back to its control socket for a prompt.
  * - approve, answer, interrupt and workspace actions go to the host's control socket in host mode, over the bridge otherwise.
- * - mode, limit, spend-limit, pr, role, usage and the reviewer invite are host only, over its control socket.
+ * - mode, limit, spend-limit, pr, role, usage, handoff and the reviewer invite are host only, over its control socket.
  * Failures come back typed; callers turn them into warnings or errors. Imports nothing from vscode.
  */
 export class RoomActions {
@@ -77,6 +78,16 @@ export class RoomActions {
     return this.hostOnly({ type: "share.export", path, ...(options.patches ? { patches: true } : {}), ...(options.anonymize ? { anonymize: true } : {}) }, "Could not save the transcript: ", "Only the host can save the room's transcript, while their room is running.");
   }
 
+  /**
+   * Host only: offer the room to one participant connection (`participantId`), who hosts it from their own checkout
+   * once they accept. Answers once the offer is out; the room says how it ends. Hosts before 0.7.0 can't hand a room off.
+   */
+  transfer(participantId: string, conversation: "transcript" | "summary"): Promise<ActionResult<HostCommandResult<"transfer">>> {
+    return this.hostOnly({ type: "transfer", participant: participantId, conversation }, "Could not hand the room off: ", onlyHost, olderHostHandoff);
+  }
+  /** Host only: stop the handoff under way, unless the new host may already hold the room. */
+  cancelTransfer(): Promise<ActionResult<HostCommandResult<"transfer-cancel">>> { return this.hostOnly({ type: "transfer-cancel" }, "Could not cancel the handoff: ", onlyHost, olderHostHandoff); }
+
   revokeGrants(): Promise<ActionResult<HostCommandResult<"revoke-grants">>> { return this.hostOnly({ type: "revoke-grants" }, "Could not revoke the session's allowed commands: "); }
   resumeQueue(): Promise<ActionResult<HostCommandResult<"resume-queue">>> { return this.hostOnly({ type: "resume-queue" }, "Could not resume the queue: "); }
 
@@ -96,9 +107,10 @@ export class RoomActions {
     return hostControl ? { ok: true, value: hostControl } : fail("reconnecting", warning);
   }
 
-  private async hostOnly<C extends HostCommand>(command: C, errorPrefix: string, warning = onlyHost): Promise<ActionResult<HostCommandResult<C["type"]>>> {
+  /** `unsupported`: what to say instead when the host's CLI predates the command (`unsupportedHostCommand`). */
+  private async hostOnly<C extends HostCommand>(command: C, errorPrefix: string, warning = onlyHost, unsupported?: string): Promise<ActionResult<HostCommandResult<C["type"]>>> {
     const host = this.host(warning);
-    return host.ok ? request(host.value, command, errorPrefix) : host;
+    return host.ok ? request(host.value, command, errorPrefix, unsupported) : host;
   }
 
   private async ownerRouted(what: string, command: HostCommand, send: (bridge: RoomSessionView["bridge"]) => boolean): Promise<ActionResult> {
@@ -109,10 +121,13 @@ export class RoomActions {
   }
 }
 
-async function request<C extends HostCommand>(hostControl: HostControlLike, command: C, errorPrefix = ""): Promise<ActionResult<HostCommandResult<C["type"]>>> {
+async function request<C extends HostCommand>(hostControl: HostControlLike, command: C, errorPrefix = "", unsupported?: string): Promise<ActionResult<HostCommandResult<C["type"]>>> {
   try {
     return { ok: true, value: await hostControl.request(command) };
   } catch (error) {
+    // HostControl rewords the host's refusal; the original is its cause.
+    const cause: unknown = error instanceof Error ? error.cause : undefined;
+    if (unsupported && [error, cause].some((value) => value instanceof Error && value.message === unsupportedHostCommand)) return fail("error", unsupported);
     return fail("error", `${errorPrefix}${error instanceof Error ? error.message : String(error)}`);
   }
 }

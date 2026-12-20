@@ -32,6 +32,11 @@ function roomCommands(): RoomCommand[] {
     state.canCompact && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
     { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
     allowed('share', 'host') && { id: 'share', label: 'Save transcript', detail: 'A read-only HTML file of the conversation', icon: 'read', run: () => post('saveTranscript') },
+    allowed('handoff', 'host') && (state.handoffTo
+      ? { id: 'handoff', label: 'Cancel handoff', detail: 'Keep the room instead of handing it to ' + state.handoffTo, icon: 'x', run: () => post('cancelHandoff') }
+      : { id: 'handoff', label: 'Hand off room', detail: 'Someone in the room hosts it from their machine', icon: 'steer', run: () => post('handOff') }),
+    state.handoffOffer && { id: 'accept-handoff', label: 'Accept handoff', detail: state.handoffOffer.from + ' offers you the room', icon: 'check', run: () => post('acceptHandoff') },
+    state.handoffOffer && { id: 'decline-handoff', label: 'Decline handoff', detail: 'Say no to hosting the room', icon: 'x', run: () => post('declineHandoff') },
     allowed('invite', 'host') && { id: 'invite', label: 'Invite', detail: 'Collaborate or watch in a browser', icon: 'link', run: () => post('copyInvite') },
     allowed('resume-queue', 'host') && state.queuePaused && { id: 'resume-queue', label: 'Resume queue', detail: 'Start queued prompts again', icon: 'play', run: () => post('resumeQueue') },
     allowed('revoke-grants', 'host') && { id: 'revoke-grants', label: 'Revoke session approvals', detail: 'Commands allowed for the session ask again', icon: 'shield', run: () => post('revokeGrants') },

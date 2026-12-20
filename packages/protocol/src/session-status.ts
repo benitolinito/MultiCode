@@ -71,6 +71,21 @@ export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
    * say what went wrong. CLIs before it say nothing here.
    */
   z.object({ kind: z.literal("error"), message: z.string().min(1).max(sessionErrorMaxLength) }),
+  /**
+   * Host: where a handoff of the room stands. `offered`: the offer went out to `participant`. `carried-on`: it ended
+   * before the room's credentials went out, so the room carries on here; `reason` says why. `paused`: it didn't
+   * finish after they went out, so this host pauses the room before it stops (the new host may hold it); `reason`,
+   * when there is one, says why. `handed-off`: the new host took the room over, and this host stops. Sent before the
+   * room says so, and `paused` before the process exits. CLIs before it say nothing here, and parents before it skip
+   * it as a line they don't know.
+   */
+  z.object({
+    kind: z.literal("handoff"),
+    state: z.enum(["offered", "carried-on", "paused", "handed-off"]),
+    participant: z.object({ id: z.string().min(1), name: z.string() }),
+    transferId: z.string().min(1),
+    reason: z.string().optional(),
+  }),
 ]);
 
 export type SessionStatusEvent = z.infer<typeof sessionStatusEventSchema>;

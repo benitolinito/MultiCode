@@ -45,7 +45,8 @@ type State =
   | { stage: "idle" }
   | { stage: "offered"; offer: TransferOffer }
   | { stage: "receiving"; offer: TransferOffer; phase: TransferPhase; assembly: TransferAssembly; binding: TransferBinding; privateKey: ReturnType<typeof newTransferExchange>["privateKey"] }
-  | { stage: "applying"; offer: TransferOffer; phase: TransferPhase };
+  /** `ending`: how it ends once the apply under way settles, after a failure or cancellation meanwhile. */
+  | { stage: "applying"; offer: TransferOffer; phase: TransferPhase; ending?: ReceiveOutcome };
 
 /**
  * The target's side of a handoff. Shows an offer (`onOffer`), answers it with a fresh X25519 key signed by this
@@ -93,6 +94,8 @@ export class TransferReceiver {
     if (message.type === "room.transfer.cancelled") {
       // Once the commit is coming the room may already be this machine's: finish putting it in place, and report that.
       if ("phase" in this.state && this.state.phase === "commit") return;
+      // The package is still being put down: end once that settles, so nothing writes to the checkout after the end.
+      if (this.state.stage === "applying") { this.endAfterApply({ outcome: "cancelled", reason: message.reason }); return; }
       this.end({ outcome: "cancelled", reason: message.reason });
       return;
     }
@@ -123,12 +126,15 @@ export class TransferReceiver {
     if (this.timer) clearTimeout(this.timer);
     void (phase === "package" ? this.options.applyPackage(offer, plaintext) : this.options.applyCommit(offer, plaintext)).then(() => {
       if (this.state.stage !== "applying" || this.state.offer !== offer) return;
+      if (this.state.ending) { this.end(this.state.ending); return; }
       if (phase === "commit") { this.end({ outcome: "hosting" }); return; }
       this.state = { ...state, stage: "receiving", phase: "commit", assembly: new TransferAssembly() };
       this.options.send({ type: "room.transfer.ready", transferId: offer.transferId });
       this.wait(this.options.stallMs ?? defaultStallMs, () => this.fail("The room's state didn't arrive"));
     }, (error: unknown) => {
-      if (this.state.stage === "applying" && this.state.offer === offer) this.abort(error instanceof Error ? error.message : String(error));
+      if (this.state.stage !== "applying" || this.state.offer !== offer) return;
+      if (this.state.ending) this.end(this.state.ending);
+      else this.abort(error instanceof Error ? error.message : String(error));
     });
   }
 
@@ -156,7 +162,22 @@ export class TransferReceiver {
   fail(reason: string): void {
     // Putting the room in place finishes either way, and says itself whether it worked.
     if (this.state.stage === "applying" && this.state.phase === "commit") return;
+    if (this.state.stage === "applying") {
+      // The host hears now; this ends once the package is down, so nothing writes to the checkout after the end.
+      if (this.state.ending) return;
+      this.options.send({ type: "room.transfer.failed", transferId: this.state.offer.transferId, reason: reason.slice(0, 300) });
+      this.endAfterApply({ outcome: "failed", reason });
+      return;
+    }
     this.abort(reason);
+  }
+
+  /** Ends with `outcome` once the apply under way settles, or after the stall time should it never settle. */
+  private endAfterApply(outcome: ReceiveOutcome): void {
+    if (this.state.stage !== "applying" || this.state.ending) return;
+    this.state.ending = outcome;
+    const offer = this.state.offer;
+    this.wait(this.options.stallMs ?? defaultStallMs, () => { if (this.state.stage === "applying" && this.state.offer === offer) this.end(outcome); });
   }
 
   private abort(reason: string): void {

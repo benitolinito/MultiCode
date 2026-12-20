@@ -1,4 +1,6 @@
+import { unsupportedHostCommand } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
+import { describeHostControlError } from "./host-control.js";
 import { RoomActions, type ActionResult, type HostControlLike, type RoomSessionView } from "./room-actions.js";
 
 type Route = "bridge" | "prompt" | "owner" | "host-only";
@@ -19,6 +21,8 @@ const actions: Array<{ name: string; route: Route; bridge?: string; command?: st
   { name: "usage", route: "host-only", command: "usage", run: (room) => room.usage() },
   { name: "reviewer invite", route: "host-only", command: "reviewer-invite", run: (room) => room.reviewerInvite() },
   { name: "role", route: "host-only", command: "role", run: (room) => room.role(["p2"], "reviewer", true) },
+  { name: "handoff", route: "host-only", command: "transfer", run: (room) => room.transfer("p2", "summary") },
+  { name: "cancel handoff", route: "host-only", command: "transfer-cancel", run: (room) => room.cancelTransfer() },
 ];
 
 function session(mode: "host" | "join", connected: boolean, options: { hostControl?: boolean; hostError?: Error; roleWarning?: string } = {}) {
@@ -98,6 +102,22 @@ describe("RoomActions routing table", () => {
     expect(await room.approve(1, "accept")).toEqual({ ok: false, reason: "error", message: "The room is still starting." });
     expect(await room.limit("5")).toMatchObject({ reason: "error", message: "Could not change the prompt limit: The room is still starting." });
     expect(await room.role(["p2"], "prompter", false)).toMatchObject({ reason: "error", message: expect.stringContaining("p2: The room is still starting.") });
+  });
+
+  it("offers the room to one connection, and says plainly when the host's CLI predates handoffs", async () => {
+    const sent: unknown[] = [];
+    const hostControl: HostControlLike = { request: (command) => { sent.push(command); return Promise.resolve({ offered: true, participant: "Grace" } as never); }, setRole: () => Promise.resolve({ failures: [], warnings: [] }) };
+    const room = new RoomActions(() => ({ mode: "host", bridge: {} as RoomSessionView["bridge"], hostControl }));
+    expect(await room.transfer("p2", "transcript")).toEqual({ ok: true, value: { offered: true, participant: "Grace" } });
+    expect(sent).toEqual([{ type: "transfer", participant: "p2", conversation: "transcript" }]);
+    // HostControl rewords the refusal and keeps the host's own words as the cause.
+    const refused = new Error(describeHostControlError(new Error(unsupportedHostCommand), true), { cause: new Error(unsupportedHostCommand) });
+    const older = session("host", true, { hostError: refused }).room;
+    for (const result of [await older.transfer("p2", "summary"), await older.cancelTransfer()]) {
+      expect(result).toEqual({ ok: false, reason: "error", message: expect.stringContaining("from before handoffs (0.7.0)") });
+    }
+    const busy = session("host", true, { hostError: new Error("A turn is running. Wait for it to finish, or stop it, then hand the room off.") }).room;
+    expect(await busy.transfer("p2", "summary")).toMatchObject({ reason: "error", message: "Could not hand the room off: A turn is running. Wait for it to finish, or stop it, then hand the room off." });
   });
 
   it("a role change that went through carries the host's warning", async () => {

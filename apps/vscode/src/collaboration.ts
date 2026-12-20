@@ -1,7 +1,7 @@
 import path from "node:path";
 import * as vscode from "vscode";
 import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
-import { openContent, parseInvite, productVersion, workspaceDiffSchema, type SealedContent } from "@multicode/protocol";
+import { clientFeature, newRejoinIdentity, openContent, parseInvite, productVersion, workspaceDiffSchema, type RejoinIdentity, type SealedContent } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
   ApprovalDecision,
@@ -17,6 +17,9 @@ import type {
 import { gitDiffArgs, gitRaw, MirrorReceiver, readMirrorState, type MirroredWorkspaceState } from "@multicode/workspace";
 import { plainNotice } from "./notice.js";
 import { manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths, reviewChangesAction } from "./workspace-trust.js";
+
+/** What the host sends about a room handoff (see transfer.ts): only to a client that said it can take a room over. */
+export type TransferServerMessage = Extract<RoomServerMessage, { type: "room.transfer.offer" | "room.transfer.chunk" | "room.transfer.cancelled" }>;
 
 /** A synchronized mirror, with a note for the status bar when the checkpoint changed control files in an untrusted mirror. */
 export type SynchronizedWorkspace = MirroredWorkspaceState & { controlFilesNote?: string };
@@ -52,6 +55,12 @@ export class CollaborationBridge implements vscode.Disposable {
   private inviteToken = "";
   private displayName = "";
   private requestedRole: "viewer" | "participant" = "participant";
+  /** Whether this connection told the host it can take the room over (see `connect`). */
+  private hostTransfer = false;
+  /** The key the host admits this connection under; a handoff's answer is signed with it. One per `connect`. */
+  private identity: RejoinIdentity | undefined;
+  /** The room code of the invite this client joined with, for a handoff's keys. */
+  private inviteCode = "";
   /** Sent to the host only, so it can credit this person as a co-author in pull requests. */
   private author: { name: string; email: string } | undefined;
   private welcomed = false;
@@ -78,6 +87,8 @@ export class CollaborationBridge implements vscode.Disposable {
     private readonly workspaceDataDirectory?: string,
     private readonly onDiagnostic?: (event: string, details: Record<string, unknown>) => void,
     private readonly onFatalRoomError?: (message: string, info?: RoomClientFatalInfo) => void | Promise<void>,
+    /** The host's handoff messages, which go nowhere else (not to the chat). */
+    private readonly onTransfer?: (message: TransferServerMessage) => void,
   ) {
     this.mirror = workspaceDataDirectory
       ? new MirrorReceiver({
@@ -106,22 +117,26 @@ export class CollaborationBridge implements vscode.Disposable {
    * Join a room. `relayUrl` is the relay base (or a direct host base such as
    * `ws://192.168.1.5:7337`); `inviteToken` is `CODE.secret`. `role`
    * defaults to participant; `mirrorWorkspace` (default true) advertises
-   * workspace-mirror-v1 and requests workspace checkpoints.
+   * workspace-mirror-v1 and requests workspace checkpoints. `hostTransfer`
+   * tells the host this window can take the room over (`clientFeature.hostTransfer`),
+   * so it may be offered a handoff; the host's own window never says so.
    */
   connect(
     relayUrl: string,
     inviteToken: string,
     name: string,
-    options: { role?: "viewer" | "participant"; mirrorWorkspace?: boolean } = {},
+    options: { role?: "viewer" | "participant"; mirrorWorkspace?: boolean; hostTransfer?: boolean } = {},
   ): void {
     const requestedRole = options.role ?? "participant";
     const mirrorWorkspace = options.mirrorWorkspace ?? true;
+    const hostTransfer = requestedRole === "participant" && options.hostTransfer === true;
     if (
       this.relayUrl === relayUrl
       && this.inviteToken === inviteToken
       && this.displayName === name
       && this.requestedRole === requestedRole
       && this.mirrorWorkspace === mirrorWorkspace
+      && this.hostTransfer === hostTransfer
       && this.room && !this.room.closed
     ) return;
 
@@ -132,6 +147,9 @@ export class CollaborationBridge implements vscode.Disposable {
     this.displayName = name;
     this.requestedRole = requestedRole;
     this.mirrorWorkspace = mirrorWorkspace;
+    this.hostTransfer = hostTransfer;
+    this.identity = newRejoinIdentity();
+    this.inviteCode = invite.code;
     this.latestPreviewRevision = 0;
     this.latestPreviewTurn = "";
     this.welcomed = false;
@@ -147,6 +165,8 @@ export class CollaborationBridge implements vscode.Disposable {
         ...(this.author ? { author: this.author } : {}),
         requestedRole,
         protocolCapabilities: this.protocolCapabilities(),
+        rejoin: this.identity,
+        ...(hostTransfer ? { client: { features: [clientFeature.hostTransfer] } } : {}),
       },
       clientVersion: productVersion,
       onMessage: (message, bytes) => this.receive(message, bytes),
@@ -163,10 +183,26 @@ export class CollaborationBridge implements vscode.Disposable {
     this.author = author;
   }
 
+  /**
+   * What a handoff to this window needs from its connection: the room code it joined with and the key the host
+   * admitted it under. Undefined unless it is connected and told the host it can take the room over.
+   */
+  get transferIdentity(): { code: string; identity: RejoinIdentity } | undefined {
+    return this.hostTransfer && this.identity && this.room && !this.room.closed ? { code: this.inviteCode, identity: this.identity } : undefined;
+  }
+
+  /** A handoff message for the host (`room.transfer.*`), on this connection only. False when it isn't admitted. */
+  sendTransfer(message: RoomClientMessage): boolean {
+    return message.type.startsWith("room.transfer.") && this.send(message);
+  }
+
   disconnect(): void {
     this.inviteToken = "";
     this.relayUrl = "";
     this.displayName = "";
+    this.hostTransfer = false;
+    this.identity = undefined;
+    this.inviteCode = "";
     this.welcomed = false;
     this.roomId = "";
     this.resetCheckpointTransfer();
@@ -310,6 +346,12 @@ export class CollaborationBridge implements vscode.Disposable {
   }
 
   private async receive(message: RoomServerMessage, bytes: number): Promise<void> {
+    if (message.type === "room.transfer.offer" || message.type === "room.transfer.chunk" || message.type === "room.transfer.cancelled") {
+      // Chunks are the room's files and credentials, sealed for this window alone: never logged, only passed on.
+      if (message.type !== "room.transfer.chunk") this.diagnostic("room.transfer_received", { type: message.type });
+      if (this.hostTransfer) this.onTransfer?.(message);
+      return;
+    }
     if (message.type !== "agent.event" || !message.event.type.endsWith(".delta")) {
       this.diagnostic("room.message_received", { type: message.type, eventType: message.type === "agent.event" ? message.event.type : undefined, bytes });
     }
