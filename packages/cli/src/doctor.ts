@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import path, { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import chalk from "chalk";
-import { type AgentVersionCheck, CodexAppServerAdapter, agentVersionContracts } from "@multicode/agent-adapters";
+import { type AgentVersionCheck, CodexAppServerAdapter, type LinuxSandboxProblem, agentVersionContracts, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, systemLinuxSandboxProbe } from "@multicode/agent-adapters";
 import { type AgentProvider, productVersion } from "@multicode/protocol";
 import { git, hostingBlockers, inspectHosting, sensitiveFilesSummary } from "@multicode/workspace";
 import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
@@ -43,7 +43,7 @@ export function gitVersionCheck(version: string | null): DoctorCheck {
   return { name: "Git", ok: true, ...(gaps.length ? { warn: true } : {}), detail: gaps.length ? `${version} · ${gaps.join("; ")}` : version };
 }
 
-interface DoctorCheck {
+export interface DoctorCheck {
   name: string;
   ok: boolean;
   /** Works, but less safely than it could: shown with a warning sign, and doctor still passes. */
@@ -95,6 +95,16 @@ export async function codexSandboxCheck(executable: string, version: string, cwd
   } catch (error) {
     return { name, ok: true, warn: true, detail: `could not be checked: ${(error instanceof Error ? error.message : String(error)).split("\n")[0]}` };
   }
+}
+
+/**
+ * Linux only: whether bubblewrap runs, which Claude Code needs for every shell command (MultiCode sets
+ * CLAUDE_CODE_SUBPROCESS_ENV_SCRUB) and Codex's sandbox is built on. Undefined elsewhere and when it runs.
+ */
+export function linuxSandboxCheck(provider: AgentProvider, problem: LinuxSandboxProblem | undefined): DoctorCheck | undefined {
+  if (!linuxSandboxBlocks(problem, provider)) return undefined;
+  const what = problem.kind === "missing" ? "bubblewrap not installed" : `bubblewrap blocked${problem.apparmor ? " by Ubuntu's AppArmor setting" : ""}`;
+  return { name: "Linux sandbox", ok: false, detail: `${what}: ${provider === "claude" ? "Claude can't run shell commands" : "commands Codex runs in its sandbox fail"}`, hint: linuxSandboxFix(problem, provider) };
 }
 
 /** Why doctor left out a check that runs git or the agent in the current folder. */
@@ -168,11 +178,13 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
     ? inFolder ? await codexSandboxCheck(executable, agentVersion) : { name: "Codex sandbox", ok: true, warn: true, detail: untrustedFolderSkip }
     : undefined;
 
+  const linuxCheck = linuxSandboxCheck(provider, await linuxSandboxProblem(process.platform, systemLinuxSandboxProbe(process.env)).catch(() => undefined));
   const checks: DoctorCheck[] = [
     { name: "Node.js", ok: nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 5), detail: process.version },
     gitVersionCheck(gitVersion),
     agentCliCheck(provider, executable, agentCheck, picked),
     ...(loginCheck ? [loginCheck] : []),
+    ...(linuxCheck ? [linuxCheck] : []),
     ...(sandboxCheck ? [sandboxCheck] : []),
   ];
 

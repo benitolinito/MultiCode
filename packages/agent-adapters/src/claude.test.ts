@@ -203,6 +203,43 @@ describe("normalizeClaudeMessage status and compaction", () => {
 });
 
 describe("ClaudeAgentAdapter", () => {
+  describe("on a Linux host where bubblewrap can't run", () => {
+    const blocked = { kind: "blocked", apparmor: true, detail: "bwrap: setting up uid map: Permission denied" } as const;
+
+    it("won't start without bubblewrap, and says how to install it", async () => {
+      const fake = fakeQueryFactory();
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, linuxSandboxCheck: async () => ({ kind: "missing", apparmor: false }) });
+      await expect(adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-nobwrap-")) })).rejects.toThrow(/isn't installed: install it with `sudo apt-get install bubblewrap socat`/);
+      expect(() => fake.options()).toThrow(/has not started/);
+    });
+
+    it("starts, tells the host the fix and the room that shell commands can't run, and marks the sandbox unavailable", async () => {
+      const fake = fakeQueryFactory();
+      const diagnostics: AgentDiagnostic[] = [];
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, linuxSandboxCheck: async () => blocked, onDiagnostic: (entry) => { diagnostics.push(entry); }, policy: { claudeSandbox: true } });
+      const events = adapter.events()[Symbol.asyncIterator]();
+      await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-blocked-")) });
+      expect(diagnostics.some((entry) => entry.level === "notice" && entry.text.includes("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"))).toBe(true);
+      expect(adapter.sandboxStatus()).toBe("unavailable");
+      const seen: AgentEvent[] = [];
+      for (let next = await events.next(); !next.done; next = await events.next()) {
+        seen.push(next.value);
+        if (next.value.type === "agent.status") break;
+      }
+      expect(seen.at(-1)).toMatchObject({ type: "agent.status", kind: "sandbox-unavailable", tone: "warning", text: expect.stringContaining("Claude can't run shell commands on the host's machine") });
+      await adapter.stop();
+    });
+
+    it("turns Claude Code's own refusal into the same advice, not a version hint", async () => {
+      const query = new FakeQuery();
+      query.supportedModels = async () => { throw new Error("Claude Code process exited with code 1. stderr: Claude Code could not start: bubblewrap is required for subprocess env scrubbing and isolation."); };
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fakeQueryFactory(query).factory, linuxSandboxCheck: false });
+      const error = await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-refused-")) }).then(() => undefined, (reason: unknown) => reason as Error);
+      expect(error?.message).toMatch(/isn't installed: install it with `sudo apt-get install bubblewrap socat`/);
+      expect(error?.message).not.toMatch(/claude update/);
+    });
+  });
+
   it("starts with a fake SDK transport, discovers models, and scrubs subprocess credentials", async () => {
     const fake = fakeQueryFactory();
     const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory, environment: { ANTHROPIC_API_KEY: "sk-ant-secret" } });

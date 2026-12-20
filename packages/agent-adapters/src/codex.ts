@@ -28,6 +28,7 @@ import { type CodexAdapterPolicyState, type CodexTurnPolicy, approvedRun, codexA
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
 import { type CodexSandboxStatus, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
+import { type LinuxSandboxProblem, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary } from "./policy.js";
 import { scanWorkspaceSensitivePaths, type WorkspaceScanLimits } from "./workspace-scan.js";
 import { WindowsCommandLineTooLong, killProcessTree, windowsLaunch } from "./windows-spawn.js";
@@ -220,6 +221,11 @@ export interface CodexAppServerAdapterOptions {
   resumeThreadId?: string;
   /** Starts the app-server. Tests and replays substitute a scripted process. */
   spawnProcess?: CodexSpawn;
+  /**
+   * Whether bubblewrap runs on a Linux host (linux-sandbox.ts), which Codex's sandbox is built on. Checked by
+   * default unless `spawnProcess` replaces Codex; `false` skips it.
+   */
+  linuxSandboxCheck?: (() => Promise<LinuxSandboxProblem | undefined>) | false;
   /** Reported to Codex as clientInfo.version. */
   clientVersion?: string;
   /**
@@ -349,6 +355,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private readonly screening = new Map<string | number, string | undefined>();
   /** The turn plan mode last told the room about, so it says so once per turn. */
   private planNoticeTurn: string | undefined;
+  /** What keeps bubblewrap, and so Codex's sandbox, from running on this Linux host; see connect. */
+  private linuxProblem: LinuxSandboxProblem | undefined;
   /**
    * Commands the room approved, by Codex item id, as `approvedRun` keys. Under
    * `untrusted` Codex runs an approved command in its sandbox first and, when
@@ -385,12 +393,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (this.process) throw new Error("Codex adapter has already started");
     try {
       await this.connect(options.cwd, await this.prepareProfile(options.cwd));
-      return await this.openThread(options);
+      const opened = await this.openThread(options);
+      // Codex runs, but every command in its sandbox will fail: the room should know why.
+      if (this.linuxProblem) this.eventQueue.push(agentStatus(opened.threadId, "sandbox-unavailable", linuxSandboxRoomWarning("codex"), { tone: "warning" }));
+      return opened;
     } catch (error) {
       // Start errors are printed on the host only, so they may carry what Codex said before failing.
       const message = error instanceof Error ? error.message : String(error);
       const tail = this.stderrTail(10);
-      throw new Error(tail.length ? `${message}\nCodex output:\n${tail.join("\n")}` : message);
+      // A blocked sandbox can stop the thread itself (Codex reads AGENTS.md through it): lead with the fix.
+      const fix = this.linuxProblem ? `${linuxSandboxFix(this.linuxProblem, "codex")}\n` : "";
+      throw new Error(`${fix}${tail.length ? `${message}\nCodex output:\n${tail.join("\n")}` : message}`);
     }
   }
 
@@ -564,6 +577,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * sandbox. Then the profile is probed and self-tested.
    */
   private async connect(cwd: string, profile: CodexRoomProfile | undefined): Promise<void> {
+    const check = this.options.linuxSandboxCheck ?? (this.options.spawnProcess ? false : () => linuxSandboxProblem(process.platform, systemLinuxSandboxProbe(this.options.environment ?? process.env)));
+    const problem = check ? await check().catch(() => undefined) : undefined;
+    if (linuxSandboxBlocks(problem, "codex")) {
+      this.linuxProblem = problem;
+      this.diagnose({ level: "notice", text: linuxSandboxFix(problem, "codex") });
+    }
     if (!profile) {
       this.launch(cwd, []);
       await this.initialize();
@@ -709,7 +728,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
     }
     if (failures.length) {
-      this.degrade("self-test", failures.join("; "));
+      // A sandbox that can't start fails every check; the host is told why, not just that it failed.
+      this.degrade("self-test", this.linuxProblem ? `${failures.join("; ")}; bubblewrap can't run on this host` : failures.join("; "));
       return;
     }
     const nested = await this.nestedProtectionFailure(profile);

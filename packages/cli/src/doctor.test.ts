@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gitVersionCheck } from "./doctor.js";
+import { gitVersionCheck, linuxSandboxCheck } from "./doctor.js";
 
 describe("gitVersionCheck", () => {
   it("fails when git is missing", () => {
@@ -24,5 +24,18 @@ describe("gitVersionCheck", () => {
     expect(at("2.25.0").detail).not.toMatch(/needs 2\.9\)/);
     expect(at("2.8.0").detail).toMatch(/needs 2\.9\).*needs 2\.26.*need 2\.31/);
     expect(at("1.9.5")).toMatchObject({ ok: true, warn: true });
+  });
+});
+
+describe("linuxSandboxCheck", () => {
+  it("fails when bubblewrap can't run for the agent, with the fix on the next line, and says nothing when it can", () => {
+    expect(linuxSandboxCheck("claude", undefined)).toBeUndefined();
+    const blocked = linuxSandboxCheck("claude", { kind: "blocked", apparmor: true, detail: "bwrap: setting up uid map: Permission denied" });
+    expect(blocked).toMatchObject({ name: "Linux sandbox", ok: false, detail: "bubblewrap blocked by Ubuntu's AppArmor setting: Claude can't run shell commands" });
+    expect(blocked?.hint).toContain("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0");
+    expect(linuxSandboxCheck("claude", { kind: "missing", apparmor: false })).toMatchObject({ ok: false, detail: "bubblewrap not installed: Claude can't run shell commands" });
+    // Codex brings its own bubblewrap, which runs where nothing blocks it.
+    expect(linuxSandboxCheck("codex", { kind: "missing", apparmor: false })).toBeUndefined();
+    expect(linuxSandboxCheck("codex", { kind: "missing", apparmor: true })).toMatchObject({ ok: false, detail: "bubblewrap not installed: commands Codex runs in its sandbox fail" });
   });
 });

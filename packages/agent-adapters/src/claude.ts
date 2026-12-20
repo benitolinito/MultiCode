@@ -44,6 +44,7 @@ import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyVerdict } from "./policy.js";
+import { type LinuxSandboxProblem, executableOnPath, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
 import { mcpToolServer } from "./mcp-servers.js";
 import { agentVersionContracts, compareVersions } from "./versions.js";
@@ -179,6 +180,11 @@ export interface ClaudeAgentAdapterOptions {
   environment?: NodeJS.ProcessEnv;
   queryFactory?: ClaudeQueryFactory;
   /**
+   * Whether bubblewrap runs on a Linux host (linux-sandbox.ts): Claude Code needs it there for every shell
+   * command. Checked by default unless `queryFactory` replaces Claude Code; `false` skips it.
+   */
+  linuxSandboxCheck?: (() => Promise<LinuxSandboxProblem | undefined>) | false;
+  /**
    * How long startup waits for Claude Code, in milliseconds (default 15 s):
    * once for model discovery, then once for the rest (its initialize answer,
    * turning skill shell on, and the permission-mode check), so start() gives up
@@ -257,13 +263,6 @@ export function claudeCodeExecutable(configured: string, environment: NodeJS.Pro
   const target = npmShimTarget(resolved, environment, io);
   return target?.args[0] ?? target?.file ?? configured;
 }
-
-const executableOnPath = async (name: string, environment: NodeJS.ProcessEnv): Promise<boolean> => {
-  for (const directory of (environment.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-    if (await access(path.join(directory, name), constants.X_OK).then(() => true, () => false)) return true;
-  }
-  return false;
-};
 
 /**
  * Why Claude Code's Bash sandbox cannot run on this host, or undefined when it
@@ -510,8 +509,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.cwd = await realpath(options.cwd);
     // Claude Code runs with this environment, so a credential store it moves (such as $CARGO_HOME/credentials.toml) is denied too.
     const policy = this.policy = await AgentPolicy.create({ environment: this.options.environment ?? process.env, ...this.options.policy, workspace: this.cwd });
+    const environmentForChecks = this.options.environment ?? process.env;
+    const linuxCheck = this.options.linuxSandboxCheck ?? (this.options.queryFactory ? false : () => linuxSandboxProblem(policy.platform, systemLinuxSandboxProbe(environmentForChecks)));
+    const linuxProblem = linuxCheck ? await linuxCheck().catch(() => undefined) : undefined;
+    // Claude Code won't start without bubblewrap (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, set below): say how to fix it.
+    if (linuxProblem?.kind === "missing") throw new Error(linuxSandboxFix(linuxProblem, "claude"));
+    if (linuxProblem) this.diagnose({ level: "notice", text: linuxSandboxFix(linuxProblem, "claude") });
     if (this.options.policy?.claudeSandbox) {
-      const unavailable = await claudeSandboxUnavailableReason(policy.platform, this.options.environment ?? process.env);
+      const unavailable = linuxProblem ? `bubblewrap can't create user namespaces here ("${linuxProblem.detail}")` : await claudeSandboxUnavailableReason(policy.platform, environmentForChecks);
       this.sandbox = "on";
       if (unavailable) this.sandboxUnavailable(unavailable);
     }
@@ -641,6 +646,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.normalizer.threadId = threadId;
     this.sessionFresh = !resumeSessionId;
     await this.launch(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }, { model: options.model, effort: options.effort });
+    // Claude starts, and can read and edit files, but every shell command will fail: the room should know why.
+    if (linuxProblem) this.eventQueue.push(agentStatus(threadId, "sandbox-unavailable", linuxSandboxRoomWarning("claude"), { tone: "warning" }));
     return { threadId };
   }
 
@@ -687,6 +694,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (this.query === query) this.query = undefined;
       const message = this.redact(error instanceof Error ? error.message : String(error));
       if (resumeRefused(message)) throw new Error(message);
+      // Claude Code's own refusal when bubblewrap is missing, should the check above not have caught it.
+      if (/bubblewrap is required/i.test(message)) throw new Error(`${linuxSandboxFix({ kind: "missing", apparmor: false }, "claude")} (${message})`);
       // Most often an older Claude Code refusing the settings or servers sent over stdin.
       throw new Error(`${message} (MultiCode needs Claude Code ${agentVersionContracts.claude.minimum} or newer; if yours is older, run \`claude update\`.)`);
     } finally {
