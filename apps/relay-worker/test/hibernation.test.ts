@@ -1,8 +1,8 @@
 import { closeCode, decodePipeData, encodePipeData, maxPipeFrameBytes, pipeOp, type RelayControl } from "@multicode/protocol";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Peer } from "../../../packages/relay/src/conformance.js";
-import { startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
+import { expectWorkersServing, startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
 
 /**
  * A room's Durable Object waking from hibernation with its sockets still open,
@@ -29,6 +29,7 @@ type Created = Extract<RelayControl, { t: "created" }>;
 describe("Cloudflare Worker relay after hibernation", { timeout: 45_000 }, () => {
   let worker: TestWorker | undefined;
   const peers: Peer[] = [];
+  afterEach(async () => { await expectWorkersServing(worker ? [worker] : []); }, 30_000);
   afterAll(async () => {
     for (const peer of peers) peer.socket.terminate();
     await worker?.stop();

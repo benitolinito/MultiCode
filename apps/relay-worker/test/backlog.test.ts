@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { closeCode, closeDisposition, encodePipeData, maxPipeFrameBytes, pipeOp, type RelayControl } from "@multicode/protocol";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Peer } from "../../../packages/relay/src/conformance.js";
-import { startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
+import { expectWorkersServing, startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
 
 /**
  * Connections the Worker closed, or that closed themselves, while data was
@@ -15,7 +15,13 @@ import { startWorker, type TestWorker } from "../../../packages/e2e/src/harness/
  * connection after 30 s, so these are not part of the shared conformance
  * suite (which has the participant case for both relays).
  */
-const participantCount = 16;
+/**
+ * A full room, flooded in two halves. Each participant's 2 MiB byte allowance covers one flood, so the two floods come
+ * from different participants: the test once flooded twice from the same 16 and slept 4.5 s for their allowance to
+ * refill (4 s from empty), but the relay may still be reading the first flood when the test starts that wait, and a
+ * participant rate-limited out of the room left a place free, so the resume that must be refused was let in.
+ */
+const participantCount = 24;
 type Created = Extract<RelayControl, { t: "created" }>;
 type Resumed = Extract<RelayControl, { t: "resumed" }>;
 const clearing = "The relay is still clearing this room's old connections";
@@ -37,6 +43,7 @@ function answerClose(peer: Peer): void {
 describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }, () => {
   const workers: TestWorker[] = [];
   const peers: Peer[] = [];
+  afterEach(async () => { await expectWorkersServing(workers); }, 30_000);
   afterAll(async () => {
     for (const peer of peers) peer.socket.terminate();
     await Promise.all(workers.map((worker) => worker.stop()));
@@ -64,10 +71,13 @@ describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }
     return { open, host, created, tryResume };
   };
 
-  /** Push a stalled host past the 4 MiB bound: each participant sends its whole 2 MiB burst allowance, well past what loopback buffers absorb. */
-  const flood = async (participants: Peer[]) => {
-    for (const participant of participants) for (let index = 0; index < 12; index += 1) participant.socket.send(randomBytes(170 * 1024));
-    for (const participant of participants) expect(await participant.control("host")).toMatchObject({ t: "host", status: "away" });
+  /**
+   * Push a stalled host past the 4 MiB bound: each of `senders` sends its whole 2 MiB burst allowance, 24 MiB from 12,
+   * well past what loopback buffers absorb (about 4 MiB on Linux runners). Every participant is then told the host is away.
+   */
+  const flood = async (senders: Peer[], everyone: Peer[]) => {
+    for (const participant of senders) for (let index = 0; index < 12; index += 1) participant.socket.send(randomBytes(170 * 1024));
+    for (const participant of everyone) expect(await participant.control("host")).toMatchObject({ t: "host", status: "away" });
   };
 
   it("lets a host closed for falling behind resume a full room, but not pile up one backlog per connection", async () => {
@@ -79,8 +89,9 @@ describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }
     }
 
     // A host whose network died while the room was full: its own old connection's backlog does not keep it out.
+    const [firstFlood, secondFlood] = [participants.slice(0, participantCount / 2), participants.slice(participantCount / 2)];
     stall(host);
-    await flood(participants);
+    await flood(firstFlood, participants);
     const { peer: second, reply: first } = await tryResume();
     expect(first).toMatchObject({ t: "resumed" });
     expect((first as unknown as Resumed).conns).toHaveLength(participantCount);
@@ -88,10 +99,11 @@ describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }
 
     // The same host stalls again. Now the first connection's backlog is an older one, and counts.
     stall(second);
-    await new Promise((resolve) => setTimeout(resolve, 4_500)); // the participants' byte allowance refills
-    await flood(participants);
+    await flood(secondFlood, participants);
     const { peer: refused, reply } = await tryResume();
-    expect(reply).toMatchObject({ t: "error", message: clearing, fatal: true, code: closeCode.busy });
+    // The room is full only if every participant is still in it.
+    const left = participants.flatMap((participant, index) => (participant.socket.readyState === WebSocket.OPEN ? [] : [index]));
+    expect(reply, `participants no longer open: [${left.join(", ")}]`).toMatchObject({ t: "error", message: clearing, fatal: true, code: closeCode.busy });
     expect((await refused.closed).code).toBe(closeCode.busy);
 
     // Once that connection is gone, so is its backlog, and the host's retry gets the room back with everyone in it.
