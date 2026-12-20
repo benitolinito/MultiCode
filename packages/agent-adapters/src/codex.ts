@@ -24,7 +24,7 @@ import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
-import { type CodexAdapterPolicyState, type CodexTurnPolicy, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, refusedThreadPolicy } from "./codex-policy.js";
+import { type CodexAdapterPolicyState, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, refusedThreadPolicy, sandboxRetryNotice } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
 import { type CodexSandboxStatus, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
@@ -349,6 +349,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private readonly screening = new Map<string | number, string | undefined>();
   /** The turn plan mode last told the room about, so it says so once per turn. */
   private planNoticeTurn: string | undefined;
+  /**
+   * Commands the room approved, by Codex item id, as `approvedRun` keys. Under
+   * `untrusted` Codex runs an approved command in its sandbox first and, when
+   * the sandbox blocks it, runs it again outside: Codex 0.178 did that without
+   * asking, 0.179 asks again ("retry without sandbox?", same itemId, its own
+   * approvalId). That second ask is answered as the room answered the first
+   * (see retryOfApproved); each entry answers one retry and is dropped when
+   * its turn ends. Newest last, at most 32.
+   */
+  private readonly approvedRuns = new Map<string, { key: string; turnId: string | undefined }>();
   /** The plan the running plan-mode Codex turn has written, from its plan item. */
   private latestPlan: { turnId: string; text: string } | undefined;
   /**
@@ -1066,6 +1076,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.write({ id: requestId, result: approvalResponse(approval, decision) });
     // No await since the lookup: of two concurrent calls only this one got here, so only it names its actor.
     this.pendingApprovals.delete(requestId);
+    if (decision === "accept") this.rememberApprovedRun(approval);
     this.eventQueue.push({ type: "approval.resolved", requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
   }
 
@@ -1304,6 +1315,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       for (const [id, turnId] of this.screening) if (!turnId || turnId === completedTurnId) this.screening.delete(id);
       this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => approval.kind !== codexPlanKind && (!approval.params.turnId || String(approval.params.turnId) === completedTurnId));
       this.withdrawInputs("Turn ended before the question was answered", (input) => !input.turnId || input.turnId === completedTurnId);
+      for (const [itemId, run] of this.approvedRuns) if (!run.turnId || run.turnId === completedTurnId) this.approvedRuns.delete(itemId);
     }
     if (message.method === "turn/started" && this.continuing) {
       // The continuation, before turn/start's reply names it: its events belong to the held room turn.
@@ -1430,10 +1442,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * left to the room. Plan declines every approval (patches, permission
    * requests, commands, and kinds a newer Codex adds) with a notice: under
    * `untrusted` Codex runs a command the room approves outside its sandbox
-   * (codex.binary.test.ts), so no approval could keep plan read-only.
-   * Auto-edit accepts a patch itself when its every file, after links, is
-   * an unprotected file in the workspace;
-   * `checked` once that check said no. Ask and sandboxed ask the room.
+   * when the sandbox blocks it (codex.binary.test.ts), so no approval could
+   * keep plan read-only. Auto-edit accepts a patch itself when its every
+   * file, after links, is an unprotected file in the workspace; `checked`
+   * once that check said no. Codex asking again to run an approved command
+   * outside its sandbox is accepted as the room approved it (retryOfApproved).
+   * Everything else asks the room.
    */
   private routeApproval(approval: Extract<AgentEvent, { type: "approval.requested" }>, checked = false): void {
     const kind = approval.approvalKind;
@@ -1449,8 +1463,46 @@ export class CodexAppServerAdapter implements AgentAdapter {
       });
       return;
     }
+    if (this.retryOfApproved(kind, approval.details)) {
+      try { this.write({ id: approval.requestId, result: approvalResponse({ kind, params: approval.details }, "accept") }); } catch { return; }
+      const turnId = string(approval.details.turnId);
+      const command = approval.request?.kind === "command" ? approval.request.command : undefined;
+      this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "sandbox-retry", sandboxRetryNotice(command), { turnId, tone: "warning" })));
+      return;
+    }
     this.pendingApprovals.set(approval.requestId, { kind, params: approval.details });
     this.eventQueue.push(approval);
+  }
+
+  /** Records a first command approval the room accepted, for retryOfApproved. */
+  private rememberApprovedRun(approval: PendingApproval): void {
+    const key = approvedRun(approval.kind, approval.params);
+    const itemId = string(approval.params.itemId);
+    if (!key || !itemId || string(approval.params.approvalId)) return;
+    this.approvedRuns.delete(itemId);
+    this.approvedRuns.set(itemId, { key, turnId: string(approval.params.turnId) });
+    for (const oldest of this.approvedRuns.keys()) {
+      if (this.approvedRuns.size <= 32) break;
+      this.approvedRuns.delete(oldest);
+    }
+  }
+
+  /**
+   * Whether this command approval is Codex asking again to run, outside its
+   * sandbox, a command the room approved and the sandbox blocked: a callback
+   * of its own (approvalId) on the approved item, asking for exactly what the
+   * room approved (same thread, turn, command, folder and extra access).
+   * Anything else, such as a retry of a command that ran without asking or a
+   * sub-command of an approved script, goes to the room. Each approval
+   * answers one retry.
+   */
+  private retryOfApproved(kind: string, params: JsonObject): boolean {
+    const itemId = string(params.itemId);
+    if (!itemId || !string(params.approvalId)) return false;
+    const key = approvedRun(kind, params);
+    if (!key || this.approvedRuns.get(itemId)?.key !== key) return false;
+    this.approvedRuns.delete(itemId);
+    return true;
   }
 
   /**
@@ -1578,6 +1630,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     this.screening.clear();
+    this.approvedRuns.clear();
     this.withdrawApprovals(error.message);
     this.withdrawInputs(error.message);
     this.releaseHeld("process-exited");
