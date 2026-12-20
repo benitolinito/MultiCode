@@ -2147,7 +2147,17 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     expect(policy).toEqual(agentPolicySummary("claude", "ask", "full", [], { allowedDomains: ["registry.npmjs.org", "*.example.com"] }));
     expect(policy?.alwaysAsks).toContain("Shell commands (approved ones run in a sandbox that cannot read MultiCode's room secrets or the host's credentials and can reach only registry.npmjs.org, *.example.com)");
     expect(policy?.neverAllowed).toContain("Sandboxed commands reaching domains other than registry.npmjs.org, *.example.com");
+    // node's fetch goes through Claude Code's proxy too, so node tools reach those domains.
+    expect(fake.options().env?.NODE_USE_ENV_PROXY).toBe("1");
     await adapter.stop();
+  });
+
+  it("leaves node's proxy handling alone without allowed domains or without the sandbox", async () => {
+    for (const options of [{}, { claudeSandbox: false, allowedDomains: ["example.com"] }]) {
+      const { adapter, fake } = await sandboxHost(options);
+      expect(fake.options().env?.NODE_USE_ENV_PROXY).toBeUndefined();
+      await adapter.stop();
+    }
   });
 
   it("refuses a sandboxed command's request for another host without asking the room", async () => {
