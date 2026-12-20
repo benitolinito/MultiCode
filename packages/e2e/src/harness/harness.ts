@@ -25,7 +25,7 @@ const repositoryRoot = path.resolve(import.meta.dirname, "../../../..");
 const fakeCodexPath = path.join(repositoryRoot, "packages/e2e/src/harness/fake-codex.mjs");
 
 /** The CLI under test: MULTICODE_E2E_CLI (e.g. apps/vscode/dist/multicode-cli.mjs), or the tsc output. */
-function cliPath(): string {
+export function cliPath(): string {
   const configured = process.env.MULTICODE_E2E_CLI?.trim();
   return configured ? path.resolve(repositoryRoot, configured) : path.join(repositoryRoot, "packages/cli/dist/index.js");
 }
@@ -95,7 +95,8 @@ export async function cleanup(): Promise<void> {
   children.clear();
   // A fake Codex exits when its host's pipe closes; make sure of it. Only a pid
   // that still runs the fake is killed: a logged pid may since have been reused.
-  for (const log of codexLogs) {
+  // Windows has no `ps` to tell; there the hosts stop their Codex process trees.
+  for (const log of process.platform === "win32" ? [] : codexLogs) {
     const shim = path.join(path.dirname(log), "bin", "codex");
     for (const pid of new Set((await readCodexLog(log)).map((entry) => entry.pid))) {
       const command = await commandOf(pid);
@@ -171,9 +172,13 @@ export async function makeMachine(): Promise<Machine> {
   const gitConfig = path.join(home, "gitconfig");
   await writeFile(gitConfig, "");
   // `codex` on PATH is the fake too, so a CLI that ignores MULTICODE_CODEX_EXECUTABLE never runs the real one.
+  // Windows runs no script by its shebang: there the fake is an npm-style shim, which the host starts as
+  // `node <script>` (see npmShimTarget in agent-adapters), as it starts the real Codex's.
   const bin = path.join(home, "bin");
   await mkdir(bin, { recursive: true });
-  await symlink(fakeCodexPath, path.join(bin, process.platform === "win32" ? "codex.mjs" : "codex"));
+  const codex = process.platform === "win32" ? path.join(bin, "codex.cmd") : path.join(bin, "codex");
+  if (process.platform === "win32") await writeFile(codex, `@"${process.execPath}" "${fakeCodexPath}" %*\r\n`);
+  else await symlink(fakeCodexPath, codex);
   const codexLog = path.join(home, "fake-codex.log");
   codexLogs.add(codexLog);
   const env: Record<string, string> = {
@@ -182,7 +187,7 @@ export async function makeMachine(): Promise<Machine> {
     HOME: home,
     USERPROFILE: home,
     CODEX_HOME: codexHome,
-    MULTICODE_CODEX_EXECUTABLE: fakeCodexPath,
+    MULTICODE_CODEX_EXECUTABLE: process.platform === "win32" ? codex : fakeCodexPath,
     FAKE_CODEX_LOG: codexLog,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: gitConfig,
@@ -191,7 +196,13 @@ export async function makeMachine(): Promise<Machine> {
     GIT_COMMITTER_NAME: "E2E Committer",
     GIT_COMMITTER_EMAIL: "committer@e2e.invalid",
   };
-  if (process.platform === "win32" && process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  // What Windows programs need to start and to find their temporary folder: git, node and cmd.exe fail without them.
+  if (process.platform === "win32") {
+    for (const name of ["SystemRoot", "SystemDrive", "ComSpec", "PATHEXT", "TEMP", "TMP"]) {
+      const value = process.env[name];
+      if (value) env[name] = value;
+    }
+  }
   return { home, codexHome, codexLog, env };
 }
 
