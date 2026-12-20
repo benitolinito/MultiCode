@@ -72,6 +72,13 @@ jobs:
       - name: Build
         run: npm run typecheck
 
+      # Claude Code runs shell commands differently on Linux without these,
+      # even with its sandbox off: there the approved-command tests failed
+      # until they were installed.
+      - name: Install bubblewrap and socat (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap socat
+
       - name: Install the newest ${{ matrix.agent }} CLI
         env:
           AGENT: ${{ matrix.agent }}
