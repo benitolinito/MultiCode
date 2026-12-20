@@ -44,7 +44,7 @@ import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyVerdict } from "./policy.js";
-import { type LinuxSandboxProblem, executableOnPath, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
+import { type LinuxSandboxProblem, executableOnPath, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
 import { mcpToolServer } from "./mcp-servers.js";
 import { agentVersionContracts, compareVersions } from "./versions.js";
@@ -452,6 +452,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private planSlug: string | undefined;
   /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
   private sandbox: "off" | "on" | "unavailable" = "off";
+  /** Bubblewrap can't nest user namespaces here: Claude Code would start its sandbox, and every sandboxed command would fail. */
+  private sandboxCantNest = false;
   /** The only domains sandboxed commands may reach (the host's --claude-sandbox-allow-domain); none by default. */
   private readonly sandboxDomains: readonly string[];
   /** The mode the room is told: the one Claude Code last reported in effect, or the one asked for when it named none. */
@@ -514,10 +516,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const linuxProblem = linuxCheck ? await linuxCheck().catch(() => undefined) : undefined;
     // Claude Code won't start without bubblewrap (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, set below): say how to fix it.
     if (linuxProblem?.kind === "missing") throw new Error(linuxSandboxFix(linuxProblem, "claude"));
-    if (linuxProblem) this.diagnose({ level: "notice", text: linuxSandboxFix(linuxProblem, "claude") });
+    // A nested problem stops only the shell sandbox: with it off, commands run as usual.
+    const shellBlocked = linuxSandboxBlocks(linuxProblem, "claude");
+    if (linuxProblem && (shellBlocked || this.options.policy?.claudeSandbox)) this.diagnose({ level: "notice", text: linuxSandboxFix(linuxProblem, "claude") });
     if (this.options.policy?.claudeSandbox) {
-      const unavailable = linuxProblem ? `bubblewrap can't create user namespaces here ("${linuxProblem.detail}")` : await claudeSandboxUnavailableReason(policy.platform, environmentForChecks);
+      const unavailable = !linuxProblem ? await claudeSandboxUnavailableReason(policy.platform, environmentForChecks)
+        : linuxProblem.kind === "nested" ? `bubblewrap can't give the commands it runs a user namespace of their own here ("${linuxProblem.detail}")`
+        : `bubblewrap can't create user namespaces here ("${linuxProblem.detail}")`;
       this.sandbox = "on";
+      this.sandboxCantNest = linuxProblem?.kind === "nested";
       if (unavailable) this.sandboxUnavailable(unavailable);
     }
     const queryFactory: ClaudeQueryFactory = this.options.queryFactory ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
@@ -590,7 +597,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // A sandbox that lets commands reach the host's allowed domains does it through Claude Code's proxy, which
       // node's fetch ignores unless told: without this, node tools in the room can't reach those domains at all.
       // Commands outside the sandbox get no proxy from Claude Code, so it changes nothing for them.
-      ...(this.sandbox !== "off" && this.sandboxDomains.length ? { NODE_USE_ENV_PROXY: "1" } : {}),
+      ...(this.sandbox !== "off" && !this.sandboxCantNest && this.sandboxDomains.length ? { NODE_USE_ENV_PROXY: "1" } : {}),
     };
     const sdkOptions: Options = {
       cwd: this.cwd,
@@ -636,7 +643,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Echoes each user message as Claude Code dequeues it, so an in-loop steer can be acknowledged.
       ...(this.options.steering === "inject" ? { extraArgs: { "replay-user-messages": null } } : {}),
       // Passed even when the probe found no sandbox, in case Claude Code can start it after all; the statement stays partial.
-      ...(this.sandbox !== "off" ? { sandbox: claudeSandboxSettings(policy, this.sandboxDomains) } : {}),
+      // Not where bubblewrap can't nest: Claude Code would start the sandbox and every command in it would fail, so
+      // approved commands run without it, as the host and the statement are told.
+      ...(this.sandbox !== "off" && !this.sandboxCantNest ? { sandbox: claudeSandboxSettings(policy, this.sandboxDomains) } : {}),
       ...(this.options.executablePath ? { pathToClaudeCodeExecutable: claudeCodeExecutable(this.options.executablePath, environment, policy.platform) } : {}),
       // Claude Code's stderr is for the host's log, never the room.
       stderr: (data) => this.logStderr(data),
@@ -647,7 +656,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.sessionFresh = !resumeSessionId;
     await this.launch(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }, { model: options.model, effort: options.effort });
     // Claude starts, and can read and edit files, but every shell command will fail: the room should know why.
-    if (linuxProblem) this.eventQueue.push(agentStatus(threadId, "sandbox-unavailable", linuxSandboxRoomWarning("claude"), { tone: "warning" }));
+    if (shellBlocked) this.eventQueue.push(agentStatus(threadId, "sandbox-unavailable", linuxSandboxRoomWarning("claude"), { tone: "warning" }));
     return { threadId };
   }
 

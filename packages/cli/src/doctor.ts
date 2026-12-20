@@ -102,6 +102,11 @@ export async function codexSandboxCheck(executable: string, version: string, cwd
  * CLAUDE_CODE_SUBPROCESS_ENV_SCRUB) and Codex's sandbox is built on. Undefined elsewhere and when it runs.
  */
 export function linuxSandboxCheck(provider: AgentProvider, problem: LinuxSandboxProblem | undefined): DoctorCheck | undefined {
+  if (!problem) return undefined;
+  // Only Claude's shell sandbox nests a user namespace inside bubblewrap's; commands run without it.
+  if (problem.kind === "nested") {
+    return provider === "claude" ? { name: "Linux sandbox", ok: true, warn: true, detail: "bubblewrap can't nest user namespaces: Claude's shell sandbox can't run commands (with it off, they run as usual)", hint: linuxSandboxFix(problem, provider) } : undefined;
+  }
   if (!linuxSandboxBlocks(problem, provider)) return undefined;
   const what = problem.kind === "missing" ? "bubblewrap not installed" : `bubblewrap blocked${problem.apparmor ? " by Ubuntu's AppArmor setting" : ""}`;
   return { name: "Linux sandbox", ok: false, detail: `${what}: ${provider === "claude" ? "Claude can't run shell commands" : "commands Codex runs in its sandbox fail"}`, hint: linuxSandboxFix(problem, provider) };

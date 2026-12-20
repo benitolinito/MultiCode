@@ -38,4 +38,12 @@ describe("linuxSandboxCheck", () => {
     expect(linuxSandboxCheck("codex", { kind: "missing", apparmor: false })).toBeUndefined();
     expect(linuxSandboxCheck("codex", { kind: "missing", apparmor: true })).toMatchObject({ ok: false, detail: "bubblewrap not installed: commands Codex runs in its sandbox fail" });
   });
+
+  it("warns, without failing, when bubblewrap can't nest: only Claude's shell sandbox needs that", () => {
+    const nested = { kind: "nested", ubuntuProfile: true, detail: "bwrap: No permissions to create a new namespace" } as const;
+    const check = linuxSandboxCheck("claude", nested);
+    expect(check).toMatchObject({ name: "Linux sandbox", ok: true, warn: true, detail: expect.stringContaining("Claude's shell sandbox can't run commands") });
+    expect(check?.hint).toContain("bwrap-userns-restrict");
+    expect(linuxSandboxCheck("codex", nested)).toBeUndefined();
+  });
 });

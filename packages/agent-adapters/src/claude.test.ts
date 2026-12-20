@@ -230,6 +230,27 @@ describe("ClaudeAgentAdapter", () => {
       await adapter.stop();
     });
 
+    it("where bubblewrap can't nest, starts Claude Code without its sandbox, so approved commands run, and tells the host", async () => {
+      const nested = { kind: "nested", ubuntuProfile: true, detail: "bwrap: No permissions to create a new namespace" } as const;
+      const sandboxed = fakeQueryFactory();
+      const diagnostics: AgentDiagnostic[] = [];
+      const adapter = new ClaudeAgentAdapter({ queryFactory: sandboxed.factory, linuxSandboxCheck: async () => nested, onDiagnostic: (entry) => { diagnostics.push(entry); }, policy: { claudeSandbox: true } });
+      await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-nested-")) });
+      expect(adapter.sandboxStatus()).toBe("unavailable");
+      expect(sandboxed.options().sandbox).toBeUndefined();
+      expect(diagnostics.some((entry) => entry.text.includes("bwrap-userns-restrict"))).toBe(true);
+      expect(diagnostics.some((entry) => entry.text.includes("can't give the commands it runs a user namespace of their own"))).toBe(true);
+      await adapter.stop();
+      // With the sandbox off nothing nests, so there's nothing to say.
+      const plain = fakeQueryFactory();
+      const quiet: AgentDiagnostic[] = [];
+      const off = new ClaudeAgentAdapter({ queryFactory: plain.factory, linuxSandboxCheck: async () => nested, onDiagnostic: (entry) => { quiet.push(entry); } });
+      await off.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-nested-off-")) });
+      expect(off.sandboxStatus()).toBe("off");
+      expect(quiet.filter((entry) => /bubblewrap/.test(entry.text))).toEqual([]);
+      await off.stop();
+    });
+
     it("turns Claude Code's own refusal into the same advice, not a version hint", async () => {
       const query = new FakeQuery();
       query.supportedModels = async () => { throw new Error("Claude Code process exited with code 1. stderr: Claude Code could not start: bubblewrap is required for subprocess env scrubbing and isolation."); };
