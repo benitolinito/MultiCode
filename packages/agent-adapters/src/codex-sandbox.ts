@@ -15,6 +15,12 @@ export interface CodexSandboxStatus {
   reason?: string;
   /** Gaps that do not make enforcement partial, such as a workspace scan that stopped early. */
   warnings: string[];
+  /**
+   * With full enforcement, the protected names (from nestedGlobbedNames) Codex's sandbox can't keep sandboxed
+   * commands from creating in subfolders here: ones the workspace already has in subfolders (nestedUnguarded), or
+   * all of them when the self-test could create one (on Linux). The policy statement names them. Absent when none.
+   */
+  nestedUnblocked?: string[];
 }
 
 export const sandboxReasons: Record<CodexSandboxCause, string> = {
@@ -40,6 +46,19 @@ export const nestedUnguardedWarning = (names: readonly string[], watching: boole
 
 export const nestedUncheckedWarning = (detail: string, watching: boolean) =>
   `Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (${detail}), so sandboxed commands may create them without asking${quarantineClause(watching)}`;
+
+/**
+ * The self-test's credential check could not keep a command from reading a credential-like file that was there
+ * as it started. The policy statement makes no promise about these files in a Codex room, so this is a warning.
+ */
+export const credentialReadWarning = (detail: string) =>
+  `Codex's sandbox did not keep a command from reading a credential-like file such as .env or *.key in the workspace on this system (${detail}), so sandboxed commands may read them`;
+
+/**
+ * A sandboxed command could create a credential-like file. Codex's sandbox then checks these names only against the
+ * files there as a command starts (on Linux, where bubblewrap can only hide paths that exist), not as it opens them.
+ */
+export const credentialSnapshotWarning = "On this system Codex's sandbox hides credential-like files such as .env or *.key only if they are in the workspace when a command starts, so a command still running can read one added meanwhile; later commands can't";
 
 /**
  * A workspace path a command chose, as a notice shows it: control characters escaped, so the name can't move the

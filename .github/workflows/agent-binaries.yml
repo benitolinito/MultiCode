@@ -108,15 +108,15 @@ jobs:
         env:
           AGENT: ${{ matrix.agent }}
         run: |
+          # On Linux Codex's sandbox hides only the paths that exist as a command
+          # starts, so it can't keep commands from making new protected names in
+          # subfolders (a new .git and the like) or *.key files. codex-sandbox.live
+          # checks that the self-test and the room's statement say exactly that
+          # there, and that everything else is still enforced.
           case "$AGENT" in
             claude) files="claude.binary claude.live claude-sandbox.live" ;;
-            codex) files="codex.binary" ;;
+            codex) files="codex.binary codex-sandbox.live" ;;
           esac
-          # Codex's sandbox tests run on macOS only: on Linux its sandbox can't
-          # keep commands from making protected names (new .git and the like)
-          # or *.key files, so MultiCode's self-test fails there and the room
-          # gets the partial statement. They would fail on that known gap.
-          if [ "$RUNNER_OS" = "macOS" ] && [ "$AGENT" = codex ]; then files="$files codex-sandbox.live"; fi
           paths=()
           for file in $files; do paths+=("packages/agent-adapters/src/$file.test.ts"); done
           npx vitest run "${paths[@]}"

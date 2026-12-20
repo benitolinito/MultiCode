@@ -281,6 +281,18 @@ describe("agentPolicySummary", () => {
     }
   });
 
+  it("narrows Codex's Sandboxed statement to the protected names its sandbox can't block on this host", () => {
+    const full = agentPolicySummary("codex", undefined, "full");
+    const narrowed = agentPolicySummary("codex", undefined, "full", [], "unsandboxed", undefined, [".git", ".vscode"]);
+    expect(narrowed.withoutApproval).toEqual([...full.withoutApproval, "Sandboxed commands creating new .git, .vscode in subfolders (Codex's sandbox can't block that on this host)"]);
+    expect(narrowed.alwaysAsks).toEqual([full.alwaysAsks[0], `${full.alwaysAsks[1]} (but not new .git, .vscode that sandboxed commands make in subfolders)`]);
+    // What the sandbox does enforce stays promised.
+    expect(narrowed.neverAllowed).toEqual(full.neverAllowed);
+    // In the other modes only known-safe reads run in the sandbox without asking, and partial already promises nothing about protected names.
+    for (const mode of ["ask", "auto-edit", "plan"]) expect(agentPolicySummary("codex", mode, "full", [], "unsandboxed", undefined, [".git"])).toEqual(agentPolicySummary("codex", mode, "full"));
+    expect(agentPolicySummary("codex", undefined, "partial", [], "unsandboxed", "self-test", [".git"])).toEqual(agentPolicySummary("codex", undefined, "partial", [], "unsandboxed", "self-test"));
+  });
+
   it("warns when Codex enforcement is partial", () => {
     expect(agentPolicySummary("codex", undefined, "full").warnings).toBeUndefined();
     expect(agentPolicySummary("codex", undefined, "partial").warnings?.length).toBe(1);
@@ -529,6 +541,15 @@ describe("codexRoomProfile", () => {
     expect(filesystem).toContain(`"*/**/.git" = "none"`);
     // Only globs are project-relative, and they only deny.
     expect(filesystem).not.toMatch(/":project_roots" = \{[^}]*"read"/);
+  });
+
+  it("has Codex walk the whole tree for its deny globs on Linux, without warning about each one", async () => {
+    const paths = await fixture();
+    const table = async (platform: NodeJS.Platform) => (await codexRoomProfile({ policy: await policyFor(paths, { platform }) })).flags.find((flag) => flag.startsWith("permissions.multicode-room.filesystem=")) ?? "";
+    // Codex warns about an unbounded `**` on Linux, where it expands deny globs by walking the project root; no path has 4096 parts.
+    expect(await table("linux")).toMatch(/^permissions\.multicode-room\.filesystem=\{ glob_scan_max_depth = 4096, "/);
+    // Seatbelt matches globs as a path is opened, and the Windows sandbox is unverified: neither gets it.
+    for (const platform of ["darwin", "win32"] as const) expect(await table(platform), platform).not.toContain("glob_scan_max_depth");
   });
 
   it("denies credential stores a variable moved out of the home directory, for every consumer", async () => {

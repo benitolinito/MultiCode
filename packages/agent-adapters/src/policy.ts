@@ -499,14 +499,19 @@ const codexPartialWarnings: Record<CodexSandboxCause, string> = {
  * promises that room secrets are unreachable (an approved shell command runs
  * unsandboxed) unless its Bash sandbox is on (`claudeShell`), and partial
  * Codex enforcement says what the older sandbox lets through and, given
- * `codexCause`, why it is partial.
+ * `codexCause`, why it is partial. `codexNestedUnblocked` names the protected
+ * names Codex's sandbox can't keep sandboxed commands from creating in
+ * subfolders on this host (CodexSandboxStatus.nestedUnblocked), which
+ * Sandboxed mode then runs without asking.
  */
-export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = [], claudeShell: ClaudeShell = "unsandboxed", codexCause?: CodexSandboxCause): AgentPolicySummary {
+export function agentPolicySummary(provider: AgentProvider, mode: string | undefined, enforcement: "full" | "partial" = "full", extraWarnings: readonly string[] = [], claudeShell: ClaudeShell = "unsandboxed", codexCause?: CodexSandboxCause, codexNestedUnblocked: readonly string[] = []): AgentPolicySummary {
   if (provider === "codex") {
     const partial = enforcement === "partial";
     const partialWarning = codexCause ? codexPartialWarnings[codexCause] : `${readsHostFiles}; Codex runs without MultiCode's read sandbox`;
     const warnings = [...(partial ? [partialWarning] : []), ...extraWarnings];
     if (mode === "ask" || mode === "auto-edit" || mode === "plan") return codexModeSummary(mode, enforcement, warnings);
+    // Partial enforcement already says that commands can change protected paths.
+    const unblocked = partial ? [] : codexNestedUnblocked;
     return {
       version: 1,
       enforcement,
@@ -515,8 +520,12 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
             "File edits inside the workspace, including tool settings such as .vscode and .claude",
             "Commands inside the sandbox: no network; they can read any file this user can, including MultiCode's room secrets",
           ]
-        : [workspaceEdits, "Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets"],
-      alwaysAsks: partial ? [outsideSandbox] : [outsideSandbox, protectedEdits()],
+        : [
+            workspaceEdits,
+            "Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets",
+            ...(unblocked.length ? [`Sandboxed commands creating new ${unblocked.join(", ")} in subfolders (Codex's sandbox can't block that on this host)`] : []),
+          ],
+      alwaysAsks: partial ? [outsideSandbox] : [outsideSandbox, protectedEdits(unblocked)],
       neverAllowed: partial ? [secretApprovals] : ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", secretApprovals],
       ...(warnings.length ? { warnings } : {}),
     };
@@ -572,11 +581,15 @@ function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full
   };
 }
 
-/** The protected paths, which Claude's hook and the Codex profile share. */
-const protectedEdits = () => `Edits to ${codexProtectedPaths.join(", ")}`;
+/**
+ * The protected paths, which Claude's hook and the Codex profile share, less
+ * new copies of `unblocked` in subfolders, which sandboxed commands can make.
+ */
+const protectedEdits = (unblocked: readonly string[] = []) =>
+  `Edits to ${codexProtectedPaths.join(", ")}${unblocked.length ? ` (but not new ${unblocked.join(", ")} that sandboxed commands make in subfolders)` : ""}`;
 
 /** The rows of the README's policy table: each provider and mode a room can run. */
-const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial"; claudeShell?: ClaudeShell }> = [
+const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial"; claudeShell?: ClaudeShell; nestedUnblocked?: true }> = [
   { label: "Claude, Ask before changes", provider: "claude", mode: "ask" },
   { label: "Claude, Ask before changes, with the shell sandbox (opt-in)", provider: "claude", mode: "ask", claudeShell: "sandboxed" },
   { label: "Claude, Ask before changes, with the shell sandbox allowing registry.npmjs.org (opt-in, an example allowlist)", provider: "claude", mode: "ask", claudeShell: { allowedDomains: ["registry.npmjs.org"] } },
@@ -586,6 +599,7 @@ const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; 
   { label: "Codex, Ask before changes", provider: "codex", mode: "ask" },
   { label: "Codex, Auto-edit", provider: "codex", mode: "auto-edit" },
   { label: "Codex, Plan only", provider: "codex", mode: "plan" },
+  { label: "Codex, Sandboxed, on Linux", provider: "codex", mode: "sandboxed", nestedUnblocked: true },
   { label: "Codex, Sandboxed, without MultiCode's sandbox profile or with it unverified (older Codex, Windows)", provider: "codex", mode: "sandboxed", enforcement: "partial" },
 ];
 
@@ -597,8 +611,8 @@ const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; 
  */
 export function agentPolicyMarkdown(): string {
   const cell = (items: readonly string[]) => items.length ? items.join("; ").replaceAll("|", "\\|") : "Nothing";
-  const rows = readmePolicyRows.map(({ label, provider, mode, enforcement, claudeShell }) => {
-    const summary = agentPolicySummary(provider, mode, enforcement, [], claudeShell);
+  const rows = readmePolicyRows.map(({ label, provider, mode, enforcement, claudeShell, nestedUnblocked }) => {
+    const summary = agentPolicySummary(provider, mode, enforcement, [], claudeShell, undefined, nestedUnblocked ? nestedGlobbedNames : []);
     return `| ${label} | ${cell(summary.withoutApproval)} | ${cell(summary.alwaysAsks)} | ${cell(summary.neverAllowed)} |`;
   });
   return ["| Room | Runs without approval | Asks the room first | Never allowed |", "|---|---|---|---|", ...rows].join("\n");
@@ -610,4 +624,22 @@ export function agentPolicyMarkdown(): string {
  * The same names Claude's hook asks about (protectedWorkspaceRules).
  */
 export const codexProtectedPaths: readonly string[] = protectedWorkspaceRules.flatMap((rule) => rule.names);
+
+/** The names protected at any depth, not only at the workspace root: existing copies below it are read-only. */
+export const nestedProtectedNames: readonly string[] = codexProtectedPaths.filter((name) => !name.includes("/"));
+
+/**
+ * Protected names that matter only at a project's root, and that packages often ship: a glob refusing them in
+ * subfolders would break offline installs and archive extraction.
+ */
+const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".devcontainer", ".mcp.json", ".multicode"]);
+
+/**
+ * The nested names a sandboxed command also cannot create directly (the Codex profile's nestedProtectedGlob): the
+ * ones a copy in a subfolder changes something for the host through. A nested `.git` is a repository the host's git
+ * and VS Code open, with its own config and hooks; git applies a nested `.gitattributes` to the files below it;
+ * direnv loads a nested `.envrc`; VS Code, Claude Code and Codex read `.vscode`, `.claude`, `.codex` and `.agents`
+ * when started in that subfolder. A name protocol adds later is globbed unless it is listed in readAtRootOnly.
+ */
+export const nestedGlobbedNames: readonly string[] = nestedProtectedNames.filter((name) => !readAtRootOnly.has(name));
 

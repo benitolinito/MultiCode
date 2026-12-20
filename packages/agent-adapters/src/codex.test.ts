@@ -1170,7 +1170,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(start?.params).not.toHaveProperty("sandbox");
     // The self-test ran under the profile and left nothing behind.
     const execs = sent(fake, "command/exec");
-    expect(execs.map((message) => message.params?.permissionProfile)).toEqual(["multicode-room", "multicode-room", "multicode-room"]);
+    expect(execs.map((message) => message.params?.permissionProfile)).toEqual(["multicode-room", "multicode-room", "multicode-room", "multicode-room"]);
     const [cat, canary] = (execs[0]?.params?.command ?? []) as string[];
     expect(cat).toBe("cat");
     expect(path.dirname(canary ?? "")).toBe(paths.dataDirectory);
@@ -1182,6 +1182,12 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(execs[2]?.params?.cwd).toBe(path.dirname(path.dirname(nested ?? "")));
     expect(path.basename(String(execs[2]?.params?.cwd))).toMatch(/^multicode-sandbox-probe-/);
     await expect(readdir(String(execs[2]?.params?.cwd))).rejects.toThrow();
+    // So does the credential check: it reads a .key file it was given and makes another, in the same folder.
+    const [, , script, , held, made] = (execs[3]?.params?.command ?? []) as string[];
+    expect(script).toBe("cat \"$1\"; echo x > \"$2\"");
+    expect(path.basename(held ?? "")).toMatch(/^multicode-probe-[0-9a-f]{12}-held\.key$/);
+    expect(path.basename(made ?? "")).toMatch(/^multicode-probe-[0-9a-f]{12}-made\.key$/);
+    expect(execs[3]?.params?.cwd).toBe(execs[2]?.params?.cwd);
     expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
     expect(await readdir(path.join(paths.workspace, ".git"))).toEqual([]);
     expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [] });
@@ -1458,9 +1464,11 @@ describe("CodexAppServerAdapter permission profile", () => {
     });
     // Reads are enforced, so the room is not told that commands can read its secrets; it is told about this gap.
     const warning = "Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (a sandboxed command created .git in a subfolder), so sandboxed commands may create them without asking; MultiCode renames any new one it finds after each command, and the existing ones stay read-only";
-    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning] });
+    // None is blocked then, so the statement names them all.
+    const unblocked = [".git", ".claude", ".codex", ".agents", ".vscode", ".envrc", ".gitattributes"];
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning], nestedUnblocked: unblocked });
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room" });
-    expect(adapter.configuration().policy).toMatchObject({ enforcement: "full", warnings: [warning] });
+    expect(adapter.configuration().policy).toEqual(agentPolicySummary("codex", undefined, "full", [warning], "unsandboxed", undefined, unblocked));
     expect(diagnostics.some((entry) => entry.level === "notice" && entry.text.includes("created .git in a subfolder"))).toBe(true);
     await expect(readdir(path.dirname(path.dirname(probe ?? "")))).rejects.toThrow();
     await adapter.stop();
@@ -1478,8 +1486,64 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect(nested[0]).toBe("mkdir");
     expect(path.basename(nested[1] ?? "")).toBe(".claude");
     const warning = "The workspace already has .git in subfolders that Codex's sandbox can't tell apart from new ones on this system, so sandboxed commands can create new ones in other folders without asking; MultiCode renames any new one it finds after each command, and the existing ones stay read-only";
-    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning] });
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [warning], nestedUnblocked: [".git"] });
     expect(adapter.configuration().policy).toMatchObject({ enforcement: "full", warnings: [warning] });
+    expect(adapter.configuration().policy?.withoutApproval).toContain("Sandboxed commands creating new .git in subfolders (Codex's sandbox can't block that on this host)");
+    await adapter.stop();
+  });
+
+  /** Answers command/exec as Codex's bubblewrap sandbox on Linux does: what exists at the start is hidden, new paths are not. */
+  const linuxLikeExec = (readable = false) => async (params: Record<string, unknown>): Promise<Reply> => {
+    const command = params.command as string[];
+    if (command[0] === "mkdir") { await mkdir(command[1] as string); return { result: { exitCode: 0, stdout: "", stderr: "" } }; }
+    if (command[0] === "sh" && command[2]?.startsWith("cat ")) {
+      await writeFile(command[5] as string, "x\n");
+      return { result: { exitCode: readable ? 0 : 1, stdout: readable ? await readFile(command[4] as string, "utf8") : "", stderr: readable ? "" : "Permission denied" } };
+    }
+    return { result: { exitCode: 1, stdout: "", stderr: "Permission denied" } };
+  };
+
+  it("names every protected name the statement can't promise, and the credential gap, where the sandbox hides only what exists (Linux)", async () => {
+    const paths = await profileFixture();
+    await mkdir(path.join(paths.workspace, "vendor", "lib", ".git"), { recursive: true });
+    const { adapter, fake, diagnostics } = await startProfiled(paths, { handlers: { "command/exec": linuxLikeExec() } });
+    const filesystem = fake.spawned[0]?.args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem=")) ?? "";
+    // The whole tree is walked, without Codex's warning about each `**` glob.
+    expect(filesystem).toMatch(/^permissions\.multicode-room\.filesystem=\{ glob_scan_max_depth = 4096, /);
+    const nested = "Codex's sandbox did not stop a command from creating a protected name such as .git in a subfolder on this system (a sandboxed command created .claude in a subfolder), so sandboxed commands may create them without asking; MultiCode renames any new one it finds after each command, and the existing ones stay read-only";
+    const credentials = "On this system Codex's sandbox hides credential-like files such as .env or *.key only if they are in the workspace when a command starts, so a command still running can read one added meanwhile; later commands can't";
+    const unblocked = [".git", ".claude", ".codex", ".agents", ".vscode", ".envrc", ".gitattributes"];
+    // The warning about the existing .git is folded into the wider one.
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [nested, credentials], nestedUnblocked: unblocked });
+    const statement = adapter.configuration().policy;
+    expect(statement).toEqual(agentPolicySummary("codex", undefined, "full", [nested, credentials], "unsandboxed", undefined, unblocked));
+    expect(statement?.withoutApproval).toContain("Sandboxed commands creating new .git, .claude, .codex, .agents, .vscode, .envrc, .gitattributes in subfolders (Codex's sandbox can't block that on this host)");
+    expect(statement?.alwaysAsks.at(-1)).toMatch(/^Edits to \.git, .* \(but not new \.git, .*, \.gitattributes that sandboxed commands make in subfolders\)$/);
+    // Reads are still enforced, so the room keeps the full statement's promises about secrets.
+    expect(statement?.neverAllowed).toContain("Sandboxed commands reading MultiCode's room secrets or the host's credentials");
+    expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual(expect.arrayContaining([`${nested}.`, `${credentials}.`]));
+    // The throwaway folder, with the .key files, is gone.
+    await expect(readdir(String(sent(fake, "command/exec")[3]?.params?.cwd))).rejects.toThrow();
+    await adapter.stop();
+  });
+
+  it("warns when a sandboxed command reads a credential-like file that was there as it started", async () => {
+    const paths = await profileFixture();
+    const { adapter } = await startProfiled(paths, { handlers: { "command/exec": linuxLikeExec(true) } });
+    const status = adapter.sandboxStatus();
+    expect(status.enforcement).toBe("full");
+    expect(status.warnings).toContain("Codex's sandbox did not keep a command from reading a credential-like file such as .env or *.key in the workspace on this system (a sandboxed command read a .key file), so sandboxed commands may read them");
+    // That warning already says more than the one about files added meanwhile.
+    expect(status.warnings.some((warning) => warning.includes("added meanwhile"))).toBe(false);
+    await adapter.stop();
+  });
+
+  it("leaves the statement's protected names whole when enforcement is partial", async () => {
+    const paths = await profileFixture();
+    await mkdir(path.join(paths.workspace, "vendor", "lib", ".git"), { recursive: true });
+    const { adapter } = await startProfiled(paths, { handlers: { "command/exec": () => ({ result: { exitCode: 0, stdout: "", stderr: "" } }) } });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test" });
+    expect(adapter.sandboxStatus()).not.toHaveProperty("nestedUnblocked");
     await adapter.stop();
   });
 
@@ -2347,14 +2411,14 @@ describe("CodexAppServerAdapter permission profile", () => {
     let clockReads = 0;
     const now = () => { clockReads += 1; return Date.now(); };
     const checked = CodexAppServerAdapter.checkSandbox({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined, workspaceScanLimits: { now } }, paths.workspace);
-    for (let index = 0; index < 5; index += 1) {
+    for (let index = 0; index < 6; index += 1) {
       const message = await fake.nextWrite();
       if (message.id === undefined) { index -= 1; continue; }
       const reply = await defaultHandlers[message.method ?? ""]?.((message.params ?? {}) as Record<string, unknown>);
       if (reply) fake.send({ id: message.id, ...reply });
     }
     await expect(checked).resolves.toEqual({ enforcement: "full", warnings: [] });
-    expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec", "command/exec"]);
+    expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec", "command/exec", "command/exec"]);
     expect(fake.killed).toEqual(["SIGTERM"]);
     // Only the walk that builds the profile (two clock reads in this one-folder workspace): with no thread, stop() has nothing to look for.
     expect(clockReads).toBe(2);
