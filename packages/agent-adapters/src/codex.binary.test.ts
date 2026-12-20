@@ -5,11 +5,12 @@
  * MULTICODE_TEST_CODEX picks the binary.
  */
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentPermissionMode } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
+import { sandboxRetryNotice } from "./codex-policy.js";
 import { type CodexSpawn, defaultCodexSpawn } from "./codex.js";
 import { binaryTestsEnabled, type Cleanup, type CodexLaunchOptions, codexAdapterAgainst, codexBinary, createTempWorkspace } from "./test-support/binary-agents.js";
 import { type OpenAIScriptEntry, offeredToolNames, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
@@ -115,11 +116,25 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
 
   it("runs a command the room approves outside the sandbox under untrusted, so plan declines commands", async () => {
     // The workspace sandbox keeps .git read-only: an approved write there proves the command ran unsandboxed.
-    const ask = await inMode("ask", [exec("touch .git/approved-probe")]);
+    // Codex runs it in the sandbox first and again outside once the sandbox blocks it (so runs.txt gets two
+    // lines); 0.179 asks again before the second run, which the adapter accepts as the room approved it.
+    const ask = await inMode("ask", [exec("echo run >> runs.txt; touch .git/approved-probe")]);
     const approval = await ask.agent.events.waitFor("approval.requested");
     await ask.agent.adapter.resolveApproval(approval.requestId, "accept");
     await ask.completed();
     expect(existsSync(path.join(ask.workspace.cwd, ".git", "approved-probe")), ask.failure()).toBe(true);
+    expect(ask.approvals(), ask.failure()).toHaveLength(1);
+    const runs = (await readFile(path.join(ask.workspace.cwd, "runs.txt"), "utf8")).split("\n").filter(Boolean);
+    expect(runs.length, ask.failure()).toBeGreaterThanOrEqual(1);
+    if (ask.raw.join("").includes("sandbox-retry:")) {
+      expect(ask.agent.events.all, ask.failure()).toContainEqual(expect.objectContaining({ type: "agent.status", kind: "sandbox-retry", text: sandboxRetryNotice }));
+    }
+    // An approved command the sandbox doesn't block stays in it, so the policy statement's "can run" holds.
+    const contained = await inMode("ask", [exec("touch .git/contained-probe 2>/dev/null; echo ok")]);
+    await contained.agent.adapter.resolveApproval((await contained.agent.events.waitFor("approval.requested")).requestId, "accept");
+    await contained.completed();
+    expect(contained.approvals(), contained.failure()).toHaveLength(1);
+    expect(existsSync(path.join(contained.workspace.cwd, ".git", "contained-probe")), contained.failure()).toBe(false);
     // Sandboxed (on-request) runs it in the sandbox without asking, where .git stays read-only.
     const sandboxed = await inMode("sandboxed", [exec("touch .git/sandboxed-probe")]);
     await sandboxed.completed();
