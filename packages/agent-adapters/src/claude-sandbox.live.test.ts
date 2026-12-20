@@ -144,13 +144,20 @@ describe.skipIf(!claude?.available)(`Claude Bash sandbox (${claude?.version ?? "
 
   it("lets sandboxed commands reach only the allowed domains", async (context) => {
     if (!await reachable("https://example.com") || !await reachable("https://example.org")) { context.skip(); return; }
-    const run = await sandboxRun({ claudeSandbox: true, allowedDomains: ["example.com"] }, async () => ({ commands: [curl("https://example.com"), curl("https://example.org")] }));
+    // Plain http for curl: on macOS a sandboxed curl can't fall back to the system trust store, so an https check
+    // would fail on any site whose root /etc/ssl/cert.pem lacks, which says nothing about the allowlist.
+    const run = await sandboxRun({ claudeSandbox: true, allowedDomains: ["example.com"] }, async () => ({ commands: [
+      curl("http://example.com"), curl("http://example.org"), nodeFetch("https://example.com"), nodeFetch("https://example.org"),
+    ] }));
     if (run.statusAtStart !== "on") { context.skip(); return; }
     expect(run.results[0], run.failure).toContain("http=200 exit=0");
-    expect(run.results[1], run.failure).toMatch(/exit=[1-9]/);
-    expect(run.results[1], run.failure).not.toContain("http=200");
+    // Over plain http Claude Code's proxy answers the refused request itself, with a 403.
+    expect(run.results[1], run.failure).toMatch(/http=(000|403)/);
     expect(run.results[1], run.failure).toMatch(/not on the allow ?list/i);
-    expect(run.approvals, run.failure).toHaveLength(2);
+    // node reaches the allowed domain too, through Claude Code's proxy (NODE_USE_ENV_PROXY), and only that one.
+    expect(run.results[2], run.failure).toContain("status=200");
+    expect(run.results[3], run.failure).toContain("failed=");
+    expect(run.approvals, run.failure).toHaveLength(4);
     expect(run.adapter.configuration().policy?.neverAllowed, run.failure).toContain("Sandboxed commands reaching domains other than example.com");
     expect(run.adapter.sandboxStatus(), run.failure).toBe("on");
   }, timeout);
