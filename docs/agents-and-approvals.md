@@ -143,7 +143,16 @@ Both agents need [bubblewrap](https://github.com/containers/bubblewrap) on Linux
 sudo apt-get install bubblewrap socat
 ```
 
-**Ubuntu 23.10 and later** (24.04 included) keep programs from creating the user namespaces bubblewrap needs unless an AppArmor profile allows them (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints `1`). Then every Claude shell command fails with `bwrap: setting up uid map: Permission denied`, and every command Codex runs in its sandbox with `bwrap: loopback: Failed RTM_NEWADDR`. MultiCode checks for this when a room starts and when you run `multicode doctor`, tells you, and tells the room that commands can't run. To fix it, add an AppArmor profile for bubblewrap, as Claude Code's own [sandbox troubleshooting](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap) describes:
+**Ubuntu 23.10 and later** (24.04 included) keep programs from creating the user namespaces bubblewrap needs unless an AppArmor profile allows them (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints `1`). Then every Claude shell command fails with `bwrap: setting up uid map: Permission denied`, and every command Codex runs in its sandbox with `bwrap: loopback: Failed RTM_NEWADDR`. MultiCode checks for this when a room starts and when you run `multicode doctor`, tells you, and tells the room that commands can't run.
+
+**Ubuntu 26.04** also ships its own AppArmor profile for bubblewrap, `bwrap-userns-restrict`. Under it bubblewrap runs, but the commands it runs can't create user namespaces of their own. Claude's shell sandbox needs one for each command, so with the sandbox on every sandboxed command fails with `apply-seccomp: write /proc/self/setgroups ... Permission denied`; with it off, commands run as usual. MultiCode checks for this too: with the sandbox on it starts Claude Code without it, so approved commands run unsandboxed, and the room's policy statement says enforcement is partial. Turn Ubuntu's profile off first (both its profile and the one below are named `bwrap`, so while both are installed, whichever loads last wins):
+
+```sh
+sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+```
+
+To fix either, add an AppArmor profile for bubblewrap, as Claude Code's own [sandbox troubleshooting](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap) describes:
 
 ```sh
 sudo tee /etc/apparmor.d/bwrap > /dev/null <<'PROFILE'
@@ -158,6 +167,6 @@ PROFILE
 sudo systemctl reload apparmor
 ```
 
-The profile covers the system's `/usr/bin/bwrap`, so a Codex room needs that installed too: Codex uses it when it's there. Alternatively, `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` turns the restriction off for every program until the next restart. Start the room again afterwards.
+The profile covers the system's `/usr/bin/bwrap`, so a Codex room needs that installed too: Codex uses it when it's there. Alternatively, `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` turns the restriction off for every program until the next restart; on 26.04 Ubuntu's profile still has to be turned off as well. Either way, any program can then use bubblewrap to create user namespaces, which is what Ubuntu's restriction and profile are there to stop. Start the room again afterwards.
 
 In a container that doesn't allow user namespaces, or with `user.max_user_namespaces` set to `0`, bubblewrap can't run either; MultiCode says so, and the fix depends on the container's settings.

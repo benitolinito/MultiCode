@@ -579,7 +579,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private async connect(cwd: string, profile: CodexRoomProfile | undefined): Promise<void> {
     const check = this.options.linuxSandboxCheck ?? (this.options.spawnProcess ? false : () => linuxSandboxProblem(process.platform, systemLinuxSandboxProbe(this.options.environment ?? process.env)));
     const problem = check ? await check().catch(() => undefined) : undefined;
-    if (linuxSandboxBlocks(problem, "codex")) {
+    if (problem && linuxSandboxBlocks(problem, "codex")) {
       this.linuxProblem = problem;
       this.diagnose({ level: "notice", text: linuxSandboxFix(problem, "codex") });
     }
