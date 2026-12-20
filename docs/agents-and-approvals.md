@@ -134,3 +134,30 @@ Codex runs without MultiCode's sandbox profile when it is too old to have permis
 ## Codex on Windows
 
 **The read sandbox is unverified.** MultiCode still gives Codex its sandbox profile on Windows, but the self-test that proves the profile works uses POSIX commands, so it cannot run there. MultiCode therefore never claims full enforcement on a Windows host: the room's statement is the partial one (the last row above in Sandboxed mode, and the partial form of the other Codex modes), with the warning that anyone who can prompt may be able to read the host's files. Treat it that way when you host on Windows. Commands Codex runs may be able to read MultiCode's room secrets (`~/.multicode`), your credentials and anything else your user account can read, and may be able to change protected paths such as `.git`. MultiCode's own approval checks still apply, so it declines approval requests that name the room secrets or credentials, but a command can reach a file without naming it. Host only rooms whose participants you would trust with that access, or host from WSL2, macOS or Linux, where the profile is checked. MultiCode starts npm's `codex.cmd` through Node directly rather than through cmd.exe, so a workspace with many nested protected directories does not hit cmd.exe's 8191-character command-line limit. If Windows would still refuse the command line, Codex starts without the profile and the warning says that.
+
+## Linux hosts
+
+Both agents need [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Claude Code runs every shell command through it, sandbox or not, because MultiCode has it keep your credentials out of the commands it runs (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`): without bubblewrap Claude Code won't start. Codex builds its sandbox on it and brings its own copy when the system has none. Install it, with `socat`, which Claude's shell sandbox also uses:
+
+```sh
+sudo apt-get install bubblewrap socat
+```
+
+**Ubuntu 23.10 and later** (24.04 included) keep programs from creating the user namespaces bubblewrap needs unless an AppArmor profile allows them (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints `1`). Then every Claude shell command fails with `bwrap: setting up uid map: Permission denied`, and every command Codex runs in its sandbox with `bwrap: loopback: Failed RTM_NEWADDR`. MultiCode checks for this when a room starts and when you run `multicode doctor`, tells you, and tells the room that commands can't run. To fix it, add an AppArmor profile for bubblewrap, as Claude Code's own [sandbox troubleshooting](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap) describes:
+
+```sh
+sudo tee /etc/apparmor.d/bwrap > /dev/null <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+PROFILE
+sudo systemctl reload apparmor
+```
+
+The profile covers the system's `/usr/bin/bwrap`, so a Codex room needs that installed too: Codex uses it when it's there. Alternatively, `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` turns the restriction off for every program until the next restart. Start the room again afterwards.
+
+In a container that doesn't allow user namespaces, or with `user.max_user_namespaces` set to `0`, bubblewrap can't run either; MultiCode says so, and the fix depends on the container's settings.

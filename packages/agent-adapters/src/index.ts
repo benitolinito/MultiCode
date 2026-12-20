@@ -2,6 +2,7 @@ export { CodexAppServerAdapter } from "./codex.js";
 export type { CodexAppServerAdapterOptions, CodexProcess, CodexSpawn } from "./codex.js";
 export type { ClaudeQuery, ClaudeQueryFactory } from "./claude.js";
 export { AgentPolicy, agentPolicySummary, parseSandboxDomain, parseSandboxDomains, resolveRealTarget, sandboxDomainWarnings } from "./policy.js";
+export { type LinuxSandboxProblem, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 export type { AgentPolicyOptions, AgentPolicySummary, CodexSandboxCause, PolicyAccess, PolicyOperation } from "./policy.js";
 export { createAgentAdapter } from "./factory.js";
 export { commandInvocation, expandProjectCommand, listProjectCommands, parseProjectCommandName, parseProjectCommandNames, readProjectCommands, type ProjectCommandDefinition } from "./project-commands.js";

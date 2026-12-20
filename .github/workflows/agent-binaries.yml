@@ -75,9 +75,16 @@ jobs:
       # Claude Code runs shell commands differently on Linux without these,
       # even with its sandbox off: there the approved-command tests failed
       # until they were installed.
-      - name: Install bubblewrap and socat (Linux)
+      # As docs/agents-and-approvals.md ("Linux hosts") tells hosts: Claude Code
+      # needs bubblewrap for every shell command, and Ubuntu 24.04's AppArmor
+      # setting blocks it until this profile lets it create user namespaces.
+      - name: Install bubblewrap and socat, and let bubblewrap run (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap socat
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap socat
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n  include if exists <local/bwrap>\n}\n' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo systemctl reload apparmor
+          bwrap --ro-bind / / --unshare-user --unshare-net true
 
       - name: Install the newest ${{ matrix.agent }} CLI
         env:
@@ -93,15 +100,14 @@ jobs:
           AGENT: ${{ matrix.agent }}
         run: |
           case "$AGENT" in
-            claude) files="claude.binary claude.live" ;;
+            claude) files="claude.binary claude.live claude-sandbox.live" ;;
             codex) files="codex.binary" ;;
           esac
-          # The sandbox tests run on macOS only for now. On GitHub's Ubuntu
-          # 24.04 runners, even with AppArmor's user-namespace limits lifted,
-          # Claude Code's sandbox fails to start commands ("nested userns is
-          # capability-restricted") and Codex's can't stop protected names, so
-          # they would test the runner, not MultiCode.
-          if [ "$RUNNER_OS" = "macOS" ]; then files="$files $AGENT-sandbox.live"; fi
+          # Codex's sandbox tests run on macOS only: on Linux its sandbox can't
+          # keep commands from making protected names (new .git and the like)
+          # or *.key files, so MultiCode's self-test fails there and the room
+          # gets the partial statement. They would fail on that known gap.
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$AGENT" = codex ]; then files="$files codex-sandbox.live"; fi
           paths=()
           for file in $files; do paths+=("packages/agent-adapters/src/$file.test.ts"); done
           npx vitest run "${paths[@]}"

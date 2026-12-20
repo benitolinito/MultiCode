@@ -238,6 +238,23 @@ describe("normalizeCodexMessage", () => {
     });
   });
 
+  it("tells the host how to let bubblewrap run, and the room that sandboxed commands fail, on a Linux host that blocks it", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { linuxSandboxCheck: async () => ({ kind: "blocked", apparmor: true, detail: "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted" }), onDiagnostic: (entry) => { diagnostics.push(entry); } });
+    expect(diagnostics.some((entry) => entry.level === "notice" && entry.text.startsWith("Codex's sandbox runs on bubblewrap") && entry.text.includes("AppArmor"))).toBe(true);
+    await adapter.stop();
+    expect(await drain(adapter)).toContainEqual(expect.objectContaining({ type: "agent.status", kind: "sandbox-unavailable", tone: "warning" }));
+
+    // Codex's own bubblewrap runs where nothing blocks it, so a missing system one says nothing.
+    const quiet = scriptedCodex();
+    const quietDiagnostics: AgentDiagnostic[] = [];
+    const other = await startScripted(quiet, { linuxSandboxCheck: async () => ({ kind: "missing", apparmor: false }), onDiagnostic: (entry) => { quietDiagnostics.push(entry); } });
+    await other.stop();
+    expect(quietDiagnostics.filter((entry) => entry.text.includes("bubblewrap"))).toEqual([]);
+    expect((await drain(other)).filter((event) => event.type === "agent.status" && event.kind === "sandbox-unavailable")).toEqual([]);
+  });
+
   it("reports the product version as clientInfo", async () => {
     const fake = scriptedCodex();
     const adapter = await startScripted(fake);
