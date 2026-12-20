@@ -72,20 +72,6 @@ jobs:
       - name: Build
         run: npm run typecheck
 
-      # Claude Code's shell sandbox needs bubblewrap and socat on Linux, and
-      # both agents' Linux sandboxes need unprivileged user namespaces, which
-      # Ubuntu 24.04's AppArmor restricts by default ("nested userns is
-      # capability-restricted"). Users' machines are often set up the same
-      # way; MultiCode then reports the sandbox as partial, which the tests
-      # check elsewhere.
-      - name: Set up the agents' Linux sandboxes
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap socat
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.apparmor_restrict_unprivileged_unconfined=0
-          sysctl kernel.unprivileged_userns_clone user.max_user_namespaces 2>/dev/null || true
-          unshare --user --map-root-user true && echo 'unprivileged user namespaces: ok'
-
       - name: Install the newest ${{ matrix.agent }} CLI
         env:
           AGENT: ${{ matrix.agent }}
@@ -100,9 +86,15 @@ jobs:
           AGENT: ${{ matrix.agent }}
         run: |
           case "$AGENT" in
-            claude) files="claude.binary claude.live claude-sandbox.live" ;;
-            codex) files="codex.binary codex-sandbox.live" ;;
+            claude) files="claude.binary claude.live" ;;
+            codex) files="codex.binary" ;;
           esac
+          # The sandbox tests run on macOS only for now. On GitHub's Ubuntu
+          # 24.04 runners, even with AppArmor's user-namespace limits lifted,
+          # Claude Code's sandbox fails to start commands ("nested userns is
+          # capability-restricted") and Codex's can't stop protected names, so
+          # they would test the runner, not MultiCode.
+          if [ "$RUNNER_OS" = "macOS" ]; then files="$files $AGENT-sandbox.live"; fi
           paths=()
           for file in $files; do paths+=("packages/agent-adapters/src/$file.test.ts"); done
           npx vitest run "${paths[@]}"
