@@ -135,7 +135,7 @@ describe("room handoff, sender and receiver", () => {
   });
 
   it("cancels partway through the package, and the target hears it", async () => {
-    const run = pair({ applyPackage: () => new Promise(() => undefined) });
+    const run = pair({ applyPackage: () => new Promise((resolve) => setTimeout(resolve, 50)) });
     run.sender.start();
     await settled(() => Boolean(run.offered));
     run.receiver.accept();
@@ -145,6 +145,48 @@ describe("room handoff, sender and receiver", () => {
     await settled(() => run.targetEnd !== undefined);
     expect(run.targetEnd).toEqual({ outcome: "cancelled", reason: "Changed my mind" });
     expect(run.received.commit).toBeUndefined();
+  });
+
+  it("ends a failure or cancellation during the package's apply only once the apply settles, so nothing writes after the end", async () => {
+    for (const how of ["fail", "cancel"] as const) {
+      let finishApply!: () => void;
+      let applying = false;
+      const run = pair({ applyPackage: () => { applying = true; return new Promise<void>((resolve) => { finishApply = resolve; }); } });
+      run.sender.start();
+      await settled(() => Boolean(run.offered));
+      run.receiver.accept();
+      await settled(() => applying);
+      if (how === "fail") {
+        run.receiver.fail("The window closed");
+        run.receiver.fail("Again");
+      } else {
+        expect(run.sender.cancel("Changed my mind")).toBe(true);
+        await settled(() => run.toTarget.some((message) => message.type === "room.transfer.cancelled"));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      // The host is told at once; the target ends only after the apply.
+      if (how === "fail") expect(run.toHost.filter((message) => message.type === "room.transfer.failed")).toHaveLength(1);
+      expect(run.targetEnd).toBeUndefined();
+      expect(run.receiver.active).toBe(true);
+      finishApply();
+      await settled(() => run.targetEnd !== undefined);
+      expect(run.targetEnd).toEqual(how === "fail" ? { outcome: "failed", reason: "The window closed" } : { outcome: "cancelled", reason: "Changed my mind" });
+      expect(run.toHost.some((message) => message.type === "room.transfer.ready")).toBe(false);
+      expect(run.receiver.active).toBe(false);
+    }
+  });
+
+  it("still ends a failure during an apply that never settles, after the stall time", async () => {
+    let applying = false;
+    const run = pair({ stallMs: 60, applyPackage: () => { applying = true; return new Promise(() => undefined); } });
+    run.sender.start();
+    await settled(() => Boolean(run.offered));
+    run.receiver.accept();
+    await settled(() => applying);
+    run.receiver.fail("The window closed");
+    expect(run.targetEnd).toBeUndefined();
+    await settled(() => run.targetEnd !== undefined);
+    expect(run.targetEnd).toEqual({ outcome: "failed", reason: "The window closed" });
   });
 
   it("times out an unanswered offer, and a transfer whose acknowledgements stop", async () => {
