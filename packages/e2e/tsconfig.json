@@ -11,6 +11,8 @@
     { "path": "../protocol" },
     { "path": "../cli" },
     { "path": "../relay" },
-    { "path": "../room-client" }
+    { "path": "../room-client" },
+    { "path": "../session-core" },
+    { "path": "../../apps/vscode" }
   ]
 }
