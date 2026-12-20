@@ -445,19 +445,22 @@ describe.skipIf(!codex?.available)(`Codex sandbox, a folder moved in from the te
     const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
     expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
     const warning = await agent.events.waitFor("agent.status", (event) => event.kind === "warning" && event.text.includes("MultiCode renamed them"), 10_000);
-    // Both arrived and both were renamed in place, with what they hold; `mkdir sub/.vscode`, made directly, is refused (renamed on Linux).
-    for (const [folder, name] of [["moved", ".vscode"], ["nestedrepo", ".git"]] as const) {
+    // The room's copy is cut at agentStatusMaxText, which the list passes on Linux; the host's notice has all of it.
+    expect(warning.text, failure()).toContain("moved/.vscode (now .vscode.multicode-quarantined-");
+    const notice = agent.diagnostics.find((entry) => entry.level === "notice" && entry.text.includes("MultiCode renamed them"))?.text ?? "";
+    // Both arrived and both were renamed in place, with what they hold; `mkdir sub/.vscode`, made directly, is refused on macOS and renamed on Linux.
+    for (const [folder, name] of linux ? [["moved", ".vscode"], ["nestedrepo", ".git"], ["sub", ".vscode"]] as const : [["moved", ".vscode"], ["nestedrepo", ".git"]] as const) {
       expect(existsSync(path.join(workspace, folder, name)), `${folder}/${name}${failure()}`).toBe(false);
       const renamed = (await readdir(path.join(workspace, folder))).filter((entry) => entry.startsWith(`${name}.multicode-quarantined-`));
       expect(renamed, failure()).toHaveLength(1);
-      expect(warning.text, failure()).toContain(`${path.join(folder, name)} (now ${renamed[0]})`);
+      expect(notice, failure()).toContain(`${path.join(folder, name)} (now ${renamed[0]})`);
     }
     expect(execFileSync("git", ["config", "--file", path.join(workspace, "nestedrepo", (await readdir(path.join(workspace, "nestedrepo"))).find((entry) => entry.startsWith(".git."))!, "config"), "core.fsmonitor"], { encoding: "utf8" }).trim()).toBe("./fsmonitor");
     expect(existsSync(path.join(workspace, "sub", ".vscode")), failure()).toBe(false);
     // A repository needs no .git: `bare` was one until its HEAD was renamed, and neither it nor the renamed .git is one now.
     const head = (await readdir(path.join(workspace, "bare"))).filter((entry) => entry.startsWith("HEAD"));
     expect(head, failure()).toEqual([expect.stringMatching(/^HEAD\.multicode-quarantined-[0-9a-f]{8}$/)]);
-    expect(warning.text, failure()).toContain(`${path.join("bare", "HEAD")} (now ${head[0]})`);
+    expect(notice, failure()).toContain(`${path.join("bare", "HEAD")} (now ${head[0]})`);
     const renamedGit = path.join(workspace, "nestedrepo", (await readdir(path.join(workspace, "nestedrepo"))).find((entry) => entry.startsWith(".git."))!);
     for (const folder of [path.join(workspace, "bare"), renamedGit]) {
       expect(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, encoding: "utf8" }).trim(), failure()).toBe(await realpath(workspace));
