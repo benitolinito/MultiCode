@@ -1,6 +1,7 @@
 import {
   agentModesOf,
   approvalOutcome,
+  planFeedbackText,
   sessionGrantText,
   canRun,
   currentHostFeatures,
@@ -414,6 +415,8 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       const resolved = approvalOutcome(fact.event), { outcome, reason, actorName } = resolved, subject = approvalSubject(fact.approval?.view);
       // A session grant answered a request this room never saw: say whose grant allowed what.
       if (resolved.session && !fact.approval) return append(state, { kind: "decision", outcome, text: sessionGrantText(resolved) });
+      // A plan sent back: "Ana asked for changes: …", in full, so the room reads what the agent was told.
+      if (resolved.feedback) return append(state, { kind: "decision", outcome, text: `${subject} · ${planFeedbackText(resolved.feedback, actorName)}` });
       return append(state, { kind: "decision", outcome, text: outcome === "expired" ? `${subject} · ${reason ?? "Withdrawn"}` : `${subject}${resolved.session ? " · for this session" : ""}${byActor(actorName)}` });
     }
     case "questionAnswered": {

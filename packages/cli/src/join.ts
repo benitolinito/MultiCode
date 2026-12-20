@@ -5,7 +5,7 @@ import { canRun, clientFeature, newRejoinIdentity, type TransferOffer, displayNa
 import { canRewindConversation, createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
-import { discardPattern, discardUsage, rewindPattern, rewindUsage } from "./host-commands.js";
+import { discardPattern, discardUsage, planFeedbackArgument, planFeedbackPattern, rewindPattern, rewindUsage } from "./host-commands.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -21,7 +21,7 @@ export const outdatedHint = updateHint();
 
 /**
  * A line a participant typed: a message for the host, an error to show, or a prompt. `/approve <id> accept|accept-session|decline|cancel
- * [--partial]` always needs an id; `accept-session` is an accept that also allows the command for the session (approving whatever is first is a review risk); `--partial` says the user was told part
+ * [--partial]`, or `/approve <id> decline "<feedback as a JSON string>"` for a plan sent back with changes, always needs an id; `accept-session` is an accept that also allows the command for the session (approving whatever is first is a review risk); `--partial` says the user was told part
  * of the request wasn't shown and allowed it anyway. `/undo` without an id undoes the turn `view` names. Once the room has
  * said who this is, what their roles don't allow (protocol's roomCommands) is refused here, in the host's words.
  * `/rewind <turn-id>` and `/discard <hunk-id> <path>` (the terminal UI's) go only to a host that lists their feature.
@@ -29,7 +29,13 @@ export const outdatedHint = updateHint();
 export function participantCommand(text: string, view: RoomView): RoomClientMessage | { error: string } | { prompt: string } {
   const refused = (id: RoomCommandId): { error: string } | undefined => self(view) && !canRun(view, id) ? { error: roleRefusal(roomCommands[id].role) } : undefined;
   const older = (feature: string, what: string): { error: string } | undefined => view.hostFeatures?.includes(feature) ? undefined : { error: `The host runs an older MultiCode that can't ${what}.` };
-  let match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)(\s+--partial)?$/.exec(text);
+  // `/approve <id> decline "<feedback>"` sends a plan back with changes; an older host would drop them and only decline.
+  let match = planFeedbackPattern.exec(text);
+  if (match) {
+    const feedback = planFeedbackArgument(match[2] as string);
+    return refused("approve") ?? refused("prompt") ?? older(hostFeature.planFeedback, "take changes to a plan") ?? ("error" in feedback ? feedback : { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: "decline", feedback: feedback.feedback });
+  }
+  match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)(\s+--partial)?$/.exec(text);
   if (match) {
     const session = match[2] === "accept-session", decision = session ? "accept" : match[2] as ApprovalDecision;
     return refused("approve") ?? { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision, ...(match[3] && decision === "accept" ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}) };

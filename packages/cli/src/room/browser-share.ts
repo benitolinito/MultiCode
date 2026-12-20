@@ -134,7 +134,7 @@ export class BrowserShare {
             this.put("r:" + event.requestId, { kind: "review", name, text: "Waiting for a host or reviewer to decide." });
             break;
           case "approval.resolved":
-            this.put("r:" + event.requestId, { kind: "result", name: event.actorName || name, text: event.withdrawn ? "Request withdrawn." : event.decision === "accept" ? "Request approved." : "Request closed without approval." });
+            this.put("r:" + event.requestId, { kind: "result", name: event.actorName || name, text: event.withdrawn ? "Request withdrawn." : event.decision === "accept" ? "Request approved." : event.decision === "decline" && event.feedback ? "Plan sent back with changes." : "Request closed without approval." });
             break;
           case "command.exited":
             this.put("c:" + event.turnId + ":" + event.itemId, { kind: "result", name, text: event.exitCode === 0 ? "Command succeeded." : "Command stopped or failed." });

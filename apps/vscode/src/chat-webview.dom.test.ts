@@ -993,6 +993,60 @@ describe("decisions", () => {
     expect(m.actions.approve).toHaveBeenCalledWith("plan-1", "decline");
   });
 
+  it("sends a plan back with changes from an inline box, to a host that takes them", async () => {
+    // Changes are instructions to the agent, so they take the prompter role as well as reviewer.
+    const m = await mountRoom({ self: { ...reviewerPerson, capabilities: ["viewer", "prompter", "reviewer"] }, welcome: { host: { features: ["plan-feedback-v1"] } } });
+    await m.room(approvalRequested("plan-1", { toolName: "ExitPlanMode", input: { plan: "1. Store notes in JSON" } }, "tool"));
+    let card = $('[data-decision="pending"]');
+    const request = buttonByText("Request changes…", card);
+    expect(request.dataset.key).toBe("3");
+    expect(request.getAttribute("aria-haspopup")).toBe("true");
+    expect(buttonByText("Approve plan", card)).toBeDefined();
+    expect(buttonByText("Keep planning", card)).toBeDefined();
+
+    // The box opens in place of the choices, focused and labelled; Escape puts the choices back, focus on the button.
+    await click(request);
+    await nextFrame();
+    let box = $<HTMLTextAreaElement>(".decision-changes textarea", card);
+    expect($(".decision-changes", card).getAttribute("role")).toBe("group");
+    expect($(".decision-changes", card).getAttribute("aria-label")).toBe("Request changes to the plan");
+    expect(box.getAttribute("aria-label")).toBe("What Claude should change in the plan");
+    expect(box.maxLength).toBe(4_000);
+    expect(document.activeElement).toBe(box);
+    expect($$(".decision-actions", card)).toHaveLength(0);
+    const send = buttonByText("Send", card);
+    expect(send.disabled).toBe(true);
+    await key(box, "Escape");
+    expect($$(".decision-changes", card)).toHaveLength(0);
+    expect(document.activeElement).toBe(buttonByText("Request changes…", card));
+
+    // A number typed in the box is text, not a choice; Enter sends the trimmed changes as a decline.
+    await click(buttonByText("Request changes…", card));
+    await nextFrame();
+    box = $<HTMLTextAreaElement>(".decision-changes textarea", card);
+    await type("  Use SQLite 1", box);
+    await key(box, "1");
+    expect(m.actions.approve).not.toHaveBeenCalled();
+    expect(buttonByText("Send", card).disabled).toBe(false);
+    await key(box, "Enter");
+    expect(m.actions.approve).toHaveBeenCalledWith("plan-1", "decline", { feedback: "Use SQLite 1" });
+
+    // The settled card says who asked for what.
+    await m.room({ type: "agent.event", event: { type: "approval.resolved", requestId: "plan-1", decision: "decline", actorName: "Grace", feedback: "Use SQLite 1" } });
+    card = article("approval:plan-1");
+    expect(text($(".decision-state", card))).toBe("Changes requested by Grace");
+    expect(text($(".decision-feedback", card))).toBe("Use SQLite 1");
+    expect($(".decision-feedback", card).getAttribute("aria-label")).toBe("Grace asked for changes: Use SQLite 1");
+  });
+
+  it("offers no Request changes on a plan to a host that predates it", async () => {
+    const m = await mountRoom({ self: reviewerPerson });
+    await m.room(approvalRequested("plan-1", { toolName: "ExitPlanMode", input: { plan: "1. Fix" } }, "tool"));
+    const card = $('[data-decision="pending"]');
+    expect($$("button", card).map(text)).toEqual(["Approve plan", "Keep planning", "Stop turn"]);
+    expect(m.actions.approve).not.toHaveBeenCalled();
+  });
+
   it("announces a new pending decision", async () => {
     const m = await mountRoom();
     await m.room(turnStarted("t1"));

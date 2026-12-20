@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approvalView, closeCode, decisionDigest, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, relayReaderInFlightBudgetBytes, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approvalView, closeCode, decisionDigest, hostFeature, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, relayReaderInFlightBudgetBytes, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -281,7 +281,7 @@ describe("RoomHost over the relay", () => {
   it("negotiates versions and features: welcome.host, each participant's version, and unknown features", async () => {
     const { join } = await setUp({ hostVersion: "0.5.0" });
     const grace = await join("Grace", undefined, undefined, { client: { version: "0.5.1-beta.1", features: ["some-future-feature-v9"] } });
-    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: ["prompt-images-v1", "revert-hunk-v1", "rewind-v1", "rewind-conversation-v1"] });
+    expect((await grace.welcome).host).toEqual({ version: "0.5.0", features: ["prompt-images-v1", "revert-hunk-v1", "rewind-v1", "rewind-conversation-v1", "plan-feedback-v1"] });
     expect((await grace.welcome).participants.find((participant) => participant.name === "Grace")).toMatchObject({ version: "0.5.1-beta.1", protocolCapabilities: [] });
     const lin = await join("Lin", undefined, undefined, { protocolCapabilities: ["agent-config-v1"], client: { version: "0.5.0" } });
     expect((await grace.next("participant.joined")).participant).toMatchObject({ name: "Lin", version: "0.5.0", protocolCapabilities: ["agent-config-v1"] });
@@ -920,6 +920,66 @@ describe("RoomHost over the relay", () => {
     expect(((await grace.next("agent.event", (message) => message.event.type === "agent.status")).event as { text: string }).text).toMatch(/^Session grants revoked/);
     publish(command(6, "ls -la"));
     expect((await requested(6)).requestId).toBe(6);
+  });
+
+  it("takes a plan sent back with changes from a reviewer, and counts them as their prompt once the agent has them", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const answered: Array<{ requestId: string | number; decision: string; feedback?: string }> = [];
+    let refuse = false;
+    const { room, join, code } = await setUp({
+      promptLimit: 1,
+      onApproval: async (participant, requestId, decision, { feedback }) => {
+        if (refuse) throw new Error("Approval request 2 is no longer pending");
+        answered.push({ requestId, decision, ...(feedback !== undefined ? { feedback } : {}) });
+        room.publishAgentEvent({ type: "approval.resolved", requestId, decision, actorName: participant.name, ...(feedback !== undefined ? { feedback } : {}) });
+      },
+    });
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const grace = await join("Grace", undefined, { name: "Grace Hopper", email: "grace@example.com" }, { rejoin: newRejoinIdentity(), reviewer: { secret: reviewerSecret, code } });
+    const welcome = await grace.welcome;
+    expect(welcome.host?.features).toContain(hostFeature.planFeedback);
+    const plan = (requestId: number) => ({ type: "approval.requested" as const, requestId, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Store notes in JSON" } }, request: { kind: "plan" as const, title: "Approve this plan?", toolName: "ExitPlanMode", plan: "1. Store notes in JSON" } });
+    const command = { type: "approval.requested" as const, requestId: 9, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "ls" } }, request: { kind: "command" as const, title: "Run?", command: "ls" } };
+    room.publishAgentEvent({ type: "turn.started", threadId: "th", turnId: "t1" });
+    room.publishAgentEvent(command);
+    room.publishAgentEvent(plan(1));
+    const shown = async (requestId: number) => (await grace.next("agent.event", (message) => message.event.type === "approval.requested" && message.event.requestId === requestId)).event as Extract<AgentEvent, { type: "approval.requested" }>;
+    const bash = await shown(9), first = await shown(1);
+
+    // Only a plan, and only a decline, can carry changes; nothing reaches the agent otherwise.
+    grace.send({ type: "approval.resolve", requestId: 9, decision: "decline", feedback: "Use ls -la", digest: decisionDigest(bash) });
+    expect((await grace.next("room.error")).message).toBe("Only a plan that is declined can be sent back with changes.");
+    grace.send({ type: "approval.resolve", requestId: 1, decision: "accept", feedback: "Use SQLite", digest: decisionDigest(first) });
+    expect((await grace.next("room.error")).message).toBe("Only a plan that is declined can be sent back with changes.");
+    expect(answered).toEqual([]);
+
+    grace.send({ type: "approval.resolve", requestId: 1, decision: "decline", feedback: "Use SQLite", digest: decisionDigest(first) });
+    expect((await grace.next("agent.event", (message) => message.event.type === "approval.resolved")).event).toEqual({ type: "approval.resolved", requestId: 1, decision: "decline", actorName: "Grace", feedback: "Use SQLite" });
+    expect(answered).toEqual([{ requestId: 1, decision: "decline", feedback: "Use SQLite" }]);
+    // In the usage and the pull request's prompts, under Grace's name and git identity; a reviewer has no prompt limit.
+    await vi.waitFor(() => expect(room.promptHistory()).toEqual([{ name: "Grace", text: "Use SQLite", author: { name: "Grace Hopper", email: "grace@example.com" } }]));
+    expect(room.usageReport().usage).toEqual([{ name: "Grace", prompts: 1, tokens: 0 }]);
+
+    // Changes are instructions to the agent: a reviewer who can't prompt still approves and denies, but can't send them.
+    room.setParticipantCapabilities(welcome.selfId, ["viewer", "reviewer"]);
+    room.publishAgentEvent(plan(3));
+    const third = await shown(3);
+    grace.send({ type: "approval.resolve", requestId: 3, decision: "decline", feedback: "Skip the tests", digest: decisionDigest(third) });
+    expect((await grace.next("room.error")).message).toBe(roleRefusal("prompter"));
+    expect(answered).toHaveLength(1);
+    room.setParticipantCapabilities(welcome.selfId, ["viewer", "prompter", "reviewer"]);
+
+    // Changes the agent never took count for nothing.
+    refuse = true;
+    room.publishAgentEvent(plan(2));
+    const second = await shown(2);
+    grace.send({ type: "approval.resolve", requestId: 2, decision: "decline", feedback: "Fewer steps", digest: decisionDigest(second) });
+    expect((await grace.next("room.error")).message).toBe("Approval request 2 is no longer pending");
+    expect(room.promptHistory()).toHaveLength(1);
+
+    // The host's own changes count too.
+    room.recordPlanFeedback("Ada", "Keep the API");
+    expect(room.promptHistory()).toEqual([expect.objectContaining({ name: "Grace" }), { name: "Ada", text: "Keep the API" }]);
   });
 
   it("sends a too-large approval cut, and allows it remotely only with an acknowledgement", async () => {

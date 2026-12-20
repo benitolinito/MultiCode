@@ -146,4 +146,15 @@ describe("RoomActions routing table", () => {
     await participant.approve("r1", "accept", { scope: "session" });
     expect(sent).toEqual([["r1", "accept", { scope: "session" }]]);
   });
+
+  it("sends a plan's changes to the host's control socket and over the bridge alike", async () => {
+    const commands: unknown[] = [];
+    const host = new RoomActions(() => ({ mode: "host", bridge: {} as RoomSessionView["bridge"], hostControl: { request: (command) => { commands.push(command); return Promise.resolve({} as never); }, setRole: () => Promise.resolve({ failures: [], warnings: [] }) } }));
+    await host.approve("p1", "decline", { feedback: "Use SQLite" });
+    expect(commands).toEqual([{ type: "approval.resolve", requestId: "p1", decision: "decline", feedback: "Use SQLite" }]);
+    const sent: unknown[] = [];
+    const participant = new RoomActions(() => ({ mode: "join", hostControl: undefined, bridge: { resolveApproval: (...args: unknown[]) => { sent.push(args); return true; } } as unknown as RoomSessionView["bridge"] }));
+    await participant.approve("p1", "decline", { feedback: "Use SQLite" });
+    expect(sent).toEqual([["p1", "decline", { feedback: "Use SQLite" }]]);
+  });
 });

@@ -193,6 +193,31 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
   }, timeout);
 
+  it("revises the held plan from the room's feedback in the same turn, still in plan mode", async () => {
+    const feedback = "FEEDBACK-MARKER store the notes in SQLite";
+    const revised = "Revised.\n<proposed_plan>\n1. Add the SQLite store\n</proposed_plan>";
+    const run = await heldPlan([{ output: [{ type: "text", text: revised }] }]);
+    await run.agent.adapter.resolveApproval(run.approval.requestId, "decline", { actorName: "Ana", feedback });
+    const again = await run.agent.events.waitFor("approval.requested", (event) => event.requestId !== run.approval.requestId);
+    expect(again.request, run.failure()).toEqual(expect.objectContaining({ kind: "plan", plan: expect.stringContaining("1. Add the SQLite store") }));
+    // Codex was asked again, in plan mode, with the feedback; the room's turn is still the one it started.
+    const main = run.server.openai.mainRequests();
+    expect(main.length, run.failure()).toBe(2);
+    expect(requestMentions(main[1]!, feedback), run.failure()).toBe(true);
+    expect(requestMentions(main[1]!, "Plan Mode"), run.failure()).toBe(true);
+    expect(run.agent.adapter.configuration().permissionMode).toBe("plan");
+    expect(run.agent.events.all.filter((event) => event.type === "turn.completed"), run.failure()).toEqual([]);
+    expect(run.agent.events.all.filter((event) => event.type === "turn.started").map((event) => event.turnId), run.failure()).toEqual([run.turnId]);
+    await run.agent.adapter.resolveApproval(again.requestId, "decline");
+    const completed = await run.completed();
+    expect(completed.status, run.failure()).toBe("completed");
+    expect(run.agent.events.all.filter((event) => event.type === "approval.resolved"), run.failure()).toEqual([
+      { type: "approval.resolved", requestId: run.approval.requestId, decision: "decline", actorName: "Ana", feedback },
+      { type: "approval.resolved", requestId: again.requestId, decision: "decline" },
+    ]);
+    expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
+  }, timeout);
+
   it("records whether an MCP tool call asks in ask mode", async () => {
     // A one-tool MCP server on stdio, enough for Codex to list and call it.
     const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));

@@ -24,6 +24,7 @@ export interface ApprovalView {
   sessionOption?: ApprovalOption; // the host offers "Allow for this session" (kept out of `options`, whose labels are per decision)
   actorName?: string; // who decided, once settled (clients set it from approvalOutcome)
   session?: true; // allowed for the session, once settled (likewise)
+  feedback?: string; // the changes asked for when a plan was sent back, once settled (likewise)
 }
 
 const text = (value: unknown): string | undefined => typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -181,11 +182,18 @@ function commandRunNotes(background: boolean, timeoutMs: unknown): string[] {
 /**
  * How a resolved approval ended. A withdrawn request was never decided: it expired with its turn. `session`: an accept
  * that made a session grant, or that one answered (then `subject` names the command, as its request was never shown).
+ * `feedback`: a plan sent back with the changes asked for (a decline).
  */
-export function approvalOutcome(event: Extract<AgentEvent, { type: "approval.resolved" }>): { outcome: "approved" | "denied" | "stopped" | "expired"; reason?: string; actorName?: string; session?: true; subject?: string } {
+export function approvalOutcome(event: Extract<AgentEvent, { type: "approval.resolved" }>): { outcome: "approved" | "denied" | "stopped" | "expired"; reason?: string; actorName?: string; session?: true; subject?: string; feedback?: string } {
   const reason = text(event.reason), actorName = event.withdrawn ? undefined : text(event.actorName), actor = actorName ? { actorName } : {};
   if (event.decision === "accept") { const subject = text(event.subject); return { outcome: "approved", ...actor, ...(event.scope === "session" ? { session: true as const, ...(subject ? { subject } : {}) } : {}) }; }
-  return event.decision !== "cancel" ? { outcome: "denied", ...actor } : { outcome: event.withdrawn ? "expired" : "stopped", ...(reason ? { reason } : {}), ...actor };
+  const feedback = event.decision === "decline" && !event.withdrawn ? text(event.feedback) : undefined;
+  return event.decision !== "cancel" ? { outcome: "denied", ...actor, ...(feedback ? { feedback } : {}) } : { outcome: event.withdrawn ? "expired" : "stopped", ...(reason ? { reason } : {}), ...actor };
+}
+
+/** "Ana asked for changes: use SQLite", or "Changes asked for: …" when the host named nobody: a plan sent back, as one line. */
+export function planFeedbackText(feedback: string, actorName?: string): string {
+  return `${actorName ? `${actorName} asked for changes` : "Changes asked for"}: ${feedback}`;
 }
 
 /** "Ana's session grant allowed `npm test`" or "Allowed for the session by Ana": a session-scoped accept as one line. */

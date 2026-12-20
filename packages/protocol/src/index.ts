@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, workspaceActionSchema, type ApprovalScope } from "./host-command.js";
+import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, planFeedbackSchema, workspaceActionSchema, type ApprovalScope } from "./host-command.js";
 import { agentPermissionModes, projectCommandsOf, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
 import type { ApprovalKind } from "./approval-view.js";
 import type { AgentPolicySummary } from "./policy.js";
@@ -150,8 +150,12 @@ export interface ApprovalRequest {
   timeoutMs?: number;
 }
 
-/** Who answered a decision, passed to the adapter call that settles it, so only the call that succeeds stamps a name. */
-export interface ResolveDecisionOptions { actorName?: string }
+/**
+ * Who answered a decision, passed to the adapter call that settles it, so only the call that succeeds stamps a name.
+ * `feedback`: on a decline of a plan approval only, what the reviewer wants changed (planFeedbackSchema): the agent
+ * stays in plan mode and revises the plan in the same turn. Adapters refuse it on anything else.
+ */
+export interface ResolveDecisionOptions { actorName?: string; feedback?: string }
 
 /** Preserve JSON-RPC numeric IDs when an approval ID crosses a CLI boundary. */
 export function parseApprovalRequestId(value: string): string | number {
@@ -212,9 +216,11 @@ export type AgentEvent =
    * display text only. `actorName` (here and on input answers) is who decided,
    * as the host named them; withdrawn events and older hosts carry none.
    * `scope: "session"` (set by the host, never an adapter) marks an accept that made, or was answered by, a session
-   * grant; `subject` is then the command it covers, since an auto-allowed request was never published. Additive.
+   * grant; `subject` is then the command it covers, since an auto-allowed request was never published. `feedback`, on a
+   * declined plan: the changes the reviewer asked for, which the agent is now planning from. Additive: older clients show
+   * a plain decline.
    */
-  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision; withdrawn?: true; reason?: string; actorName?: string; scope?: ApprovalScope; subject?: string }
+  | { type: "approval.resolved"; requestId: string | number; decision: ApprovalDecision; withdrawn?: true; reason?: string; actorName?: string; scope?: ApprovalScope; subject?: string; feedback?: string }
   | { type: "input.requested"; requestId: string; toolUseId: string; questions: AgentQuestion[] }
   | { type: "input.answered"; requestId: string; answers: AgentInputAnswers; actorName?: string }
   /** `withdrawn` has the same meaning as on approval.resolved. */
@@ -469,6 +475,11 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
     acknowledgeTruncated: z.literal(true).optional(),
     /** Make the accept a session grant. Optional and additive: older hosts strip it and do a plain accept. */
     scope: approvalScopeSchema.optional(),
+    /**
+     * Send a plan back with changes: a decline of a plan approval that the agent keeps planning from, in the same turn.
+     * Sent only to a host whose welcome lists `hostFeature.planFeedback`: older hosts strip it and do a plain decline.
+     */
+    feedback: planFeedbackSchema.optional(),
   }),
   z.object({
     type: z.literal("input.resolve"),

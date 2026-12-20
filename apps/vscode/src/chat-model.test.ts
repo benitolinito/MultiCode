@@ -61,6 +61,27 @@ describe("ChatModel", () => {
     expect(older.snapshot().canRewindConversation).toBe(false);
   });
 
+  it("offers a reviewer Request changes only on a host that takes them, and keeps who asked for what on the settled plan", () => {
+    const reviewer: typeof participant = { ...participant, capabilities: ["viewer", "prompter", "reviewer"] };
+    const prompter: typeof participant = { ...participant, capabilities: ["viewer", "prompter"] };
+    const offered = (self: typeof participant, features: string[]) => {
+      const model = new ChatModel();
+      model.start("join");
+      model.handle({ ...welcome(), participants: [host, self], host: { features } } as RoomServerMessage);
+      return model;
+    };
+    expect(offered(reviewer, ["plan-feedback-v1"]).snapshot().canRequestPlanChanges).toBe(true);
+    expect(offered(reviewer, []).snapshot().canRequestPlanChanges).toBe(false);
+    expect(offered(prompter, ["plan-feedback-v1"]).snapshot().canRequestPlanChanges).toBe(false);
+    // Changes are instructions to the agent, so a reviewer who can't prompt isn't offered them.
+    expect(offered({ ...participant, capabilities: ["viewer", "reviewer"] }, ["plan-feedback-v1"]).snapshot().canRequestPlanChanges).toBe(false);
+
+    const model = offered(reviewer, ["plan-feedback-v1"]);
+    model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: "plan-1", approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Fix" } } } });
+    model.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: "plan-1", decision: "decline", actorName: "Ana", feedback: "Use SQLite" } });
+    expect(model.snapshot().timeline.find((item) => item.id === "approval:plan-1")).toMatchObject({ status: "declined", approval: { isPlan: true, actorName: "Ana", feedback: "Use SQLite" } });
+  });
+
   it("keeps the latest 300 entries behind one line saying earlier ones aren't shown", () => {
     const model = new ChatModel();
     model.start("join");

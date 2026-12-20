@@ -1,4 +1,4 @@
-import { describeSpend, describeUsage, parseApprovalRequestId, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeSpend, describeUsage, maxPlanFeedbackChars, parseApprovalRequestId, planFeedbackSchema, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
 import { joinInstructionText } from "./room-common.js";
@@ -17,8 +17,8 @@ export interface HostEngine {
   /** Fills a missing undo-turn id with the most recent turn. */
   applyWorkspaceAction(action: Extract<HostCommand, { type: "workspace.action" }>["action"]): Promise<HostCommandResults["workspace.action"]>;
   changeMode(mode: string): Promise<{ mode: string }>;
-  /** `scope: "session"` also grants the command for the session (see session-grants.ts). */
-  resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope): Promise<void>;
+  /** `scope: "session"` also grants the command for the session (see session-grants.ts). `feedback` sends a declined plan back with changes. */
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope, feedback?: string): Promise<void>;
   /** Drops every session grant, telling the room; returns how many there were. */
   revokeGrants(): number;
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void>;
@@ -43,7 +43,10 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "interrupt": await engine.interrupt(); return { interrupted: true };
     case "workspace.action": return engine.applyWorkspaceAction(command.action);
     case "mode": return engine.changeMode(command.mode);
-    case "approval.resolve": await engine.resolveApproval(command.requestId, command.decision, ...(command.scope ? [command.scope] as const : [])); return { resolved: true };
+    case "approval.resolve":
+      await (command.feedback !== undefined ? engine.resolveApproval(command.requestId, command.decision, command.scope, command.feedback)
+        : engine.resolveApproval(command.requestId, command.decision, ...(command.scope ? [command.scope] as const : [])));
+      return { resolved: true };
     case "input.resolve": await engine.resolveInput(command.requestId, command.answers ?? null); return { resolved: true };
     case "capabilities": {
       const { warning } = engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]);
@@ -97,6 +100,19 @@ export const shareUsage = "Usage: /share [patches] [anonymous]";
  * Shown when `/handoff` or `multicode handoff` names no choice.
  */
 export const handoffConversationChoice = "Choose what the new host's agent gets: full (the whole conversation, which holds everything the agent read on this machine, file contents and command output included) or summary (the prompts and the agent's answers, as text).";
+/** `/approve <id> decline <feedback>`: a plan sent back with changes, the feedback written as a JSON string (it may span lines). */
+export const planFeedbackPattern = /^\/approve\s+(\S+)\s+decline\s+("[\s\S]*")$/;
+export const planFeedbackUsage = 'Usage: /approve <request-id> decline "what to change", the changes written as a JSON string';
+
+/** The feedback a `/approve <id> decline "<feedback>"` carries, checked as the host checks it (planFeedbackSchema). */
+export function planFeedbackArgument(json: string): { feedback: string } | { error: string } {
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { return { error: planFeedbackUsage }; }
+  const parsed = planFeedbackSchema.safeParse(value);
+  if (parsed.success) return { feedback: parsed.data };
+  return { error: typeof value === "string" && value.trim() ? `Say what to change in at most ${maxPlanFeedbackChars} characters.` : "Say what to change, or decline the plan without feedback." };
+}
+
 export const handoffUsage = `Usage: /handoff <participant> full|summary, or /handoff cancel. ${handoffConversationChoice}`;
 
 /** Reads a line typed on the host's stdin: a slash command, or else a prompt (unknown /words included, as always). */
@@ -127,6 +143,11 @@ export function parseSlashCommand(text: string): SlashCommand {
   match = /^\/reviewer-invite(?:\s+(new))?$/.exec(text);
   if (match) return { command: { type: "reviewer-invite", rotate: Boolean(match[1]) } };
   if ((match = /^\/mode\s+(\S+)$/.exec(text))) return { command: { type: "mode", mode: match[1] as string } };
+  // `/approve <id> decline <JSON string>` (the TUI's "Request changes") sends a plan back with what to change.
+  if ((match = planFeedbackPattern.exec(text))) {
+    const feedback = planFeedbackArgument(match[2] as string);
+    return "error" in feedback ? feedback : { command: { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: "decline", feedback: feedback.feedback } };
+  }
   // `accept-session` (the TUI's "Allow for this session") is an accept that grants the command for the session.
   if ((match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)$/.exec(text))) {
     const requestId = parseApprovalRequestId(match[1] as string);

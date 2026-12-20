@@ -167,7 +167,7 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
   const rewindable = item.kind === 'user' && Boolean(item.turnId) && item.status !== 'steered' && !forgotten && state.canRewindConversation
     && state.connection === 'connected' && !state.activeTurnIds?.length;
   signElement(wrap, [item, continued, role, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove, forgotten, rewindable,
-    item.kind === 'diff' ? [state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles] : null]);
+    item.kind === 'diff' ? [state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles] : item.kind === 'approval' ? state.canRequestPlanChanges : null]);
   if (forgotten) wrap.classList.add('forgotten');
   enterOnce(wrap, seenTimelineItems, item.id);
   if (item.kind === 'input') { wrap.append(renderInput(item)); return wrap; }

@@ -435,7 +435,7 @@ export async function runInProcessScenario(): Promise<ScenarioResult> {
       const applied = action.action === "rewind" ? "undo-turn" : action.action === "revert-hunk" ? "revert-file" : action.action;
       host.publishAgentEvent({ type: "workspace.action.applied", action: applied, actorName: participant.name, ...(action.action === "revert-hunk" ? { hunk: true as const } : {}), ...("turnId" in action ? { turnId: action.turnId } : {}), paths: "path" in action ? [action.path] : ["notes.md"], skipped: [] });
     },
-    onApproval: async (_participant, requestId, decision) => { host.publishAgentEvent({ type: "approval.resolved", requestId, decision }); },
+    onApproval: async (participant, requestId, decision, { feedback }) => { host.publishAgentEvent({ type: "approval.resolved", requestId, decision, ...(feedback ? { actorName: participant.name, feedback } : {}) }); },
     onInput: async (_participant, requestId, answers) => {
       host.publishAgentEvent(answers ? { type: "input.answered", requestId, answers } : { type: "input.cancelled", requestId, reason: "Skipped" });
     },
@@ -495,6 +495,9 @@ export async function runInProcessScenario(): Promise<ScenarioResult> {
   await publish(sampleEvents["turn.started"](approve), sampleEvents["approval.requested"](approve));
   await bob.send({ type: "approval.resolve", requestId: "approval-1", decision: "accept" });
   await grace.send({ type: "approval.resolve", requestId: "approval-1", decision: "accept" });
+  // A plan Grace sends back with changes (hostFeature.planFeedback).
+  await publish({ type: "approval.requested", requestId: "plan-1", approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Read the notes" } }, request: { kind: "plan", title: "Approve this plan?", toolName: "ExitPlanMode", plan: "1. Read the notes" } });
+  await grace.send({ type: "approval.resolve", requestId: "plan-1", decision: "decline", feedback: "Reply in one line" });
   await publish(sampleEvents["input.requested"](approve));
   await grace.send({ type: "input.resolve", requestId: "question-1", answers: { q1: "notes.md" } });
   await publish({ ...sampleEvents["input.requested"](approve), requestId: "question-2", toolUseId: "tool-question-2" } as AgentEvent);

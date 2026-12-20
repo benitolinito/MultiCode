@@ -242,7 +242,9 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
           case "approval.resolved": {
             const row = keyed.get(`approval:${event.requestId}`);
             const by = event.withdrawn || !event.actorName ? undefined : person(event.actorName, name(event.actorName).toLowerCase() === host.toLowerCase());
-            const text = event.withdrawn ? "The request was withdrawn." : event.decision === "accept" ? (event.scope === "session" ? "Approved for the session." : "Approved.") : event.decision === "decline" ? "Declined." : "Cancelled.";
+            // A plan sent back carries what the reviewer asked to change: room text, cleaned (and anonymized) as a prompt is.
+            const feedback = !event.withdrawn && event.decision === "decline" && typeof event.feedback === "string" && event.feedback.trim() ? clean(event.feedback.trim(), 4_000) : undefined;
+            const text = event.withdrawn ? "The request was withdrawn." : event.decision === "accept" ? (event.scope === "session" ? "Approved for the session." : "Approved.") : feedback ? `Sent back with changes: ${feedback}` : event.decision === "decline" ? "Declined." : "Cancelled.";
             if (row?.kind === "decision") { row.text = `${row.text.replace(/\.$/, "")}: ${text.charAt(0).toLowerCase()}${text.slice(1)}`; if (by) row.by = by; }
             // A session grant answers requests that were never published.
             else if (event.scope === "session" && !event.withdrawn) keep(undefined, { at, kind: "decision", text: "Allowed by a session approval.", ...(by ? { by } : {}) });

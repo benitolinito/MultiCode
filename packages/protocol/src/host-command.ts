@@ -42,6 +42,14 @@ export const approvalDecisionSchema = z.enum(["accept", "decline", "cancel"]);
  */
 export const approvalScopeSchema = z.enum(["session"]);
 export type ApprovalScope = z.infer<typeof approvalScopeSchema>;
+/** The most a reviewer may write when sending a plan back with changes (`feedback` on approval.resolve). */
+export const maxPlanFeedbackChars = 4_000;
+/**
+ * What a reviewer wants changed in a plan they decline: the agent gets it as instructions, at a prompt's trust, and
+ * keeps planning in the same turn. Only on a decline of a plan approval, and only to a host whose welcome lists
+ * `hostFeature.planFeedback`: an older host strips it and declines the plan as before.
+ */
+export const planFeedbackSchema = z.string().trim().min(1).max(maxPlanFeedbackChars);
 export const agentInputAnswersSchema = z.record(z.string().min(1).max(512), z.union([
   z.string().max(10_000),
   z.array(z.string().max(1_000)).max(20),
@@ -67,8 +75,12 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("workspace.action"), action: hostWorkspaceActionSchema }),
   /** The host validates the mode itself, against what its agent supports. */
   z.object({ type: z.literal("mode"), mode: z.string() }),
-  /** `scope` makes an accept a session grant; hosts before it strip it and do a plain accept. */
-  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema, scope: approvalScopeSchema.exactOptional() }),
+  /**
+   * `scope` makes an accept a session grant; hosts before it strip it and do a plain accept. `feedback` sends a declined
+   * plan back with changes (planFeedbackSchema); hosts before it strip it and do a plain decline, so clients send it only
+   * to a host whose welcome lists `hostFeature.planFeedback`.
+   */
+  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema, scope: approvalScopeSchema.exactOptional(), feedback: planFeedbackSchema.exactOptional() }),
   z.object({ type: z.literal("input.resolve"), requestId: z.string(), answers: agentInputAnswersSchema.nullable().exactOptional() }),
   /** The whole capability set. The host drops `host` itself, so this stays as loose as it always was. */
   z.object({ type: z.literal("capabilities"), participantId: z.string().min(1), capabilities: z.array(z.string()) }),

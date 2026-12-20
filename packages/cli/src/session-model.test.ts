@@ -235,6 +235,13 @@ describe("session model", () => {
     expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "stopped", text: "Plan" });
   });
 
+  it("shows a plan sent back with who asked for which changes, with terminal controls taken out", () => {
+    let state = agent(hosting(), { type: "approval.requested", requestId: 2, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Fix" } } });
+    state = agent(state, { type: "approval.resolved", requestId: 2, decision: "decline", actorName: "Ana", feedback: "Use SQLite\u001b[2J, not JSON" });
+    expect(state.transcript.at(-1)).toMatchObject({ kind: "decision", outcome: "denied", text: expect.stringMatching(/^Plan · Ana asked for changes: Use SQLite.*, not JSON$/) });
+    expect(JSON.stringify(state.transcript.at(-1))).not.toContain("\u001b");
+  });
+
   describe("settles decisions nobody made as expired", () => {
     const question: AgentEvent = { type: "input.requested", requestId: "q1", toolUseId: "t", questions: [{ id: "c", header: "Color", question: "Which color?", options: [], multiSelect: false, allowFreeform: true }] };
     const requested = (requestId: number): AgentEvent => ({ type: "approval.requested", requestId, approvalKind: "x", details: { command: "npm test" } });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalOutcome, approvalText, hiddenCharactersWarning, outsideSandboxWarning, pullRequestHiddenCharactersWarning, pullRequestPreviewDetail, sessionGrantOptionId, sessionGrantText, approvalView, decisionDigest, decisionKey, decisionTransition, fileLine, type AgentEvent, type ApprovalRequest, type ApprovalView } from "./index.js";
+import { approvalOutcome, approvalText, planFeedbackText, hiddenCharactersWarning, outsideSandboxWarning, pullRequestHiddenCharactersWarning, pullRequestPreviewDetail, sessionGrantOptionId, sessionGrantText, approvalView, decisionDigest, decisionKey, decisionTransition, fileLine, type AgentEvent, type ApprovalRequest, type ApprovalView } from "./index.js";
 import * as reducer from "./room-reducer/index.js";
 
 type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
@@ -283,6 +283,16 @@ describe("approvalOutcome", () => {
     expect(approvalOutcome(resolved("cancel", { actorName: "Ben" }))).toEqual({ outcome: "stopped", actorName: "Ben" });
     expect(approvalOutcome(resolved("cancel", { withdrawn: true, actorName: "Ana" }))).toEqual({ outcome: "expired" });
     expect(approvalOutcome(resolved("decline", { actorName: " " }))).toEqual({ outcome: "denied" });
+  });
+
+  it("carries the changes asked for on a plan sent back, and only on a decline someone made", () => {
+    expect(approvalOutcome(resolved("decline", { actorName: "Ana", feedback: " Use SQLite " }))).toEqual({ outcome: "denied", actorName: "Ana", feedback: "Use SQLite" });
+    expect(approvalOutcome(resolved("decline", { feedback: "  " }))).toEqual({ outcome: "denied" });
+    expect(approvalOutcome(resolved("decline", { feedback: 7 }))).toEqual({ outcome: "denied" });
+    expect(approvalOutcome(resolved("accept", { feedback: "x" }))).toEqual({ outcome: "approved" });
+    expect(approvalOutcome(resolved("cancel", { withdrawn: true, feedback: "x" }))).toEqual({ outcome: "expired" });
+    expect(planFeedbackText("Use SQLite", "Ana")).toBe("Ana asked for changes: Use SQLite");
+    expect(planFeedbackText("Use SQLite")).toBe("Changes asked for: Use SQLite");
   });
 
   it("marks a session-scoped accept, with the command it covers, and ignores scope on anything else", () => {

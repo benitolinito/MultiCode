@@ -53,11 +53,16 @@ export function approvalDisplay(approval: ApprovalView, width: number): { lines:
   return { lines, arguments: shownArguments, files, hiddenLines, partial: unseen || Boolean(approval.hiddenCharacters), unseen, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
 }
 
+/** One choice an approval offers in the terminal UI. `changes`: "Request changes", a decline that sends the plan back with feedback the user writes. */
+export interface ApprovalChoice { label: string; decision: "accept" | "decline" | "cancel"; session?: true; changes?: true }
+
 /**
  * `session`: "Allow for this session", offered by the host (approvalView's sessionOption); last, so n and esc still deny.
  * `unseen`: the request is partial because part of it isn't shown, not only because it holds hidden characters.
+ * `changes`: the host takes feedback on a plan (hostFeature.planFeedback), so a plan offers "Request changes" third,
+ * after Keep planning, leaving 2 (and n and esc) on the plain decline.
  */
-export function approvalOptions(approval: ApprovalView, partial = false, unseen = partial): Array<{ label: string; decision: "accept" | "decline" | "cancel"; session?: true }> {
+export function approvalOptions(approval: ApprovalView, partial = false, unseen = partial, changes = false): ApprovalChoice[] {
   // The agent's own labels when its request names them; a partial accept always says why it takes a second press.
   const label = (decision: "accept" | "decline" | "cancel", fallback: string) => approval.options?.find((option) => option.decision === decision)?.label ?? fallback;
   const despite = unseen ? " without seeing all" : " despite hidden characters";
@@ -65,15 +70,20 @@ export function approvalOptions(approval: ApprovalView, partial = false, unseen 
   return [
     { label: partial ? `${approval.isPlan ? "Approve the plan" : "Allow"}${despite}` : label("accept", approval.isPlan ? "Approve the plan" : "Allow"), decision: "accept" },
     { label: label("decline", approval.isPlan ? "Keep planning" : "Deny"), decision: "decline" },
+    ...(changes && approval.isPlan ? [{ label: "Request changes…", decision: "decline" as const, changes: true as const }] : []),
     { label: label("cancel", "Deny and stop the turn"), decision: "cancel" },
     ...session,
   ];
 }
 
-export function ApprovalPrompt({ approval, selected, actionable, sending, confirming, width }: { approval: ApprovalView; selected: number; actionable: boolean; sending: boolean; confirming: boolean; width: number }): React.JSX.Element {
+/**
+ * `changes`: the host takes feedback on a plan (see approvalOptions). `writing`: the user chose "Request changes" and
+ * is writing them in the composer below, so the box says how to send them instead of listing the choices.
+ */
+export function ApprovalPrompt({ approval, selected, actionable, sending, confirming, width, changes = false, writing = false }: { approval: ApprovalView; selected: number; actionable: boolean; sending: boolean; confirming: boolean; width: number; changes?: boolean; writing?: boolean }): React.JSX.Element {
   const plan = approval.plan ? outputPreview(approval.plan, false, 12) : undefined;
   const shown = approvalDisplay(approval, width);
-  const options = approvalOptions(approval, shown.partial, shown.unseen);
+  const options = approvalOptions(approval, shown.partial, shown.unseen, changes);
   // A second press is asked for when allowing something not plainly seen, or for the whole session.
   const confirmation = `${!shown.partial ? "" : shown.unseen ? "You haven't seen all of this request. " : "This request has hidden characters. "}Press enter again to allow ${options[selected]?.session ? "this command for the whole session" : "it"}${shown.partial ? " anyway" : ""} · esc to deny`;
   return (
@@ -102,13 +112,14 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       ))}
       {plan ? <Box flexDirection="column" marginTop={1}><Text>{renderTerminalMarkdown(plan.lines.join("\n"))}</Text>{plan.hidden ? <Text dimColor>… {plan.hidden} more lines</Text> : null}</Box> : null}
       <Box flexDirection="column" marginTop={1}>
-        {actionable
+        {actionable && writing ? <Text color={accent} bold>Request changes: write what to change below.</Text>
+          : actionable
           ? options.map((option, index) => (
-            <Text key={option.session ? "session" : option.decision} {...(index === selected ? { color: accent } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {option.label}</Text>
+            <Text key={option.session ? "session" : option.changes ? "changes" : option.decision} {...(index === selected ? { color: accent } : {})} bold={index === selected}>{index === selected ? "❯ " : "  "}{index + 1}. {option.label}</Text>
           ))
           : <Text dimColor>Waiting for the host or a reviewer to decide.</Text>}
       </Box>
-      {actionable ? <Text {...(confirming ? { color: "yellow" as const } : { dimColor: true })}>{sending ? "Sending…" : confirming ? confirmation : `↑↓ or 1–${approval.sessionOption ? 4 : 3} to choose · enter to confirm · esc to deny`}</Text> : null}
+      {actionable ? <Text {...(confirming ? { color: "yellow" as const } : { dimColor: true })}>{sending ? "Sending…" : writing ? "enter to send them, and the agent keeps planning · esc to go back to the choices" : confirming ? confirmation : `↑↓ or 1–${options.length} to choose · enter to confirm · esc to deny`}</Text> : null}
     </Box>
   );
 }

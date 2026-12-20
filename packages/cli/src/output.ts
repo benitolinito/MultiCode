@@ -1,5 +1,5 @@
 import chalk, { chalkStderr } from "chalk";
-import { approvalText, approvalView, canonicalRoomCode, describeAgentStatus, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { approvalText, approvalView, canonicalRoomCode, planFeedbackText, describeAgentStatus, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "./markdown.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -98,11 +98,12 @@ function writeAgentEvent(event: AgentEvent): void {
     case "approval.requested":
       console.error(`\n${err.warning(`${err.label("Approval required on the host")} ${err.muted(`(${event.approvalKind}, request ${event.requestId})`)}`)}`);
       for (const line of approvalText(approvalView(event)).split("\n")) console.error(`  ${line}`);
-      console.error(err.muted(`  Resolve with /approve ${event.requestId} accept|decline|cancel, or grant a participant reviewer capability.`));
+      console.error(err.muted(`  Resolve with /approve ${event.requestId} accept|decline|cancel${approvalView(event).isPlan ? `, or send the plan back with /approve ${event.requestId} decline "what to change"` : ""}, or grant a participant reviewer capability.`));
       break;
     case "approval.resolved":
       if (event.withdrawn) console.error(`\n${err.warning(`${err.label("Approval withdrawn")} ${err.muted(`(request ${event.requestId} withdrawn: ${event.reason ?? "no longer needed"})`)}`)}`);
       else console.error(`\n${err.success(`${err.label("Approval resolved")} ${err.muted(`(request ${event.requestId}: ${event.decision}${byActor(event)})`)}`)}`);
+      if (!event.withdrawn && event.decision === "decline" && typeof event.feedback === "string" && event.feedback.trim()) console.error(`  ${planFeedbackText(event.feedback.trim(), event.actorName)}`);
       break;
     case "input.requested":
       console.error(`\n${err.warning(`${err.label("Input required on the host")} ${err.muted(`(request ${event.requestId})`)}`)}`);

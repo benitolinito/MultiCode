@@ -87,6 +87,8 @@ export interface ChatSnapshot {
   canRevertHunks: boolean;
   /** You may review and the host can undo a turn and every later one at once (`hostFeature.rewind`). */
   canRewind: boolean;
+  /** You may review and the host takes the changes asked for when a plan is sent back (`hostFeature.planFeedback`). */
+  canRequestPlanChanges: boolean;
   /** You may review and a rewind can take the agent's conversation back too (canRewindConversation). */
   canRewindConversation: boolean;
   /** Whether /compact is offered: the agent can compact and you can manage the queue. */
