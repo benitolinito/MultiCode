@@ -223,7 +223,7 @@ async function adapterInjects(binary: BinaryInfo, scenario: SteerScenario): Prom
   cleanups.push(workspace.cleanup);
   const agent = await claudeAdapterAgainst(server, { executable: binary.executable, steering: "inject" });
   cleanups.push(agent.cleanup);
-  const failure = () => `\nevents: ${agent.events.all.map((event) => event.type).join(", ")}\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+  const failure = () => `\nevents: ${agent.events.all.map((event) => event.type).join(", ")}\ncommand: ${JSON.stringify(agent.events.all.find((event) => event.type === "command.exited"))}\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
   try {
     await agent.adapter.start({ cwd: workspace.cwd });
     // Claude Code may ask about the command; the room would approve it.
