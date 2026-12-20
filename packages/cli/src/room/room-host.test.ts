@@ -965,7 +965,8 @@ describe("RoomHost over the relay", () => {
     room.publishAgentEvent(plan(3));
     const third = await shown(3);
     grace.send({ type: "approval.resolve", requestId: 3, decision: "decline", feedback: "Skip the tests", digest: decisionDigest(third) });
-    expect((await grace.next("room.error")).message).toBe(roleRefusal("prompter"));
+    // The refusal names the answer, so Grace's client offers the plan again rather than showing it as sent.
+    expect(await grace.next("room.error")).toMatchObject({ message: roleRefusal("prompter"), decision: { kind: "approval", requestId: 3 } });
     expect(answered).toHaveLength(1);
     room.setParticipantCapabilities(welcome.selfId, ["viewer", "prompter", "reviewer"]);
 

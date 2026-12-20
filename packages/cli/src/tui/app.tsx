@@ -113,6 +113,9 @@ export function InteractiveCli({
   /** /rewind's or /discard's list, or its confirmation, in place of the composer. */
   const [picker, setPicker] = useState<Picker | undefined>(undefined);
   const sentDecisions = useRef(new Set<string>());
+  /** Changes to a plan sent and not yet taken, by decision: a refusal gives them back. */
+  const sentChanges = useRef(new Map<string, string>());
+  const handledRefusal = useRef<number | undefined>(undefined);
   /** A prompt /rewind took back, to put in the draft when the room reports the agent forgot its turn. */
   const pendingRefill = useRef<{ turnId: string; text: string; after: number } | undefined>(undefined);
   const leaveArmedAt = useRef(0), quitArmedAt = useRef(0);
@@ -149,6 +152,18 @@ export function InteractiveCli({
   // Feedback is instructions to the agent, so it takes the prompter role too (the host refuses it otherwise).
   const offerChanges = Boolean(approval?.isPlan && canApprove && can(session.room, "prompter") && hostOffers(session.room, hostFeature.planFeedback));
   const writingChanges = Boolean(offerChanges && approval && changesFor === approval.requestId);
+
+  // The host refused an answer from here (a host from 0.7.3 says which): it can be given again, and changes to a plan
+  // go to the history (↑) rather than being lost. Before the decision renders, so it no longer shows "Sending…".
+  const refused = session.refusedDecision;
+  if (refused && handledRefusal.current !== refused.at) {
+    handledRefusal.current = refused.at;
+    const id = `${refused.kind}:${String(refused.requestId)}`;
+    sentDecisions.current.delete(id);
+    const changes = sentChanges.current.get(id);
+    sentChanges.current.delete(id);
+    if (changes) { setHistory((current) => [...current.filter((entry) => entry !== changes), changes].slice(-100)); setNotice("The host didn't take your changes: ↑ brings them back."); }
+  }
 
   // Each approval, and each question of a request, starts fresh and arms its keys in the render where this user can first
   // act on it (an effect ran too late and undid a press made before it). One shown while they couldn't, before they were
@@ -543,6 +558,7 @@ export function InteractiveCli({
         const id = `approval:${String(approval.requestId)}`;
         if (sentDecisions.current.has(id)) return;
         sentDecisions.current.add(id);
+        sentChanges.current.set(id, text);
         send(`/approve ${String(approval.requestId)} decline ${JSON.stringify(text)}`);
         back();
         return;

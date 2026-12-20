@@ -228,6 +228,8 @@ export class ChatModel {
       }
       case "room.error":
         if (message.fatal) this.connection = "error";
+        // The host refused an answer sent from here: it can be given again.
+        if (message.decision) { const item = this.find(`${message.decision.kind}:${message.decision.requestId}`); if (item?.status === "resolving") item.status = "pending"; }
         this.addError(message.message, at);
         break;
     }

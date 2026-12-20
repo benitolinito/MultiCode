@@ -91,6 +91,8 @@ export interface SessionState {
   handoffOffer?: TransferOffer;
   /** The room was handed to this participant and saved here: the UI hosts it once this session ends. */
   handedOver?: boolean;
+  /** The last answer the host refused (`at`: a transcript ID), which the UI offers again. */
+  refusedDecision?: { kind: "approval" | "input"; requestId: string | number; at: number };
 }
 
 export interface TurnPrompt { author: string; self: boolean; text: string }
@@ -475,7 +477,10 @@ const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewIt
 
 /** What no reducer family decides: room errors and the agent's status. */
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"]): SessionState {
-  if (message.type === "room.error") return append(state, { kind: "log", level: "error", text: message.message });
+  if (message.type === "room.error") {
+    const logged = append(state, { kind: "log", level: "error", text: message.message });
+    return message.decision ? { ...logged, refusedDecision: { kind: message.decision.kind, requestId: message.decision.requestId, at: state.nextId } } : logged;
+  }
   // A welcome carries the latest diff, which a late joiner's /discard reads; its history replays no older one.
   if (message.type === "room.welcome" && message.latestDiff) {
     const { latestDiff: diff } = message;
