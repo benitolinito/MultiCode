@@ -252,6 +252,11 @@ describe("claudeSteering", () => {
       // Its settings come over stdin, in the SDK's initialize request (settingsDelivery), so that is recorded too.
       await writeFile(executable, `#!/bin/sh\necho "$@" > "${path.join(home, "arguments")}"\nhead -n 1 >> "${path.join(home, "arguments")}"\nexit 1\n`);
       await chmod(executable, 0o755);
+      // On Linux the adapter first tries bubblewrap, and leaves the sandbox settings out where it can't nest (stock
+      // Ubuntu 26.04, as on CI's runners): a stand-in that always works keeps these tests about a host where it can.
+      await writeFile(path.join(home, "bwrap"), "#!/bin/sh\nexit 0\n");
+      await chmod(path.join(home, "bwrap"), 0o755);
+      vi.stubEnv("PATH", `${home}${path.delimiter}${process.env.PATH ?? ""}`);
       const notices = { info: [] as string[], warn: [] as string[] };
       const sink: LaunchNotices = { info: (line) => notices.info.push(line), warn: (line) => notices.warn.push(line) };
       const adapter = await adapterFor({ ...launch, agent: "claude", agentExecutable: executable, claudeAuth: "api-key" }, {}, sink);
