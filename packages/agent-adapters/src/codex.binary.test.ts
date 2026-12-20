@@ -125,9 +125,10 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(existsSync(path.join(ask.workspace.cwd, ".git", "approved-probe")), ask.failure()).toBe(true);
     expect(ask.approvals(), ask.failure()).toHaveLength(1);
     const runs = (await readFile(path.join(ask.workspace.cwd, "runs.txt"), "utf8")).split("\n").filter(Boolean);
-    expect(runs.length, ask.failure()).toBeGreaterThanOrEqual(1);
+    // The docs warn that a blocked command can repeat what it did first: if Codex stops rerunning, update them.
+    expect(runs, ask.failure()).toEqual(["run", "run"]);
     if (ask.raw.join("").includes("sandbox-retry:")) {
-      expect(ask.agent.events.all, ask.failure()).toContainEqual(expect.objectContaining({ type: "agent.status", kind: "sandbox-retry", text: sandboxRetryNotice }));
+      expect(ask.agent.events.all, ask.failure()).toContainEqual(expect.objectContaining({ type: "agent.status", kind: "sandbox-retry", text: sandboxRetryNotice(approval.request?.kind === "command" ? approval.request.command : undefined) }));
     }
     // An approved command the sandbox doesn't block stays in it, so the policy statement's "can run" holds.
     const contained = await inMode("ask", [exec("touch .git/contained-probe 2>/dev/null; echo ok")]);

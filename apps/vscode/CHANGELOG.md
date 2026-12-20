@@ -4,7 +4,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
-- A Codex room in Ask before changes or Auto-edit no longer asks twice for one command with Codex 0.179 and later. Codex runs an approved command in its sandbox first and, when the sandbox blocks it, runs it again outside the sandbox; 0.179 started asking again before that second run. MultiCode now answers that second ask as the room did when it is exactly the command the room approved, and tells the room the command ran again. Anything else still asks. The policy statement now says approved commands *can* run without a sandbox, and the docs note that a command blocked partway can repeat what it did before.
+- A Codex room in Ask before changes or Auto-edit no longer asks twice for one command with Codex 0.179 and later. Codex runs an approved command in its sandbox first and, when the sandbox blocks it, runs it again outside the sandbox; 0.179 started asking again before that second run. MultiCode now answers that second ask as the room did when it is exactly the command the room approved, and tells the room which command is running again outside the sandbox. Anything else still asks. The policy statement now says approved commands *can* run without a sandbox, and the docs note that a command blocked partway can repeat what it did before.
 - In a Claude room with the shell sandbox and allowed domains, node tools and `fetch` now reach those domains: MultiCode tells node to use Claude Code's sandbox proxy, which it ignored before. The docs also note that on macOS a sandboxed `curl` can fail to verify some https sites (curl error 60).
 
 ## 0.7.1

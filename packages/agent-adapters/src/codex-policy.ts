@@ -95,8 +95,14 @@ export function refusedThreadPolicy(result: Record<string, unknown>, requested: 
 /** What the room is told when plan mode turns a change away. */
 export const planDeclinedNotice = "Plan mode is read-only; Codex was not allowed to change files or run commands";
 
-/** What the room is told when Codex runs an approved command again outside its sandbox; see approvedRun. */
-export const sandboxRetryNotice = "The approved command was blocked by Codex's sandbox, so Codex ran it again outside the sandbox";
+/**
+ * What the room is told as Codex runs an approved command again outside its sandbox (see approvedRun): which
+ * command, since the room learns here that it needs more than the sandbox gives, and that it runs a second time.
+ */
+export function sandboxRetryNotice(command: string | undefined): string {
+  const shown = command && command.length > 200 ? `${command.slice(0, 199)}…` : command;
+  return `Codex's sandbox blocked ${shown ? `\`${shown}\`` : "an approved command"}, so Codex is running it again outside the sandbox, as approved. Anything it did before it was blocked may happen twice.`;
+}
 
 /**
  * What a Codex command approval asks to run, as a string two approvals for

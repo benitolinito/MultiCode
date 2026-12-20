@@ -355,9 +355,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * the sandbox blocks it, runs it again outside: Codex 0.178 did that without
    * asking, 0.179 asks again ("retry without sandbox?", same itemId, its own
    * approvalId). That second ask is answered as the room answered the first
-   * (see retryOfApproved); each entry answers one retry. Newest last, at most 32.
+   * (see retryOfApproved); each entry answers one retry and is dropped when
+   * its turn ends. Newest last, at most 32.
    */
-  private readonly approvedRuns = new Map<string, string>();
+  private readonly approvedRuns = new Map<string, { key: string; turnId: string | undefined }>();
   /** The plan the running plan-mode Codex turn has written, from its plan item. */
   private latestPlan: { turnId: string; text: string } | undefined;
   /**
@@ -1314,6 +1315,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       for (const [id, turnId] of this.screening) if (!turnId || turnId === completedTurnId) this.screening.delete(id);
       this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => approval.kind !== codexPlanKind && (!approval.params.turnId || String(approval.params.turnId) === completedTurnId));
       this.withdrawInputs("Turn ended before the question was answered", (input) => !input.turnId || input.turnId === completedTurnId);
+      for (const [itemId, run] of this.approvedRuns) if (!run.turnId || run.turnId === completedTurnId) this.approvedRuns.delete(itemId);
     }
     if (message.method === "turn/started" && this.continuing) {
       // The continuation, before turn/start's reply names it: its events belong to the held room turn.
@@ -1464,7 +1466,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (this.retryOfApproved(kind, approval.details)) {
       try { this.write({ id: approval.requestId, result: approvalResponse({ kind, params: approval.details }, "accept") }); } catch { return; }
       const turnId = string(approval.details.turnId);
-      this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "sandbox-retry", sandboxRetryNotice, { turnId, tone: "muted" })));
+      const command = approval.request?.kind === "command" ? approval.request.command : undefined;
+      this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "sandbox-retry", sandboxRetryNotice(command), { turnId, tone: "warning" })));
       return;
     }
     this.pendingApprovals.set(approval.requestId, { kind, params: approval.details });
@@ -1477,7 +1480,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const itemId = string(approval.params.itemId);
     if (!key || !itemId || string(approval.params.approvalId)) return;
     this.approvedRuns.delete(itemId);
-    this.approvedRuns.set(itemId, key);
+    this.approvedRuns.set(itemId, { key, turnId: string(approval.params.turnId) });
     for (const oldest of this.approvedRuns.keys()) {
       if (this.approvedRuns.size <= 32) break;
       this.approvedRuns.delete(oldest);
@@ -1497,7 +1500,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const itemId = string(params.itemId);
     if (!itemId || !string(params.approvalId)) return false;
     const key = approvedRun(kind, params);
-    if (!key || this.approvedRuns.get(itemId) !== key) return false;
+    if (!key || this.approvedRuns.get(itemId)?.key !== key) return false;
     this.approvedRuns.delete(itemId);
     return true;
   }
@@ -1627,6 +1630,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     this.screening.clear();
+    this.approvedRuns.clear();
     this.withdrawApprovals(error.message);
     this.withdrawInputs(error.message);
     this.releaseHeld("process-exited");

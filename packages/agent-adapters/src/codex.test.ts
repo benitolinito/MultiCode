@@ -153,7 +153,50 @@ describe("normalizeCodexMessage", () => {
       await adapter.stop();
       const events = await drain(adapter);
       expect(events.filter((event) => event.type === "approval.requested").map((event) => event.requestId)).toEqual([101, 103]);
-      expect(events).toContainEqual({ type: "agent.status", threadId: "thr_1", turnId: "turn_1", kind: "sandbox-retry", text: sandboxRetryNotice, tone: "muted" });
+      expect(events).toContainEqual({ type: "agent.status", threadId: "thr_1", turnId: "turn_1", kind: "sandbox-retry", text: sandboxRetryNotice(first.command), tone: "warning" });
+      expect(sandboxRetryNotice(first.command)).toContain("`/bin/zsh -c 'touch .git/x'`");
+    });
+
+    /** Accepts the first approval, does `between`, then sends a retry: "asked" when it went to the room, else Codex's answer. */
+    async function retryOutcome(between: (fake: ScriptedCodex, adapter: CodexAppServerAdapter) => Promise<void>, changes: Record<string, unknown> = {}): Promise<unknown> {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send({ id: 101, method: "item/commandExecution/requestApproval", params: first });
+      await fake.flush();
+      await adapter.resolveApproval(101, "accept");
+      await between(fake, adapter);
+      fake.send(retry(102, changes));
+      await fake.flush();
+      const answer = fake.written().find((message) => "result" in message && message.id === 102);
+      await adapter.stop();
+      const asked = (await drain(adapter)).some((event) => event.type === "approval.requested" && event.requestId === 102);
+      return asked ? "asked" : (answer?.result as { decision?: unknown } | undefined)?.decision;
+    }
+
+    it("forgets an approval when its turn ends and past the newest 32, and plan mode still declines", async () => {
+      expect(await retryOutcome(async () => {})).toBe("accept");
+      expect(await retryOutcome(async (fake) => { fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } }); await fake.flush(); })).toBe("asked");
+      expect(await retryOutcome(async (_fake, adapter) => { await adapter.setPermissionMode("plan"); })).toBe("decline");
+      expect(await retryOutcome(async (fake, adapter) => {
+        for (let id = 200; id < 232; id++) {
+          fake.send({ id, method: "item/commandExecution/requestApproval", params: { ...first, itemId: `cmd_${id}` } });
+          await fake.flush();
+          await adapter.resolveApproval(id, "accept");
+        }
+      })).toBe("asked");
+    });
+
+    it("never lets a retry the room accepted answer a later one", async () => {
+      // A retry of a command that ran without asking goes to the room; accepting it approves that ask only.
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(retry(160, { itemId: "cmd_other" }));
+      await fake.flush();
+      await adapter.resolveApproval(160, "accept");
+      fake.send(retry(161, { itemId: "cmd_other" }));
+      await fake.flush();
+      expect(fake.written().some((message) => "result" in message && message.id === 161)).toBe(false);
+      await adapter.stop();
     });
 
     it.each([
@@ -163,6 +206,9 @@ describe("normalizeCodexMessage", () => {
       ["more access", { additionalPermissions: { fileSystem: { write: ["/etc"] } } }],
       ["input to the running command", { kind: "writeStdin" }],
       ["no callback id of its own", { approvalId: null }],
+      ["another thread", { threadId: "thr_2" }],
+      ["another environment", { environmentId: "remote" }],
+      ["network access", { networkApprovalContext: { host: "example.com", protocol: "https" } }],
     ])("asks the room when the retry asks for %s", async (_label, changes) => {
       const fake = scriptedCodex();
       const adapter = await startScripted(fake);
