@@ -551,9 +551,11 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
 /**
  * Codex under ask, auto-edit or plan: its `untrusted` approval policy asks
  * before everything but the read-only commands it treats as known-safe
- * (Codex 0.157 asks for those too), and runs a command the room approves
- * outside its sandbox, as the host user. Plan declines every change and
- * command that asks, so nothing is left to approve.
+ * (Codex 0.157 asks for those too). A command the room approves runs in
+ * Codex's sandbox first unless Codex asked to skip it, and again outside the
+ * sandbox, as the host user, when the sandbox blocks it (Codex 0.179 asks
+ * again for that; the adapter answers as the room did). Plan declines every
+ * change and command that asks, so nothing is left to approve.
  */
 function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full" | "partial", warnings: readonly string[]): AgentPolicySummary {
   const partial = enforcement === "partial";
@@ -564,7 +566,7 @@ function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full
     version: 1,
     enforcement,
     withoutApproval: mode === "auto-edit" ? [workspaceEdits, safeReads] : [safeReads],
-    alwaysAsks: mode === "plan" ? [] : [mode === "ask" ? "File edits" : protectedEdits(), "Other commands (approved ones run as the host user without a sandbox)"],
+    alwaysAsks: mode === "plan" ? [] : [mode === "ask" ? "File edits" : protectedEdits(), "Other commands (approved ones can run as the host user without a sandbox: Codex tries most in its sandbox first, and runs one the sandbox blocks again outside it)"],
     neverAllowed: [...(mode === "plan" ? ["File edits (plan mode is read-only)", "Commands other than known-safe reads"] : []), ...secrets],
     ...(warnings.length ? { warnings: [...warnings] } : {}),
   };
