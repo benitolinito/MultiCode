@@ -994,7 +994,8 @@ describe("decisions", () => {
   });
 
   it("sends a plan back with changes from an inline box, to a host that takes them", async () => {
-    const m = await mountRoom({ self: reviewerPerson, welcome: { host: { features: ["plan-feedback-v1"] } } });
+    // Changes are instructions to the agent, so they take the prompter role as well as reviewer.
+    const m = await mountRoom({ self: { ...reviewerPerson, capabilities: ["viewer", "prompter", "reviewer"] }, welcome: { host: { features: ["plan-feedback-v1"] } } });
     await m.room(approvalRequested("plan-1", { toolName: "ExitPlanMode", input: { plan: "1. Store notes in JSON" } }, "tool"));
     let card = $('[data-decision="pending"]');
     const request = buttonByText("Request changes…", card);
