@@ -50,6 +50,8 @@ export async function receiveHandoff(options: {
   const finished = new Promise<void>((settle) => { resolve = settle; });
   const finish = () => { ended = true; resolve(); };
   let receiver: TransferReceiver | undefined;
+  /** The folder check under way, which runs git in `cwd`: awaited before this returns, so nothing runs there after. */
+  let checking: Promise<void> = Promise.resolve();
   const lines = createInterface({ input: options.input, crlfDelay: Infinity });
 
   const start = (line: Extract<HandoffReceiveInput, { kind: "start" }>): void => {
@@ -59,12 +61,16 @@ export async function receiveHandoff(options: {
       identity: identityFrom(line.identity),
       // The client sends it on its connection; one that can't says so with a `fail` line.
       send: (message) => { output({ kind: "send", message }); return true; },
-      onOffer: (offer) => void target.refusal(offer).then((refusal) => {
-        if (ended) return;
-        // Not declined: the person picked this folder, and may pick another for the same offer.
-        if (refusal) { output({ kind: "refused", reason: pickedFolderRefusal(refusal) }); finish(); return; }
-        created.accept();
-      }),
+      onOffer: (offer) => {
+        checking = target.refusal(offer).then((refusal) => {
+          if (ended) return;
+          // Not declined: the person picked this folder, and may pick another for the same offer.
+          if (refusal) { output({ kind: "refused", reason: pickedFolderRefusal(refusal) }); finish(); return; }
+          created.accept();
+        }, (error: unknown) => {
+          if (!ended) created.decline(`The folder couldn't be checked: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      },
       applyPackage: (offer, plaintext) => target.applyPackage(offer, plaintext),
       applyCommit: (offer, plaintext) => target.applyCommit(offer, plaintext),
       onProgress: (phase, received, total) => output({ kind: "progress", phase, received, total }),
@@ -102,4 +108,5 @@ export async function receiveHandoff(options: {
   });
   await finished;
   lines.close();
+  await checking;
 }
