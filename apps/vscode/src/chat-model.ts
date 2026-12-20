@@ -243,7 +243,8 @@ export class ChatModel {
 
   /**
    * Whom the host could hand the room to: every connection but the host's, with its MultiCode version when its client
-   * says. One person may be here on several connections; the host offers the room to one of them.
+   * says. One person may be here on several connections; the host offers the room to one of them. The room doesn't say
+   * whose client can take a room over (viewers' and older clients can't), so all are listed and the host refuses those.
    */
   handoffCandidates(): Array<{ id: string; name: string; version?: string }> {
     return this.room.participants

@@ -37,11 +37,20 @@ export interface WorkspaceHandoff {
   roomId?: string;
   updatedAt: number;
   /**
-   * Host mode only: the room was just handed to this person from another machine, and this window opens the checkout
-   * it arrived in to carry it on. It resumes with the room's own settings (see MultiCodeController.resumeHostedRoom);
+   * Host mode only: the room is being handed to this person from `from`'s machine, in this checkout. `arrived`: it is
+   * saved here, and the window that opens the checkout carries it on without asking. Otherwise the handoff stopped
+   * after the room's state started arriving, so the room may be saved here while `from` may still hold it: the window
+   * asks before resuming. Either way it resumes with the room's own settings (see MultiCodeController.resumeHostedRoom);
    * the record the resumed room saves leaves this out.
    */
-  handedOver?: true;
+  handedOver?: HandedOver;
+}
+
+export interface HandedOver { from: string; arrived: boolean }
+
+function parseHandedOver(raw: unknown): HandedOver | undefined {
+  if (!isRecord(raw) || !nonEmptyString(raw.from) || raw.from.length > maxHandoffNameLength || typeof raw.arrived !== "boolean") return undefined;
+  return { from: raw.from, arrived: raw.arrived };
 }
 
 export function workspaceHandoffId(workspace: string): string {
@@ -76,6 +85,7 @@ export function parseWorkspaceHandoff(raw: unknown): WorkspaceHandoff | undefine
   // A NaN age would read as neither stale nor recent and resume without asking.
   if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt)) return undefined;
   if (mode === "join" && !nonEmptyString(relay)) return undefined;
+  const handedOverValue = parseHandedOver(handedOver);
   return {
     ...unknownFields,
     workspace,
@@ -87,7 +97,7 @@ export function parseWorkspaceHandoff(raw: unknown): WorkspaceHandoff | undefine
     roomLabel: typeof roomLabel === "string" ? roomLabel : "",
     ...(typeof roomId === "string" ? { roomId } : {}),
     updatedAt,
-    ...(handedOver === true && mode === "host" ? { handedOver: true as const } : {}),
+    ...(mode === "host" && handedOverValue ? { handedOver: handedOverValue } : {}),
   };
 }
 
@@ -126,7 +136,7 @@ interface WorkspaceHandoffInput {
   roomLabel: string;
   roomId: string | undefined;
   now: number;
-  handedOver?: true;
+  handedOver?: HandedOver;
 }
 
 /** The record persisted when a session connects. Same fields, in the same order, as v0.4.18 wrote. */
@@ -141,7 +151,7 @@ export function buildWorkspaceHandoff(input: WorkspaceHandoffInput): WorkspaceHa
     roomLabel: input.roomLabel,
     ...(input.roomId ? { roomId: input.roomId } : {}),
     updatedAt: input.now,
-    ...(input.handedOver && input.mode === "host" ? { handedOver: true as const } : {}),
+    ...(input.handedOver && input.mode === "host" ? { handedOver: { from: input.handedOver.from, arrived: input.handedOver.arrived } } : {}),
   };
 }
 

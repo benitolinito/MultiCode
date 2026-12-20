@@ -479,8 +479,9 @@ export function handoffConfirmation(name: string, provider: AgentProvider, conve
 /** Host: offer the room to someone here; `participantIds` (one person's connections, from the People panel) skips asking whom. */
 export async function handOffRoom(c: MultiCodeController, participantIds?: readonly string[]): Promise<void> {
   if (!report(c.actions.host())) return;
-  if (c.state.handoffTo) {
-    const choice = await vscode.window.showInformationMessage(`The room is already being handed to ${plainNotice(c.state.handoffTo)}.`, "Cancel Handoff");
+  const pending = c.state.handoff;
+  if (pending) {
+    const choice = await vscode.window.showInformationMessage(`The room is already being handed to ${plainNotice(pending.name)}.`, "Cancel Handoff");
     if (choice) await cancelHandoff(c);
     return;
   }
@@ -488,7 +489,7 @@ export async function handOffRoom(c: MultiCodeController, participantIds?: reado
   if (!candidates.length) { void vscode.window.showInformationMessage(participantIds?.length ? "They aren't in the room anymore." : "There's no one else in the room to hand it to."); return; }
   const items = handoffTargetItems(candidates);
   const target = items.length === 1 && participantIds?.length ? items[0]?.candidate
-    : (await vscode.window.showQuickPick(items, { title: "Hand Off Room", placeHolder: "Who hosts the room from now on, from their machine and agent account", ignoreFocusOut: true }))?.candidate;
+    : (await vscode.window.showQuickPick(items, { title: "Hand Off Room", placeHolder: "Who hosts it from now on. They need to be a participant, not a viewer, on a MultiCode that can take a room over.", ignoreFocusOut: true }))?.candidate;
   if (!target) return;
   const name = plainNotice(target.name);
   const conversation = await pickHandoffConversation(c.agentProvider, name);

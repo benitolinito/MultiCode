@@ -111,13 +111,13 @@ describe("MultiCodeChatView", () => {
 
     const latest = () => posted.filter((message) => message.type === "state").at(-1)?.state;
     view.start("host");
-    view.setHandoff({ handoffTo: "Grace", handoffOffer: { from: "Ada", lines: ["x"] } });
+    view.setHandoff({ handoffTo: "Grace", handoffOffer: { from: "Ada" } });
     expect(latest()).toMatchObject({ handoffTo: "Grace" });
     expect(latest()).not.toHaveProperty("handoffOffer");
     view.start("join");
     expect(latest()).not.toHaveProperty("handoffTo");
-    view.setHandoff({ handoffOffer: { from: "Ada", lines: ["x"] } });
-    expect(latest()).toMatchObject({ handoffOffer: { from: "Ada", lines: ["x"] } });
+    view.setHandoff({ handoffOffer: { from: "Ada" } });
+    expect(latest()).toMatchObject({ handoffOffer: { from: "Ada" } });
     view.stopped();
     expect(latest()).not.toHaveProperty("handoffOffer");
   });

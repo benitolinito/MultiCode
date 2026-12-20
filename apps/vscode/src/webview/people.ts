@@ -75,6 +75,7 @@ function renderPeoplePanel() {
       if (!state.handoffTo) {
         const handOff = node('button', 'ghost person-handoff', 'Hand off…');
         handOff.title = 'Hand the room to ' + person.name + ', who hosts it from their machine';
+        handOff.setAttribute('aria-label', 'Hand off the room to ' + person.name);
         handOff.addEventListener('click', () => { closePeople(); post('handOff', { participantIds: person.ids }); });
         roles.append(handOff);
       }

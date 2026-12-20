@@ -298,6 +298,7 @@ export class HostedRoom implements HostEngine {
     this.relay?.onLost((error) => {
       if (error instanceof RoomSuperseded && this.handoff?.sender.committed) {
         this.handoff.sender.takenOver();
+        this.reportHandoff("handed-off");
         reporter.info(out.success(`${this.handoff.name} is now hosting room ${code}. This checkout keeps the room's changes; the room carries on from their machine.`));
         reporter.status({ kind: "resume-failed", reason: `the room was handed to ${this.handoff.name}` });
         return void this.shutdown("handed-off").catch(() => undefined);
@@ -501,7 +502,11 @@ export class HostedRoom implements HostEngine {
    */
   private pauseAfterHandoff(reason?: string): Promise<void> {
     const name = this.handoff?.name ?? "The new host";
-    if (this.state === "running") this.announce(`The handoff to ${name} didn't finish${reason ? ` (${reason})` : ""}, so ${this.options.name} paused the room here.`, "handoff");
+    if (this.state === "running") {
+      // Before the room stops, so the parent hears it before the process exits, whatever its own client still hears.
+      this.reportHandoff("paused", reason);
+      this.announce(`The handoff to ${name} didn't finish${reason ? ` (${reason})` : ""}, so ${this.options.name} paused the room here.`, "handoff");
+    }
     this.deps.reporter.warn(`${reason ? `The handoff didn't finish (${reason}). ` : ""}${name} may have taken the room over; if they didn't, run multicode host --resume to take it back.`);
     return this.shutdown("paused");
   }
@@ -552,6 +557,7 @@ export class HostedRoom implements HostEngine {
       this.handoff = { sender, participantId: peer.participantId, name: peer.name };
       void sender.done.then((outcome) => this.handoffEnded(outcome, peer.name, sender));
       sender.start();
+      this.reportHandoff("offered");
       this.announce(`${options.name} offered to hand the room to ${peer.name}. Prompts wait in the queue until it's done.`, "handoff");
       return { offered: true, participant: peer.name };
     } catch (error) {
@@ -600,10 +606,18 @@ export class HostedRoom implements HostEngine {
   private handoffEnded(outcome: TransferOutcome, name: string, sender: TransferSender): void {
     if (outcome.outcome === "taken-over" || this.handoff?.sender !== sender || this.state !== "running") return;
     if (sender.committed) { void this.pauseAfterHandoff("reason" in outcome ? outcome.reason : undefined).catch((error: unknown) => this.deps.reporter.error(error instanceof Error ? error.message : String(error))); return; }
+    const why = outcome.outcome === "declined" ? `${name} declined: ${outcome.reason}` : outcome.outcome === "cancelled" ? "it was cancelled" : `it ${outcome.outcome === "timed-out" ? "timed out" : "failed"}: ${outcome.reason}`;
+    this.reportHandoff("carried-on", why);
     this.handoff = undefined;
     this.room.holdForHandoff(undefined);
-    const what = outcome.outcome === "declined" ? `${name} declined` : outcome.outcome === "cancelled" ? "it was cancelled" : `it ${outcome.outcome === "timed-out" ? "timed out" : "failed"}: ${outcome.reason}`;
-    this.announce(`The room wasn't handed to ${name} (${outcome.outcome === "declined" ? `${what}: ${outcome.reason}` : what}). It carries on here.`, "handoff");
+    this.announce(`The room wasn't handed to ${name} (${why}). It carries on here.`, "handoff");
+  }
+
+  /** Tell the program that started this host (VS Code) where the handoff under way stands: see the `handoff` status event. */
+  private reportHandoff(state: "offered" | "carried-on" | "paused" | "handed-off", reason?: string): void {
+    const handoff = this.handoff;
+    if (!handoff) return;
+    this.deps.reporter.status({ kind: "handoff", state, participant: { id: handoff.participantId, name: handoff.name }, transferId: handoff.sender.transferId, ...(reason ? { reason } : {}) });
   }
 
   /** Tell the room it has a new host, and what did and didn't come along. */

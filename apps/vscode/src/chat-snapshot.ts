@@ -68,8 +68,8 @@ export interface ChatSnapshot {
   billing?: { label: string; metered: boolean };
   /** Host only: whom the room is being handed to, from the offer until the handoff ends. */
   handoffTo?: string;
-  /** An offer to hand you this room, while it waits for your answer: who offers, and what taking it means (offerLines). */
-  handoffOffer?: { from: string; lines: string[] };
+  /** An offer to hand you this room, while it waits for your answer: who offers. The chat says what taking it means. */
+  handoffOffer?: { from: string };
   /** The short usage chip in the composer: your prompts against the limit, or what the room has cost. */
   usageBadge?: { text: string; title: string; warn?: boolean };
   queue: Array<{ id: string; name: string; text: string; owned: boolean; model?: string; effort?: string }>;

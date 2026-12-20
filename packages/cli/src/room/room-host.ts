@@ -378,7 +378,7 @@ export class RoomHost {
     if (!match) throw new Error(`No one named ${query} is in the room`);
     if (match.participant.id !== query && new Set(named.map((connection) => connection.participant.id)).size > 1) throw new Error(`Several participants are named ${query}; use the id from /participants`);
     const { participant, rejoinKey, features } = match;
-    if (!features.has(clientFeature.hostTransfer)) throw new Error(`${participant.name}'s MultiCode can't take a room over. They need a newer MultiCode in a terminal (multicode join).`);
+    if (!features.has(clientFeature.hostTransfer)) throw new Error(`${participant.name}'s MultiCode can't take a room over. They need to be in the room as a participant, not a viewer, with multicode join 0.7.0 or newer, or with a MultiCode VS Code extension that has MultiCode: Accept Room Handoff.`);
     if (!rejoinKey) throw new Error(`${participant.name}'s client didn't prove who it is, so the room can't be handed to it`);
     return { participantId: participant.id, name: participant.name, rejoinKey };
   }

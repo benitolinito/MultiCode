@@ -20,6 +20,18 @@ export function identityFrom(privateKey: string): RejoinIdentity {
 }
 
 /**
+ * A refusal as the person who picked the folder in VS Code reads it: HandoffTarget and the checkout checks speak to
+ * someone who ran `multicode join` in a folder.
+ */
+export function pickedFolderRefusal(refusal: string): string {
+  const topFolder = /^Run multicode join from the repository's top folder \((.+)\) to take the room over$/.exec(refusal);
+  if (topFolder) return `That folder is inside the repository: choose its top folder (${topFolder[1]}) to take the room over`;
+  return refusal
+    .replace("or run from a clean clone of the room's repository", "or choose a clean clone of the room's repository")
+    .replace("(or run from a clone of the room's repository)", "(or choose a clone of the room's repository)");
+}
+
+/**
  * Runs one handoff from `input`'s lines, writing `output`'s, in `cwd`. Resolves once it has ended (the `end` line, or
  * `refused` when this checkout can't take the room), or when `input` closes before then, which fails the handoff.
  */
@@ -50,7 +62,7 @@ export async function receiveHandoff(options: {
       onOffer: (offer) => void target.refusal(offer).then((refusal) => {
         if (ended) return;
         // Not declined: the person picked this folder, and may pick another for the same offer.
-        if (refusal) { output({ kind: "refused", reason: refusal }); finish(); return; }
+        if (refusal) { output({ kind: "refused", reason: pickedFolderRefusal(refusal) }); finish(); return; }
         created.accept();
       }),
       applyPackage: (offer, plaintext) => target.applyPackage(offer, plaintext),

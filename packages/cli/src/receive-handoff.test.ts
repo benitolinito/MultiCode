@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { newRejoinIdentity, parseHandoffReceiveOutput, rejoinPublicKey, transferProof, type HandoffReceiveInput, type HandoffReceiveOutput, type RoomServerMessage, type TransferOffer } from "@multicode/protocol";
 import { captureWorkspaceTree, createHandoffBundle, egressConsent } from "@multicode/workspace";
 import { afterEach, describe, expect, it } from "vitest";
-import { identityFrom, receiveHandoff } from "./receive-handoff.js";
+import { identityFrom, pickedFolderRefusal, receiveHandoff } from "./receive-handoff.js";
 import type { RoomHostSnapshot } from "./room/room-host.js";
 import { RoomStateStore } from "./room/room-state.js";
 import { encodeCommit, encodePackage, type CommitHeader } from "./room/transfer-package.js";
@@ -118,7 +118,19 @@ describe("multicode receive-handoff", () => {
     const { done, lines, sender } = await carry(setup.fresh, setup);
     await done;
     expect(lines.map((line) => line.kind)).toEqual(["refused"]);
+    // Said for someone who picked the folder in VS Code, not who ran multicode join in it.
+    expect(lines[0]).toEqual({ kind: "refused", reason: "This checkout has uncommitted changes; commit or stash them, or choose a clean clone of the room's repository" });
     expect(sender.finished).toBe(false);
+    sender.cancel();
+  });
+
+  it("asks for the repository's top folder when the folder picked is inside it", async () => {
+    const setup = await room();
+    const inside = path.join(setup.fresh, "src");
+    await mkdir(inside);
+    const { done, lines, sender } = await carry(inside, setup);
+    await done;
+    expect(lines).toEqual([{ kind: "refused", reason: `That folder is inside the repository: choose its top folder (${setup.fresh}) to take the room over` }]);
     sender.cancel();
   });
 
@@ -129,6 +141,11 @@ describe("multicode receive-handoff", () => {
     await done;
     expect(lines.at(-1)).toEqual({ kind: "end", outcome: "failed", reason: "The room connection dropped" });
     await expect(outcome).resolves.toMatchObject({ outcome: "failed" });
+  });
+
+  it("rewords the base-commit refusal for a picked folder, and leaves the rest as they are", () => {
+    expect(pickedFolderRefusal("This checkout doesn't have the room's base commit 0123456789ab; fetch it (or run from a clone of the room's repository) first")).toBe("This checkout doesn't have the room's base commit 0123456789ab; fetch it (or choose a clone of the room's repository) first");
+    expect(pickedFolderRefusal("Finish the current merge, rebase, cherry-pick, or revert in this checkout first")).toBe("Finish the current merge, rebase, cherry-pick, or revert in this checkout first");
   });
 
   it("rebuilds the connection's rejoin key from its private half, and refuses another kind of key", () => {

@@ -151,12 +151,15 @@ describe("readWorkspaceHandoffs", () => {
 
   it("marks a host record handed over from another machine, and never a join", () => {
     const connection = { relay: host.relay, name: "Grace", role: "participant" as const };
-    const built = buildWorkspaceHandoff({ workspace: host.workspace, connection, mode: "host", provider: "codex", roomLabel: "ABCDE-FGHJK", roomId: undefined, now: 1, handedOver: true });
-    expect(built.handedOver).toBe(true);
+    const handedOver = { from: "Ada", arrived: true };
+    const built = buildWorkspaceHandoff({ workspace: host.workspace, connection, mode: "host", provider: "codex", roomLabel: "ABCDE-FGHJK", roomId: undefined, now: 1, handedOver });
+    expect(built.handedOver).toEqual(handedOver);
     expect(parseWorkspaceHandoff(built)).toEqual(built);
-    expect(buildWorkspaceHandoff({ workspace: host.workspace, connection, mode: "join", provider: "codex", roomLabel: "ABCDE-FGHJK", roomId: undefined, now: 1, handedOver: true })).not.toHaveProperty("handedOver");
-    expect(parseWorkspaceHandoff({ ...join, handedOver: true })).not.toHaveProperty("handedOver");
-    expect(parseWorkspaceHandoff({ ...host, handedOver: "yes" })).toEqual(host);
+    // Not yet arrived: the room may be here, or still with Ada.
+    expect(parseWorkspaceHandoff({ ...host, handedOver: { from: "Ada", arrived: false } })?.handedOver).toEqual({ from: "Ada", arrived: false });
+    expect(buildWorkspaceHandoff({ workspace: host.workspace, connection, mode: "join", provider: "codex", roomLabel: "ABCDE-FGHJK", roomId: undefined, now: 1, handedOver })).not.toHaveProperty("handedOver");
+    expect(parseWorkspaceHandoff({ ...join, handedOver })).not.toHaveProperty("handedOver");
+    for (const malformed of [true, "yes", { from: "", arrived: true }, { from: "Ada" }, { from: "Ada", arrived: "yes" }]) expect(parseWorkspaceHandoff({ ...host, handedOver: malformed })).toEqual(host);
   });
 
   it("keeps fields a newer version added", () => {

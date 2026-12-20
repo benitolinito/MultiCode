@@ -218,7 +218,7 @@ describe("handing the room off", () => {
     const handoffOffered = vi.fn();
     const controller = {
       agentProvider: options.provider ?? "codex",
-      state: { mode: "host", handoffTo: options.handoffTo },
+      state: { mode: "host", handoff: options.handoffTo ? { name: options.handoffTo, state: "offered" } : undefined },
       actions: { host: () => ({ ok: true, value: {} }), transfer, cancelTransfer },
       chat: { handoffCandidates: () => candidates },
       handoffOffered,

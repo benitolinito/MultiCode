@@ -40,7 +40,7 @@ function fakeChild() {
   };
 }
 
-function incoming(options: { send?: (message: RoomClientMessage) => boolean; spawn?: (checkout: string) => ReceiveProcess } = {}) {
+function incoming(options: { send?: (message: RoomClientMessage) => boolean; spawn?: (checkout: string) => ReceiveProcess; now?: () => number } = {}) {
   const sent: RoomClientMessage[] = [];
   const events: Array<[string, unknown]> = [];
   const spawned: string[] = [];
@@ -53,8 +53,9 @@ function incoming(options: { send?: (message: RoomClientMessage) => boolean; spa
     onWithdrawn: (_value, reason) => events.push(["withdrawn", reason]),
     onRefused: (_value, reason) => events.push(["refused", reason]),
     onProgress: (phase, received, total) => events.push(["progress", [phase, received, total]]),
+    onCommitting: (_value, checkout) => events.push(["committing", checkout]),
     onEnd: (outcome: IncomingOutcome) => events.push(["end", outcome]),
-    now: () => now,
+    now: options.now ?? (() => now),
   });
   return { handoff, sent, events, spawned, child };
 }
@@ -179,6 +180,91 @@ describe("IncomingHandoff", () => {
     await flush();
     expect(crashed.sent.at(-1)).toEqual({ type: "room.transfer.failed", transferId: "t".repeat(22), reason: "The new host's MultiCode stopped partway" });
     expect(crashed.events.at(-1)).toEqual(["end", expect.objectContaining({ outcome: "failed" })]);
+  });
+
+  it("answers the host when the CLI ends before answering, so it doesn't hold the room's prompts until the offer runs out", async () => {
+    const { handoff, sent, events, child } = incoming();
+    handoff.receive({ type: "room.transfer.offer", offer: offer() });
+    handoff.accept("/work/app", connection);
+    // As when the CLI can't read the connection's key.
+    child.say({ kind: "end", outcome: "failed", reason: "The handoff's rejoin key is not an Ed25519 key" });
+    await flush();
+    expect(sent).toEqual([{ type: "room.transfer.answer", transferId: "t".repeat(22), accept: false, reason: "The handoff's rejoin key is not an Ed25519 key" }]);
+    expect(events.at(-1)).toEqual(["end", { outcome: "failed", offer: offer(), reason: "The handoff's rejoin key is not an Ed25519 key" }]);
+    expect(handoff.offer).toBeUndefined();
+  });
+
+  it("passes a host's cancel to the CLI while it runs, and ends with what it says", async () => {
+    const { handoff, sent, events, child } = incoming();
+    handoff.receive({ type: "room.transfer.offer", offer: offer() });
+    handoff.accept("/work/app", connection);
+    const cancelled = { type: "room.transfer.cancelled", transferId: "t".repeat(22), reason: "Ada cancelled the handoff" } as const;
+    handoff.receive(cancelled);
+    await flush();
+    expect(child.written.at(-1)).toEqual({ kind: "message", message: cancelled });
+    // Still receiving: the CLI says how it ended.
+    expect(events.map(([kind]) => kind)).not.toContain("withdrawn");
+    child.say({ kind: "end", outcome: "cancelled", reason: "Ada cancelled the handoff" });
+    await flush();
+    expect(events.at(-1)).toEqual(["end", { outcome: "cancelled", offer: offer(), reason: "Ada cancelled the handoff" }]);
+    // A cancelled offer needs no answer.
+    expect(sent).toEqual([]);
+  });
+
+  it("turns down a second offer while it receives one", async () => {
+    const { handoff, sent, child } = incoming();
+    handoff.receive({ type: "room.transfer.offer", offer: offer() });
+    handoff.accept("/work/app", connection);
+    handoff.receive({ type: "room.transfer.offer", offer: offer({ transferId: "u".repeat(22) }) });
+    expect(sent).toEqual([{ type: "room.transfer.answer", transferId: "u".repeat(22), accept: false, reason: "Another handoff is already under way" }]);
+    await flush();
+    // Only the first offer reached the CLI.
+    expect(child.written).toHaveLength(1);
+    expect(handoff.receiving).toBe(true);
+  });
+
+  it("withdraws an offer that expired while the CLI checked a folder that then couldn't take it", async () => {
+    vi.useFakeTimers({ now, toFake: ["setTimeout", "clearTimeout"] });
+    let clock = now;
+    const { handoff, events, child } = incoming({ now: () => clock });
+    handoff.receive({ type: "room.transfer.offer", offer: offer() });
+    handoff.accept("/work/dirty", connection);
+    clock = now + 60_000;
+    vi.advanceTimersByTime(60_000);
+    // The expiry waits for the CLI, which may already be answering.
+    expect(events.map(([kind]) => kind)).toEqual(["offer"]);
+    child.say({ kind: "refused", reason: "This checkout has uncommitted changes" });
+    await flush();
+    // Another folder can't take an offer that is gone.
+    expect(events.at(-1)).toEqual(["withdrawn", "The offer expired"]);
+    expect(handoff.offer).toBeUndefined();
+  });
+
+  it("says where the room may be when the handoff fails after the room's state started arriving", async () => {
+    const { handoff, sent, events, child } = incoming();
+    handoff.receive({ type: "room.transfer.offer", offer: offer() });
+    handoff.accept("/work/app", connection);
+    child.say({ kind: "send", message: { type: "room.transfer.answer", transferId: "t".repeat(22), accept: true, targetDh: "k".repeat(43), proof: "p".repeat(86) } });
+    child.say({ kind: "progress", phase: "package", received: 1, total: 1 });
+    await flush();
+    expect(events.map(([kind]) => kind)).not.toContain("committing");
+    child.say({ kind: "progress", phase: "commit", received: 1, total: 2 });
+    child.say({ kind: "progress", phase: "commit", received: 2, total: 2 });
+    await flush();
+    expect(events.filter(([kind]) => kind === "committing")).toEqual([["committing", "/work/app"]]);
+    child.exit(null);
+    await flush();
+    expect(sent.at(-1)).toMatchObject({ type: "room.transfer.failed" });
+    expect(events.at(-1)).toEqual(["end", expect.objectContaining({ outcome: "failed", mayBeIn: "/work/app" })]);
+
+    // Before then, nothing of the room is there.
+    const early = incoming();
+    early.handoff.receive({ type: "room.transfer.offer", offer: offer() });
+    early.handoff.accept("/work/app", connection);
+    early.child.say({ kind: "send", message: { type: "room.transfer.answer", transferId: "t".repeat(22), accept: true, targetDh: "k".repeat(43), proof: "p".repeat(86) } });
+    early.child.say({ kind: "end", outcome: "failed", reason: "disk full" });
+    await flush();
+    expect(early.events.at(-1)).toEqual(["end", { outcome: "failed", offer: offer(), reason: "disk full" }]);
   });
 
   it("tells the CLI when the window can't send, or leaves the room", async () => {

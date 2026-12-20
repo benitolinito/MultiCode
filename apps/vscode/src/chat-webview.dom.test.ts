@@ -1468,6 +1468,8 @@ describe("room handoff", () => {
     const rows = $$(".person", byId("peoplePanel"));
     // Not to yourself, the host.
     expect($$("button.person-handoff", rows[0]!)).toHaveLength(0);
+    // A screen reader hears whom it hands the room to.
+    expect($$("button.person-handoff", rows[1]!)[0]?.getAttribute("aria-label")).toBe("Hand off the room to Grace");
     await click(buttonByText("Hand off…", rows[1]!));
     expect(m.actions.handOff).toHaveBeenLastCalledWith(["grace"]);
     expect(byId("peoplePanel").hidden).toBe(true);
@@ -1488,7 +1490,7 @@ describe("room handoff", () => {
     expect(menuLabels("commands")).not.toContain("Hand off room");
     expect(menuLabels("commands")).not.toContain("Accept handoff");
     await key(byId("prompt"), "Escape");
-    m.view.setHandoff({ handoffOffer: { from: "Ada", lines: ["Ada offers to hand you this room."] } });
+    m.view.setHandoff({ handoffOffer: { from: "Ada" } });
     await settle();
     await type("/handoff");
     expect(menuLabels("commands")).toEqual(["Accept handoff", "Decline handoff"]);

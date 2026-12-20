@@ -56,3 +56,32 @@ describe("host UI status kinds", () => {
     expect(parseWithPreviousSchema(JSON.stringify(invite))).toEqual(invite);
   });
 });
+
+/** The schema as released in 0.7.x, before the handoff kind: what the extension it shipped with parses with. */
+const released07Schema = z.discriminatedUnion("kind", [
+  ...previousSchema.options,
+  z.object({ kind: z.literal("loopback"), url: z.string().min(1) }),
+  z.object({ kind: z.literal("relay"), state: z.enum(["connected", "reconnecting", "lost"]) }),
+  z.object({ kind: z.literal("reviewer-invite"), reviewerToken: z.string().min(1) }),
+  z.object({ kind: z.literal("error"), message: z.string().min(1) }),
+]);
+
+describe("handoff status kind", () => {
+  const events = [
+    { kind: "handoff", state: "offered", participant: { id: "p-bob", name: "Bob" }, transferId: "t-1" },
+    { kind: "handoff", state: "carried-on", participant: { id: "p-bob", name: "Bob" }, transferId: "t-1", reason: "Bob declined: not now" },
+    { kind: "handoff", state: "paused", participant: { id: "p-bob", name: "Bob" }, transferId: "t-1" },
+    { kind: "handoff", state: "handed-off", participant: { id: "p-bob", name: "Bob" }, transferId: "t-1" },
+  ];
+
+  it("parses each state, and nothing else", () => {
+    for (const event of events) expect(parseSessionStatusEvent(JSON.stringify(event))).toEqual(event);
+    expect(parseSessionStatusEvent(JSON.stringify({ ...events[0], state: "accepted" }))).toBeUndefined();
+    expect(parseSessionStatusEvent(JSON.stringify({ ...events[0], transferId: "" }))).toBeUndefined();
+  });
+
+  it("is skipped by the 0.7.x extension's schema, which still reads the events around it", () => {
+    for (const event of events) expect(released07Schema.safeParse(event).success).toBe(false);
+    expect(released07Schema.safeParse({ kind: "resume-failed", reason: "the room was handed to Bob" }).success).toBe(true);
+  });
+});

@@ -15,7 +15,13 @@ export interface ReceiveProcess {
 /** How a handoff to this window ended. `hosting`: the room is saved in `checkout`, paused, for this window to carry on. */
 export type IncomingOutcome =
   | { outcome: "hosting"; offer: TransferOffer; checkout: string; branch: string; conversation: string }
-  | { outcome: "declined" | "cancelled" | "failed"; offer: TransferOffer; reason: string };
+  | {
+    outcome: "declined" | "cancelled" | "failed";
+    offer: TransferOffer;
+    reason: string;
+    /** The checkout the room's state started arriving in before it ended: the room may be saved there, paused. */
+    mayBeIn?: string;
+  };
 
 /** The plain sentences an offer says to the person it is made to, as the terminal says them (see `handoffOfferText`). */
 export function offerLines(offer: TransferOffer): string[] {
@@ -41,7 +47,8 @@ export function offerLines(offer: TransferOffer): string[] {
 export class IncomingHandoff {
   private pending: TransferOffer | undefined;
   private expiry: ReturnType<typeof setTimeout> | undefined;
-  private child: { process: ReceiveProcess; checkout: string; offer: TransferOffer; answered: boolean; ended: boolean } | undefined;
+  /** `committing`: the room's state, with its credentials, started arriving, so the checkout may end up holding the room. */
+  private child: { process: ReceiveProcess; checkout: string; offer: TransferOffer; answered: boolean; committing: boolean; ended: boolean } | undefined;
 
   constructor(private readonly options: {
     /** Sends on this window's room connection; false when it can't. */
@@ -56,6 +63,8 @@ export class IncomingHandoff {
     /** The checkout can't take the room, or the CLI couldn't start; nothing was answered and the offer still stands. */
     onRefused: (offer: TransferOffer, reason: string) => void;
     onProgress?: (phase: TransferPhase, received: number, total: number) => void;
+    /** The room's state started arriving in `checkout`: from now on the room may be saved there, whatever happens next. */
+    onCommitting?: (offer: TransferOffer, checkout: string) => void;
     onEnd: (outcome: IncomingOutcome) => void;
     now?: () => number;
   }) {}
@@ -107,7 +116,7 @@ export class IncomingHandoff {
       this.options.onRefused(offer, `MultiCode could not start its CLI: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
-    const child = this.child = { process, checkout, offer, answered: false, ended: false };
+    const child = this.child = { process, checkout, offer, answered: false, committing: false, ended: false };
     process.stderr?.on("data", (data: Buffer) => this.options.log(data.toString()));
     process.stdin?.on("error", () => undefined);
     const lines = process.stdout ? createInterface({ input: process.stdout, crlfDelay: Infinity }) : undefined;
@@ -146,19 +155,25 @@ export class IncomingHandoff {
       if (!this.options.send(line.message)) this.write({ kind: "fail", reason: "This window lost its room connection" });
       return;
     }
-    if (line.kind === "progress") { this.options.onProgress?.(line.phase, line.received, line.total); return; }
+    if (line.kind === "progress") {
+      if (line.phase === "commit" && !child.committing) {
+        child.committing = true;
+        this.options.onCommitting?.(child.offer, child.checkout);
+      }
+      this.options.onProgress?.(line.phase, line.received, line.total);
+      return;
+    }
     child.ended = true;
     this.child = undefined;
     child.process.stdin?.end();
-    if (line.kind === "refused") {
-      if (child.offer.expiresAt <= (this.options.now ?? Date.now)()) this.withdraw(child.offer, "The offer expired");
-      else this.options.onRefused(child.offer, line.reason);
-      return;
-    }
+    if (line.kind === "refused") { this.refused(child, line.reason); return; }
+    // It ended before answering (it couldn't even start, say): answer, or the host holds the room's prompts until the
+    // offer runs out. A cancelled offer needs no answer.
+    if (line.outcome !== "hosting" && line.outcome !== "cancelled" && !child.answered) this.options.send({ type: "room.transfer.answer", transferId: child.offer.transferId, accept: false, reason: line.reason.slice(0, 300) });
     this.clearOffer();
     this.options.onEnd(line.outcome === "hosting"
       ? { outcome: "hosting", offer: child.offer, checkout: child.checkout, branch: line.branch, conversation: line.conversation }
-      : { outcome: line.outcome, offer: child.offer, reason: line.reason });
+      : { outcome: line.outcome, offer: child.offer, reason: line.reason, ...(child.committing ? { mayBeIn: child.checkout } : {}) });
   }
 
   /** The child exited without saying how it ended: before it answered, the offer still stands; after, the handoff failed. */
@@ -167,13 +182,19 @@ export class IncomingHandoff {
     this.child = undefined;
     if (!child.answered) {
       // A CLI from before handoffs in VS Code (a custom multicode.executable) has no receive-handoff command.
-      this.options.onRefused(child.offer, `${reason}. See the MultiCode output; a MultiCode CLI from before VS Code handoffs can't take a room over, so update the one multicode.executable names.`);
+      this.refused(child, `${reason}. See the MultiCode output; a MultiCode CLI from before VS Code handoffs can't take a room over, so update the one multicode.executable names.`);
       return;
     }
     // The host would otherwise wait for its stall timeout.
     this.options.send({ type: "room.transfer.failed", transferId: child.offer.transferId, reason: "The new host's MultiCode stopped partway" });
     this.clearOffer();
-    this.options.onEnd({ outcome: "failed", offer: child.offer, reason: `${reason} partway through the handoff` });
+    this.options.onEnd({ outcome: "failed", offer: child.offer, reason: `${reason} partway through the handoff`, ...(child.committing ? { mayBeIn: child.checkout } : {}) });
+  }
+
+  /** Nothing was answered, so the offer stands for another folder, unless it ran out while the child was checking this one. */
+  private refused(child: NonNullable<IncomingHandoff["child"]>, reason: string): void {
+    if (child.offer.expiresAt <= (this.options.now ?? Date.now)()) this.withdraw(child.offer, "The offer expired");
+    else this.options.onRefused(child.offer, reason);
   }
 
   private write(line: HandoffReceiveInput): void {

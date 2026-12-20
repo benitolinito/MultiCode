@@ -324,7 +324,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       ...state,
       ...(this.billing && state.mode === "host" ? { billing: { ...this.billing } } : {}),
       ...(this.handoff.handoffTo && state.mode === "host" ? { handoffTo: this.handoff.handoffTo } : {}),
-      ...(this.handoff.handoffOffer && state.mode === "join" ? { handoffOffer: { from: this.handoff.handoffOffer.from, lines: [...this.handoff.handoffOffer.lines] } } : {}),
+      ...(this.handoff.handoffOffer && state.mode === "join" ? { handoffOffer: { from: this.handoff.handoffOffer.from } } : {}),
       timeline: state.timeline.map((item) => {
         if (item.kind === "user" || item.kind === "assistant" || item.kind === "reasoning") {
           return withHtml(item, "markdownHtml", `markdown:${item.id}`, item.text, renderChatMarkdown);
