@@ -272,7 +272,7 @@ describe("agentPolicySummary", () => {
       }
     }
     // Under untrusted, Codex runs a room-approved command outside its sandbox (codex.binary.test.ts).
-    expect(agentPolicySummary("codex", "ask").alwaysAsks).toEqual(["File edits", "Other commands (approved ones run as the host user without a sandbox)"]);
+    expect(agentPolicySummary("codex", "ask").alwaysAsks).toEqual(["File edits", "Other commands (approved ones can run as the host user without a sandbox: Codex tries most in its sandbox first, and runs one the sandbox blocks again outside it)"]);
     expect(agentPolicySummary("codex", "auto-edit").withoutApproval).toContain("File edits inside the workspace (not protected paths)");
     expect(agentPolicySummary("codex", "auto-edit").alwaysAsks.some((item) => item.startsWith("Edits to "))).toBe(true);
     for (const enforcement of ["full", "partial"] as const) {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type CodexPathContext, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, resolvedPermissions, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
+import { sandboxRetryNotice } from "./codex-policy.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
 import { WindowsCommandLineTooLong } from "./windows-spawn.js";
@@ -130,6 +131,111 @@ describe("normalizeCodexMessage", () => {
     await expect(events.next()).resolves.toEqual({ value: { type: "approval.resolved", requestId: 91, decision: "accept" }, done: false });
     await expect(adapter.resolveApproval(91, "decline")).rejects.toThrow("no longer pending");
     await adapter.stop();
+  });
+
+  describe("Codex asking again to run an approved command outside its sandbox", () => {
+    const first = { threadId: "thr_1", turnId: "turn_1", itemId: "cmd_1", startedAtMs: 1, environmentId: "local", command: "/bin/zsh -c 'touch .git/x'", cwd: "/work", proposedExecpolicyAmendment: ["touch", ".git/x"] };
+    const retry = (id: number, changes: Record<string, unknown> = {}) => ({ id, method: "item/commandExecution/requestApproval", params: { ...first, startedAtMs: 2, approvalId: `sandbox-retry:${id}`, reason: "command failed; retry without sandbox?", ...changes } });
+
+    it("accepts the retry as the room approved the command, once, and tells the room", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send({ id: 101, method: "item/commandExecution/requestApproval", params: first });
+      await fake.flush();
+      await adapter.resolveApproval(101, "accept", { actorName: "Ana" });
+      fake.send(retry(102));
+      await fake.flush();
+      // A second retry of the same run is not one the room approved.
+      fake.send(retry(103));
+      await fake.flush();
+      const answers = fake.written().filter((message) => message.id !== undefined && "result" in message);
+      expect(answers).toEqual([{ id: 101, result: { decision: "accept" } }, { id: 102, result: { decision: "accept" } }]);
+      await adapter.stop();
+      const events = await drain(adapter);
+      expect(events.filter((event) => event.type === "approval.requested").map((event) => event.requestId)).toEqual([101, 103]);
+      expect(events).toContainEqual({ type: "agent.status", threadId: "thr_1", turnId: "turn_1", kind: "sandbox-retry", text: sandboxRetryNotice(first.command), tone: "warning" });
+      expect(sandboxRetryNotice(first.command)).toContain("`/bin/zsh -c 'touch .git/x'`");
+    });
+
+    /** Accepts the first approval, does `between`, then sends a retry: "asked" when it went to the room, else Codex's answer. */
+    async function retryOutcome(between: (fake: ScriptedCodex, adapter: CodexAppServerAdapter) => Promise<void>, changes: Record<string, unknown> = {}): Promise<unknown> {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send({ id: 101, method: "item/commandExecution/requestApproval", params: first });
+      await fake.flush();
+      await adapter.resolveApproval(101, "accept");
+      await between(fake, adapter);
+      fake.send(retry(102, changes));
+      await fake.flush();
+      const answer = fake.written().find((message) => "result" in message && message.id === 102);
+      await adapter.stop();
+      const asked = (await drain(adapter)).some((event) => event.type === "approval.requested" && event.requestId === 102);
+      return asked ? "asked" : (answer?.result as { decision?: unknown } | undefined)?.decision;
+    }
+
+    it("forgets an approval when its turn ends and past the newest 32, and plan mode still declines", async () => {
+      expect(await retryOutcome(async () => {})).toBe("accept");
+      expect(await retryOutcome(async (fake) => { fake.send({ method: "turn/completed", params: { threadId: "thr_1", turn: { id: "turn_1", status: "completed" } } }); await fake.flush(); })).toBe("asked");
+      expect(await retryOutcome(async (_fake, adapter) => { await adapter.setPermissionMode("plan"); })).toBe("decline");
+      expect(await retryOutcome(async (fake, adapter) => {
+        for (let id = 200; id < 232; id++) {
+          fake.send({ id, method: "item/commandExecution/requestApproval", params: { ...first, itemId: `cmd_${id}` } });
+          await fake.flush();
+          await adapter.resolveApproval(id, "accept");
+        }
+      })).toBe("asked");
+    });
+
+    it("never lets a retry the room accepted answer a later one", async () => {
+      // A retry of a command that ran without asking goes to the room; accepting it approves that ask only.
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send(retry(160, { itemId: "cmd_other" }));
+      await fake.flush();
+      await adapter.resolveApproval(160, "accept");
+      fake.send(retry(161, { itemId: "cmd_other" }));
+      await fake.flush();
+      expect(fake.written().some((message) => "result" in message && message.id === 161)).toBe(false);
+      await adapter.stop();
+    });
+
+    it.each([
+      ["a different command (a sub-command of the approved script)", { command: "/bin/zsh -c 'rm -rf .git'" }],
+      ["another folder", { cwd: "/elsewhere" }],
+      ["another turn", { turnId: "turn_2" }],
+      ["more access", { additionalPermissions: { fileSystem: { write: ["/etc"] } } }],
+      ["input to the running command", { kind: "writeStdin" }],
+      ["no callback id of its own", { approvalId: null }],
+      ["another thread", { threadId: "thr_2" }],
+      ["another environment", { environmentId: "remote" }],
+      ["network access", { networkApprovalContext: { host: "example.com", protocol: "https" } }],
+    ])("asks the room when the retry asks for %s", async (_label, changes) => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send({ id: 101, method: "item/commandExecution/requestApproval", params: first });
+      await fake.flush();
+      await adapter.resolveApproval(101, "accept");
+      fake.send(retry(102, changes));
+      await fake.flush();
+      expect(fake.written().some((message) => "result" in message && message.id === 102)).toBe(false);
+      await adapter.stop();
+      expect((await drain(adapter)).filter((event) => event.type === "approval.requested").map((event) => event.requestId)).toEqual([101, 102]);
+    });
+
+    it("asks the room when it declined the command, or never saw it", async () => {
+      const fake = scriptedCodex();
+      const adapter = await startScripted(fake);
+      fake.send({ id: 101, method: "item/commandExecution/requestApproval", params: first });
+      await fake.flush();
+      await adapter.resolveApproval(101, "decline");
+      fake.send(retry(102));
+      // A command that ran in the sandbox without asking, then was blocked.
+      fake.send(retry(103, { itemId: "cmd_unasked" }));
+      await fake.flush();
+      expect(fake.written().some((message) => "result" in message && (message.id === 102 || message.id === 103))).toBe(false);
+      await adapter.stop();
+      expect((await drain(adapter)).filter((event) => event.type === "approval.requested").map((event) => event.requestId)).toEqual([101, 102, 103]);
+    });
   });
 
   it("reports the product version as clientInfo", async () => {

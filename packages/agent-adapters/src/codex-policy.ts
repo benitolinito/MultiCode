@@ -95,6 +95,31 @@ export function refusedThreadPolicy(result: Record<string, unknown>, requested: 
 /** What the room is told when plan mode turns a change away. */
 export const planDeclinedNotice = "Plan mode is read-only; Codex was not allowed to change files or run commands";
 
+/**
+ * What the room is told as Codex runs an approved command again outside its sandbox (see approvedRun): which
+ * command, since the room learns here that it needs more than the sandbox gives, and that it runs a second time.
+ */
+export function sandboxRetryNotice(command: string | undefined): string {
+  const shown = command && command.length > 200 ? `${command.slice(0, 199)}…` : command;
+  return `Codex's sandbox blocked ${shown ? `\`${shown}\`` : "an approved command"}, so Codex is running it again outside the sandbox, as approved. Anything it did before it was blocked may happen twice.`;
+}
+
+/**
+ * What a Codex command approval asks to run, as a string two approvals for
+ * the same run share: thread, turn, item, command, folder and any extra
+ * access. Undefined for anything but a command (input to a running command,
+ * other approval methods). Codex's retry of a command the sandbox blocked
+ * repeats the first approval's params with an approvalId and a reason, which
+ * the key leaves out.
+ */
+export function approvedRun(method: string, params: JsonObject): string | undefined {
+  if (method !== "item/commandExecution/requestApproval") return undefined;
+  const kind = string(params.kind) ?? "command";
+  if (kind !== "command") return undefined;
+  const fields = ["threadId", "turnId", "itemId", "command", "cwd", "environmentId", "additionalPermissions", "networkApprovalContext"] as const;
+  return JSON.stringify(fields.map((field) => params[field] ?? null));
+}
+
 /** The pending-approval kind of a plan the room approves before Codex implements it; Codex itself is never asked. */
 export const codexPlanKind = "codex.plan";
 
