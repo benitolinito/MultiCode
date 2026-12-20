@@ -16,6 +16,7 @@ import {
   claudeInjectSteeringSince,
   claudeModels,
   claudePermissionMode,
+  claudePlanFeedbackMessage,
   type ClaudePermissionMode,
   claudeSandboxUnavailableReason,
   claudeSkillShellApprovalRequest,
@@ -1141,6 +1142,46 @@ describe("Claude permission mode answers", () => {
       const events = await finish();
       expect(events.find((event) => event.type === "approval.resolved" && event.requestId === "plan-request")).toMatchObject({ decision: "accept" });
     }
+  });
+
+  it("sends a declined plan back with the room's feedback, so Claude keeps planning in the same turn", async () => {
+    const { adapter, fake, finish } = await answering(async (mode) => ({ mode }), "plan");
+    const signal = new AbortController().signal;
+    const plan = fake.options().canUseTool?.("ExitPlanMode", { plan: "1. Add tests" }, { signal, toolUseID: "plan-1", requestId: "plan-request" });
+    await vi.waitFor(() => expect(adapter.resolveApproval("plan-request", "accept", { actorName: "Ana", feedback: "Use SQLite" })).rejects.toThrow("Only a plan that is declined"));
+    // Feedback on an accept is refused and leaves the request open; a decline with it refuses ExitPlanMode without stopping the turn.
+    await adapter.resolveApproval("plan-request", "decline", { actorName: "Ana", feedback: "  Use SQLite, not JSON files.\nKeep the API.  " });
+    const answer = await plan;
+    expect(answer).toEqual({ behavior: "deny", message: claudePlanFeedbackMessage("Use SQLite, not JSON files.\nKeep the API.", true) });
+    expect(answer).not.toHaveProperty("interrupt");
+    expect((answer as { message: string }).message).toMatch(/^The user wants changes to this plan.*Stay in plan mode.*call ExitPlanMode again.*\n\nUse SQLite, not JSON files\.\nKeep the API\.$/s);
+    // No mode change: Claude is still planning.
+    expect(fake.query.permissionModes).toEqual([]);
+    expect(adapter.configuration().permissionMode).toBe("plan");
+    // A plain decline still says only that it was declined.
+    const again = fake.options().canUseTool?.("ExitPlanMode", { plan: "2. Add more tests" }, { signal, toolUseID: "plan-2", requestId: "plan-again" });
+    await vi.waitFor(() => adapter.resolveApproval("plan-again", "decline", { actorName: "Ben" }));
+    await expect(again).resolves.toEqual({ behavior: "deny", message: "Tool use declined by user" });
+    const events = await finish();
+    expect(events.filter((event) => event.type === "approval.resolved")).toEqual([
+      { type: "approval.resolved", requestId: "plan-request", decision: "decline", actorName: "Ana", feedback: "Use SQLite, not JSON files.\nKeep the API." },
+      { type: "approval.resolved", requestId: "plan-again", decision: "decline", actorName: "Ben" },
+    ]);
+  });
+
+  it("refuses feedback on anything but a plan, leaving the request open", async () => {
+    const { adapter, fake, finish } = await answering(async (mode) => ({ mode }), "ask");
+    const signal = new AbortController().signal;
+    const write = fake.options().canUseTool?.("Bash", { command: "rm -rf build" }, { signal, toolUseID: "bash-1", requestId: "bash-request" });
+    await vi.waitFor(() => expect(adapter.resolveApproval("bash-request", "decline", { feedback: "Delete dist instead" })).rejects.toThrow("Only a plan that is declined"));
+    await adapter.resolveApproval("bash-request", "decline");
+    await expect(write).resolves.toEqual({ behavior: "deny", message: "Tool use declined by user" });
+    expect((await finish()).filter((event) => event.type === "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "bash-request", decision: "decline" }]);
+  });
+
+  it("words the feedback for a plan presented outside plan mode without asking Claude to stay in it", () => {
+    expect(claudePlanFeedbackMessage("Fewer steps", false)).toMatch(/^The user wants changes to this plan.*without starting on it, then call ExitPlanMode again.*\n\nFewer steps$/s);
+    expect(claudePlanFeedbackMessage("Fewer steps", false)).not.toMatch(/plan mode/);
   });
 
   describe("the mode Claude Code reports on its own", () => {

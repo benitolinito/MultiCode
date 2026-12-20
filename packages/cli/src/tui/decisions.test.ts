@@ -99,6 +99,15 @@ describe("approvalDisplay with files", () => {
     expect(approvalOptions(approval(undefined, { options }), true)[0]?.label).toBe("Allow without seeing all");
   });
 
+  it("offers Request changes third on a plan, only when the host takes them, keeping 2 on Keep planning", () => {
+    expect(approvalOptions(approval(undefined, { isPlan: true }), false, false, true)).toEqual([
+      { label: "Approve the plan", decision: "accept" }, { label: "Keep planning", decision: "decline" },
+      { label: "Request changes…", decision: "decline", changes: true }, { label: "Deny and stop the turn", decision: "cancel" },
+    ]);
+    expect(approvalOptions(approval(undefined, { isPlan: true }))).toHaveLength(3);
+    expect(approvalOptions(approval(undefined), false, false, true)).toHaveLength(3);
+  });
+
   it("puts the host's 'Allow for this session' last, so n and esc still deny", () => {
     const sessionOption = { id: "accept-session", decision: "accept" as const, label: "Allow for this session" };
     expect(approvalOptions(approval(undefined, { sessionOption }))).toEqual([

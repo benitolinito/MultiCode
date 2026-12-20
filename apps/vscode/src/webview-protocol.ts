@@ -47,8 +47,11 @@ export type WebviewMessage =
   | { type: "queueSteer"; promptId?: string | undefined }
   | { type: "agentMode"; mode?: string | undefined }
   | { type: "setRole"; participantIds?: string[] | undefined; capability?: string | undefined; grant?: boolean | undefined }
-  /** `acknowledgeTruncated`: the user confirmed allowing a request they couldn't see all of. `scope: "session"`: "Allow for this session". */
-  | { type: "approval"; requestId?: string | number | undefined; decision?: ApprovalDecision | undefined; acknowledgeTruncated?: boolean | undefined; scope?: string | undefined }
+  /**
+   * `acknowledgeTruncated`: the user confirmed allowing a request they couldn't see all of. `scope: "session"`: "Allow for
+   * this session". `feedback`: with a decline of a plan, the changes asked for ("Request changes").
+   */
+  | { type: "approval"; requestId?: string | number | undefined; decision?: ApprovalDecision | undefined; acknowledgeTruncated?: boolean | undefined; scope?: string | undefined; feedback?: string | undefined }
   | { type: "input"; requestId?: string | undefined; answers?: AgentInputAnswers | null | undefined }
   | { type: "copyInvite" }
   | { type: "saveTranscript" }

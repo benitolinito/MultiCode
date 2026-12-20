@@ -5,6 +5,16 @@ import { chevron, elements, icon, markdownNode, node } from "./dom.js";
 import { plural } from "./format.js";
 import { agentName, state } from "./state.js";
 import { post } from "./vscode-api.js";
+/** The most a reviewer may write when sending a plan back: protocol's maxPlanFeedbackChars (the webview imports no protocol values). */
+export const maxPlanChangesChars = 4_000;
+/**
+ * "Request changes" drafts by approval item: an entry means the box is open. Kept across re-renders and a failed send
+ * (the card turns pending again with the text still there), dropped once the plan is settled.
+ */
+const changeDrafts = new Map<string, string>();
+/** The approval whose changes box had focus, so a re-render that rebuilds the card puts the caret back. */
+let focusedChanges: string | undefined;
+
 function allowedLabel(item: WebviewTimelineItem) {
   const actor = item.approval?.actorName;
   return 'Allowed' + (item.approval?.session ? ' for the session' : '') + (actor ? ' by ' + actor : '');
@@ -15,7 +25,7 @@ function decisionShell(item: WebviewTimelineItem, iconName: string, title: strin
   const body = node('div', 'decision-body');
   const head = node('div', 'decision-head');
   head.append(icon(iconName), node('div', 'decision-title', title));
-  const stateLabels: Record<string, string> = { declined: 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…', expired: 'Expired' };
+  const stateLabels: Record<string, string> = { declined: item.approval?.feedback ? 'Changes requested' : 'Denied', cancelled: 'Stopped', answered: 'Answered', resolving: 'Sending…', expired: 'Expired' };
   // "Allowed by Ana": who decided, when the host says (approvalOutcome via ChatModel); withdrawn requests name nobody.
   const actor = item.status !== 'expired' && item.status !== 'resolving' ? item.approval?.actorName : undefined;
   if (item.status && item.status !== 'pending') head.append(node('span', 'decision-state ' + item.status, item.status === 'approved' ? allowedLabel(item) : (stateLabels[item.status] || item.status) + (actor ? ' by ' + actor : '')));
@@ -46,6 +56,13 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   }
   const title = pending && approval.heading ? approval.heading : isPlan ? 'Plan' : command ? 'Command' : (approval.title || (agentName() + ' wants to continue'));
   const { wrap, body } = decisionShell(item, isPlan ? 'plan' : command ? 'terminal' : 'shield', title, pending);
+  if (item.status !== 'pending' && item.status !== 'resolving') changeDrafts.delete(item.id);
+  // A plan sent back: what was asked for, as the agent got it, so the room reads why it is planning again.
+  if (item.status === 'declined' && approval.feedback) {
+    const feedback = node('div', 'decision-feedback', approval.feedback);
+    feedback.setAttribute('aria-label', (approval.actorName ? approval.actorName + ' asked for changes: ' : 'Changes asked for: ') + approval.feedback);
+    body.append(feedback);
+  }
   const permissions = approval.permissions ?? [];
   if (command) body.append(commandBlock(command));
   // Each extra permission on a line of its own, wrapped rather than cut: allowing grants every one of them. A command
@@ -98,6 +115,15 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
       choices.push(button);
     }
     choices.push(decide('secondary', label('decline', isPlan ? 'Keep planning' : 'Deny'), 'decline'));
+    // A plan can go back with what to change, to a host that takes it (hostFeature.planFeedback); the agent keeps planning.
+    const offerChanges = isPlan && state.canRequestPlanChanges;
+    let requestChanges: HTMLButtonElement | undefined;
+    if (offerChanges) {
+      requestChanges = node('button', 'secondary', 'Request changes…');
+      requestChanges.title = 'Send the plan back with what to change: ' + agentName() + ' keeps planning';
+      requestChanges.setAttribute('aria-haspopup', 'true');
+      choices.push(requestChanges);
+    }
     // Numbered like Claude Code's permission prompt: 1, 2, 3 answer it from the keyboard (see answerByKey). A two-click
     // choice still takes two presses.
     choices.forEach((button, index) => { button.dataset.key = String(index + 1); button.setAttribute('aria-keyshortcuts', String(index + 1)); });
@@ -106,9 +132,77 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     const hints = node('div', 'decision-hints');
     hints.append(cancel);
     actions.append(...choices, hints);
-    wrap.append(actions);
+    if (requestChanges) {
+      const button = requestChanges;
+      const open = () => {
+        if (!changeDrafts.has(item.id)) changeDrafts.set(item.id, '');
+        focusedChanges = item.id;
+        const form = changesForm(item, requestId, () => { form.replaceWith(actions); button.focus({ preventScroll: true }); });
+        actions.replaceWith(form);
+        focusChanges(form);
+      };
+      button.addEventListener('click', open);
+    }
+    if (offerChanges && changeDrafts.has(item.id)) {
+      const form = changesForm(item, requestId, () => { form.replaceWith(actions); requestChanges?.focus({ preventScroll: true }); });
+      wrap.append(form);
+      if (focusedChanges === item.id) focusChanges(form);
+    } else wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to decide.'));
   return wrap;
+}
+
+/** Puts the caret at the end of the changes box: now when it is on the page, else once a re-render has put it there. */
+function focusChanges(form: HTMLElement) {
+  const focus = () => {
+    const textarea = form.querySelector('textarea');
+    if (!textarea || !textarea.isConnected) return;
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  };
+  if (form.isConnected) focus(); else requestAnimationFrame(focus);
+}
+
+/**
+ * "Request changes": a box for what the agent should change in its plan, with Send and Cancel. Enter (or Ctrl/Cmd+Enter)
+ * sends, Shift+Enter starts a new line, Escape cancels. Sending declines the plan with the text as `feedback`; the agent
+ * keeps planning from it in the same turn. `close` puts the choices back.
+ */
+function changesForm(item: WebviewTimelineItem, requestId: string | number, close: () => void) {
+  const form = node('div', 'decision-changes');
+  form.setAttribute('role', 'group');
+  form.setAttribute('aria-label', 'Request changes to the plan');
+  const textarea = node('textarea');
+  textarea.value = changeDrafts.get(item.id) ?? '';
+  textarea.maxLength = maxPlanChangesChars;
+  textarea.rows = 3;
+  textarea.placeholder = 'What should ' + agentName() + ' change?';
+  textarea.setAttribute('aria-label', 'What ' + agentName() + ' should change in the plan');
+  const actions = node('div', 'decision-changes-actions');
+  const cancel = node('button', 'secondary', 'Cancel');
+  const send = node('button', '', 'Send');
+  send.setAttribute('aria-label', 'Send the changes to ' + agentName());
+  const update = () => { send.disabled = !textarea.value.trim(); };
+  const submit = () => {
+    const feedback = textarea.value.trim();
+    if (!feedback) return;
+    post('approval', { requestId, decision: 'decline', feedback });
+  };
+  const dismiss = () => { changeDrafts.delete(item.id); focusedChanges = undefined; close(); };
+  textarea.addEventListener('input', () => { changeDrafts.set(item.id, textarea.value); update(); });
+  textarea.addEventListener('focus', () => { focusedChanges = item.id; });
+  textarea.addEventListener('blur', () => { if (focusedChanges === item.id) focusedChanges = undefined; });
+  textarea.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(); }
+    else if (event.key === 'Enter' && !event.shiftKey && !event.altKey) { event.preventDefault(); submit(); }
+  });
+  cancel.addEventListener('click', dismiss);
+  send.addEventListener('click', submit);
+  update();
+  actions.append(cancel, send);
+  form.append(textarea, actions);
+  return form;
 }
 
 /** A permission request's lines, its paths in logical order like a command's, wrapped so no target is hidden. */

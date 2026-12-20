@@ -71,10 +71,12 @@ export const baselineClientFeatures: readonly string[] = [clientFeature.decision
  * `rewind`: the host takes the `rewind` workspace action, which undoes a turn and every later one at once.
  * `rewindConversation`: the host takes `conversation` on a `rewind`, and takes the agent's conversation back to before
  * the turn too when its agent config lists `capabilities.conversationRewind` (see canRewindConversation).
+ * `planFeedback`: the host takes `feedback` on an `approval.resolve` that declines a plan, and the agent keeps planning
+ * from it; clients offer "Request changes" on a plan only to a host that lists it.
  */
-export const hostFeature = { promptImages: "prompt-images-v1", revertHunk: "revert-hunk-v1", rewind: "rewind-v1", rewindConversation: "rewind-conversation-v1" } as const;
+export const hostFeature = { promptImages: "prompt-images-v1", revertHunk: "revert-hunk-v1", rewind: "rewind-v1", rewindConversation: "rewind-conversation-v1", planFeedback: "plan-feedback-v1" } as const;
 /** Features this host advertises. Later changes add each string with its consumer. */
-export const currentHostFeatures: readonly string[] = [hostFeature.promptImages, hostFeature.revertHunk, hostFeature.rewind, hostFeature.rewindConversation];
+export const currentHostFeatures: readonly string[] = [hostFeature.promptImages, hostFeature.revertHunk, hostFeature.rewind, hostFeature.rewindConversation, hostFeature.planFeedback];
 
 /** What a feature string may look like; anything else is dropped from a hello. */
 export const featurePattern = /^[a-z0-9][a-z0-9.-]{0,63}$/;

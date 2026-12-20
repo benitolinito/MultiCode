@@ -187,9 +187,12 @@ export class SessionGrants {
     return event;
   }
 
-  /** Answer a request as `actorName`; a session scope also grants its command, once the agent took the accept. */
-  async resolve(requestId: string | number, decision: ApprovalDecision, actorName: string, scope?: ApprovalScope): Promise<void> {
-    if (scope !== "session") return this.host.resolveApproval(requestId, decision, { actorName });
+  /**
+   * Answer a request as `actorName`; a session scope also grants its command, once the agent took the accept. `feedback`
+   * goes to the agent with a decline (a plan sent back with changes; the agent refuses it on anything else).
+   */
+  async resolve(requestId: string | number, decision: ApprovalDecision, actorName: string, scope?: ApprovalScope, feedback?: string): Promise<void> {
+    if (scope !== "session") return this.host.resolveApproval(requestId, decision, { actorName, ...(feedback !== undefined ? { feedback } : {}) });
     const id = String(requestId), subject = this.offered.get(id);
     if (decision !== "accept") throw new Error("Only an accept can be for the session.");
     if (!subject) throw new Error("That request can't be allowed for the session.");

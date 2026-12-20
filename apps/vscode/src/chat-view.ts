@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { agentPermissionModes, isApprovalDecision, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, type AgentInputAnswers, type PromptImage, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { agentPermissionModes, isApprovalDecision, maxPlanFeedbackChars, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, type AgentInputAnswers, type PromptImage, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { chatViewStyles } from "./chat-view-styles.js";
@@ -49,7 +49,7 @@ function icon(name: keyof typeof icons): string {
 }
 
 /** An accept's extras: the user allowed a request they couldn't see all of, or allowed it for the session. */
-export type ApproveOptions = { acknowledgeTruncated?: true; scope?: ApprovalScope };
+export type ApproveOptions = { acknowledgeTruncated?: true; scope?: ApprovalScope; feedback?: string };
 
 export interface ChatActions {
   back(): void | Promise<void>;
@@ -256,9 +256,11 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "approval": {
         if ((typeof message.requestId !== "string" && typeof message.requestId !== "number") || !isApprovalDecision(message.decision)) break;
         this.model.approvalSubmitting(message.requestId); this.publish();
-        // Both only mean something on an accept.
+        // Both only mean something on an accept; feedback only on a decline (of a plan, which the host checks).
         const accept = message.decision === "accept";
-        const options: ApproveOptions = { ...(accept && message.acknowledgeTruncated === true ? { acknowledgeTruncated: true } : {}), ...(accept && message.scope === "session" ? { scope: "session" } : {}) };
+        const feedback = message.decision === "decline" && typeof message.feedback === "string" ? message.feedback.trim() : "";
+        if (feedback.length > maxPlanFeedbackChars) { this.model.approvalFailed(message.requestId, `the changes can be at most ${maxPlanFeedbackChars} characters`); this.publish(); break; }
+        const options: ApproveOptions = { ...(accept && message.acknowledgeTruncated === true ? { acknowledgeTruncated: true } : {}), ...(accept && message.scope === "session" ? { scope: "session" } : {}), ...(feedback ? { feedback } : {}) };
         try { await (Object.keys(options).length ? this.actions.approve(message.requestId, message.decision, options) : this.actions.approve(message.requestId, message.decision)); }
         catch (error) { this.model.approvalFailed(message.requestId, error instanceof Error ? error.message : String(error)); this.publish(); }
         break;

@@ -14,7 +14,7 @@ import type { AgentEvent } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ClaudePermissionMode } from "./claude.js";
 import { type BinaryInfo, binaryTestsEnabled, claudeAdapterAgainst, claudeBinary, claudeFloorBinary, claudeLatestBinary, type Cleanup, createTempWorkspace } from "./test-support/binary-agents.js";
-import { type AnthropicScriptEntry, type FakeModelServer, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
+import { type AnthropicScriptEntry, type AnthropicTurn, type FakeModelServer, type RecordedRequest, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
 
 const timeout = 120_000;
 const cleanups: Cleanup[] = [];
@@ -398,6 +398,63 @@ async function noHostMemory(binary: BinaryInfo): Promise<void> {
   expect(new Set([...transcript.matchAll(/"entrypoint":"([^"]+)"/g)].map((match) => match[1]))).toEqual(new Set(["sdk-ts"]));
 }
 
+/**
+ * A plan sent back with the room's feedback (claude.ts claudePlanFeedbackMessage): Claude Code refuses ExitPlanMode
+ * with it as the tool's result and goes on in the same turn, still in plan mode, so the model reads the feedback and
+ * presents a revised plan, which the room is asked about again. The model writes each plan to its plan file first, as
+ * Claude Code has it do (the file it names in its request).
+ */
+async function planSentBackWithFeedback(binary: BinaryInfo): Promise<void> {
+  const feedback = "FEEDBACK-MARKER store the notes in SQLite";
+  const writePlan = (content: string) => (request: RecordedRequest): AnthropicTurn => {
+    const named = /[^"\\\s]*[\\/]plans[\\/][\w.-]+\.md/.exec(JSON.stringify(request.body ?? ""))?.[0];
+    return { content: [{ type: "tool_use", name: "Write", input: { file_path: named ?? "plan-file-not-named.md", content } }] };
+  };
+  const exitPlan: AnthropicTurn = { content: [{ type: "tool_use", name: "ExitPlanMode", input: {} }] };
+  const server = await fakeServer({ anthropic: [
+    writePlan("# Plan\n\n1. Store the notes in JSON files\n"),
+    exitPlan,
+    writePlan("# Plan\n\n1. Store the notes in SQLite\n"),
+    exitPlan,
+    { content: [{ type: "text", text: "I'll keep planning." }] },
+  ] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable, permissionMode: "plan" });
+  cleanups.push(agent.cleanup);
+  const failure = () => `\nevents: ${agent.events.all.map((event) => event.type).join(", ")}\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+  const plans = () => agent.events.all.flatMap((event) => event.type === "approval.requested" && event.request?.kind === "plan" ? [event] : []);
+  const mentioning = (text: string) => server.anthropic.mainRequests().flatMap((request, index) => requestMentions(request, text) ? [index] : []);
+  try {
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text: "Plan a notes store." });
+    const first = await agent.events.waitFor("approval.requested", (event) => event.request?.kind === "plan", 60_000);
+    // Nothing but the plan asked the room: the plan file was the agent's own.
+    expect(agent.events.all.filter((event) => event.type === "approval.requested"), failure()).toEqual([first]);
+    await agent.adapter.resolveApproval(first.requestId, "decline", { actorName: "Ana", feedback });
+    const second = await agent.events.waitFor("approval.requested", (event) => event.request?.kind === "plan" && event.requestId !== first.requestId, 60_000);
+    // The same turn, still planning: the model was asked again with the feedback as ExitPlanMode's result.
+    expect(plans(), failure()).toEqual([first, second]);
+    expect(agent.events.all.filter((event) => event.type === "turn.completed"), failure()).toEqual([]);
+    expect(agent.adapter.configuration().permissionMode, failure()).toBe("plan");
+    expect(mentioning(feedback), failure()).toEqual([2, 3]);
+    expect(mentioning("call ExitPlanMode again"), failure()).toEqual([2, 3]);
+    // A plain decline still only declines.
+    await agent.adapter.resolveApproval(second.requestId, "decline");
+    const completed = await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId, 60_000);
+    expect(completed.status, failure()).toBe("completed");
+    expect(server.anthropic.mainRequests().length, failure()).toBe(5);
+    expect(agent.events.all.filter((event) => event.type === "approval.resolved"), failure()).toEqual([
+      { type: "approval.resolved", requestId: first.requestId, decision: "decline", actorName: "Ana", feedback },
+      { type: "approval.resolved", requestId: second.requestId, decision: "decline" },
+    ]);
+    expect(agent.events.all.filter((event) => event.type === "agent.error"), failure()).toEqual([]);
+    expect(server.unhandled, failure()).toEqual([]);
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}${failure()}`);
+  }
+}
+
 function isolationChecks(binary: () => BinaryInfo): void {
   for (const mode of ["ask", "auto-edit", "plan"] as const) {
     it(`asks the room about read-only shell commands in ${mode} mode`, () => shellCommandsAskTheRoom(binary(), mode, false), timeout);
@@ -427,12 +484,14 @@ function steeringChecks(binary: () => BinaryInfo): void {
 
 describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?? "skipped"})`, () => {
   it("answers a plain prompt", () => plainReply(floor!), timeout);
+  it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(floor!), timeout);
   steeringChecks(() => floor!);
   isolationChecks(() => floor!);
 });
 
 describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.version ?? "skipped"})`, () => {
   it("answers a plain prompt", () => plainReply(latest!), timeout);
+  it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(latest!), timeout);
   steeringChecks(() => latest!);
   isolationChecks(() => latest!);
 });

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startTestHost, testRoomCode, testWelcome } from "../../room-client/src/test-host.js";
-import { productVersion, type RoomParticipant } from "@multicode/protocol";
+import { hostFeature, productVersion, type RoomParticipant } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { createRoomView, reduceRoom } from "@multicode/protocol/room-reducer";
 import { joinRoom, outdatedHint, participantCommand, promptForInvite, promptSubmit } from "./join.js";
@@ -355,6 +355,15 @@ describe("participantCommand approvals", () => {
     expect(approveCommand("/approve 7 accept --everything")).toEqual({ prompt: "/approve 7 accept --everything" });
     expect(approveCommand("/approve 7 accept-session")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" });
     expect(approveCommand("/approve 7 accept-session --partial")).toEqual({ type: "approval.resolve", requestId: 7, decision: "accept", acknowledgeTruncated: true, scope: "session" });
+  });
+
+  it("sends a plan back with changes only to a host that takes them", () => {
+    const view = (features: string[]) => reduceRoom(createRoomView(), { type: "room.welcome", roomId: "r", selfId: "p", participants: [{ id: "p", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "reviewer"] }], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], host: { features } }, 1).view;
+    expect(participantCommand('/approve 7 decline "Use SQLite"', view([hostFeature.planFeedback]))).toEqual({ type: "approval.resolve", requestId: 7, decision: "decline", feedback: "Use SQLite" });
+    // An older host would drop the changes and only decline.
+    expect(participantCommand('/approve 7 decline "Use SQLite"', view([]))).toEqual({ error: "The host runs an older MultiCode that can't take changes to a plan." });
+    expect(participantCommand('/approve 7 decline ""', view([hostFeature.planFeedback]))).toEqual({ error: "Say what to change, or decline the plan without feedback." });
+    expect(participantCommand("/approve 7 decline", view([]))).toEqual({ type: "approval.resolve", requestId: 7, decision: "decline" });
   });
 });
 

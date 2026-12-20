@@ -30,6 +30,28 @@
     }
   },
   {
+    "kind": "approval",
+    "requestId": "plan-1",
+    "digest": "NpG3U4BgobkMTAOpdRFWWfY8_xivIMCJ9m86rhCb_Uk",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "plan-1",
+      "approvalKind": "claude.tool.ExitPlanMode",
+      "details": {
+        "toolName": "ExitPlanMode",
+        "input": {
+          "plan": "1. Read the notes"
+        }
+      },
+      "request": {
+        "kind": "plan",
+        "title": "Approve this plan?",
+        "toolName": "ExitPlanMode",
+        "plan": "1. Read the notes"
+      }
+    }
+  },
+  {
     "kind": "input",
     "requestId": "question-1",
     "digest": "kwybG2Ngnyg_ZvxJXHyZUmFQgOz5ZyQ5a_-PClaZDR0",

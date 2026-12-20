@@ -280,6 +280,54 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("sends a plan back with changes written in the composer, keeping the prompt draft aside", async () => {
+    const { child, instance, lines, clock } = await startHost();
+    instance.stdin.write("half a prompt");
+    await waitFor(() => expect(instance.lastFrame()).toContain("half a prompt"));
+    const plan = (requestId: number) => ({ kind: "room" as const, message: { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Store notes in JSON" } } } } });
+    child.emitUi(plan(9));
+    await waitFor(() => expect(instance.lastFrame()).toContain("3. Request changes…"));
+    expect(instance.lastFrame()).toContain("4. Deny and stop the turn");
+    expect(instance.lastFrame()).toContain("1–4 to choose");
+    clock.advance();
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Request changes: write what to change below."));
+    expect(instance.lastFrame()).toContain("Tell Claude what to change in the plan…");
+    expect(instance.lastFrame()).not.toContain("half a prompt");
+    // Enter with nothing written sends nothing; esc goes back to the choices.
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Write what to change, or press esc"));
+    instance.stdin.write("\u001B");
+    await waitFor(() => expect(instance.lastFrame()).toContain("3. Request changes…"));
+    expect(lines).toEqual([]);
+    clock.advance();
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Request changes: write what to change below."));
+    // Typing a number here writes it, never picks a choice.
+    instance.stdin.write("Use SQLite 2");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Use SQLite 2"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines).toEqual(['/approve 9 decline "Use SQLite 2"']));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 9, decision: "decline", actorName: "Ben", feedback: "Use SQLite 2" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Plan · Ben asked for changes: Use SQLite 2"));
+    // The prompt draft comes back.
+    await waitFor(() => expect(instance.lastFrame()).toContain("half a prompt"));
+
+    // A plan settled elsewhere while changes are being written: they go to the history, not the next prompt.
+    child.emitUi(plan(10));
+    await waitFor(() => expect(instance.lastFrame()).toContain("3. Request changes…"));
+    clock.advance();
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Request changes: write what to change below."));
+    instance.stdin.write("Fewer steps");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Fewer steps"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 10, decision: "accept", actorName: "Ana" } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("The plan was settled before your changes were sent"));
+    expect(instance.lastFrame()).toContain("half a prompt");
+    expect(lines).toEqual(['/approve 9 decline "Use SQLite 2"']);
+    instance.cleanup();
+  });
+
   it("never decides an approval with keys typed as it appears or while typing goes on", async () => {
     const { child, instance, lines, clock } = await startHost();
     const options = [{ id: "accept", decision: "accept", label: "Allow" }, { id: "accept-session", decision: "accept", label: "Allow for this session" }];

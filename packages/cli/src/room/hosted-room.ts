@@ -236,7 +236,7 @@ export class HostedRoom implements HostEngine {
         }
       },
       // The adapter stamps the name only if this call is the one that settles the request. RoomHost checked a scope's offer.
-      onApproval: async (participant, requestId, decision, { scope }) => grants.resolve(requestId, decision, participant.name, scope),
+      onApproval: async (participant, requestId, decision, { scope, feedback }) => grants.resolve(requestId, decision, participant.name, scope, feedback),
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
       onCheckpointRequest: async (participantId, sequence, { windowed, have }) => this.mirror?.bundleFor(participantId, sequence, { windowed, ...(have ? { have } : {}) }),
       onMirrorParticipant: () => this.mirror?.demand(),
@@ -374,7 +374,11 @@ export class HostedRoom implements HostEngine {
   async interrupt(): Promise<void> { this.room.noteHostInterrupt(); await this.adapter.interrupt(); }
   applyWorkspaceAction(action: Parameters<HostEngine["applyWorkspaceAction"]>[0]): ReturnType<HostEngine["applyWorkspaceAction"]> { return this.applyAction(withLastTurn(action, this.turns.undoTarget()?.turnId), this.options.name); }
   changeMode(mode: string): Promise<{ mode: string }> { return changeAgentMode(this.adapter, mode, () => this.publishConfig()); }
-  resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope): Promise<void> { return this.grants.resolve(requestId, decision, this.options.name, scope); }
+  /** `feedback`: the host sends a plan back with changes, counted as their prompt as a participant's is (RoomHost.recordPlanFeedback). */
+  async resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope, feedback?: string): Promise<void> {
+    await this.grants.resolve(requestId, decision, this.options.name, scope, feedback);
+    if (feedback !== undefined) this.room.recordPlanFeedback(this.options.name, feedback);
+  }
   revokeGrants(): number { return this.grants.revokeAll(`${this.options.name} revoked them`); }
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> { return this.adapter.resolveInput(requestId, answers, { actorName: this.options.name }); }
   previewPullRequest(options: Parameters<HostEngine["previewPullRequest"]>[0]): ReturnType<HostEngine["previewPullRequest"]> {

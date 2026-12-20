@@ -182,7 +182,7 @@ export class ChatModel {
         const id = `approval:${fact.requestId}`, current = this.find(id), resolved = approvalOutcome(fact.event), { outcome, reason, actorName } = resolved;
         // A session grant answered a request this window never saw: one line saying whose grant allowed what.
         if (resolved.session && !current) { this.add("system", sessionGrantText(resolved), undefined, at); break; }
-        const approval = current?.approval && (actorName || resolved.session) ? { ...current.approval, ...(actorName ? { actorName } : {}), ...(resolved.session ? { session: true as const } : {}) } : current?.approval;
+        const approval = current?.approval && (actorName || resolved.session || resolved.feedback) ? { ...current.approval, ...(actorName ? { actorName } : {}), ...(resolved.session ? { session: true as const } : {}), ...(resolved.feedback ? { feedback: resolved.feedback } : {}) } : current?.approval;
         this.upsert(at, id, "approval", current?.text ?? `Request ${fact.requestId}`, "Approval", ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome], approval);
         if (outcome === "expired") expire(this.find(id), reason ?? "Withdrawn");
         break;
@@ -299,6 +299,7 @@ export class ChatModel {
       canAttachImages: can(room, "prompter") && Boolean(room.hostFeatures?.includes(hostFeature.promptImages)),
       canRevertHunks: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.revertHunk)),
       canRewind: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.rewind)),
+      canRequestPlanChanges: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.planFeedback)),
       canRewindConversation: canRewindConversation(room),
       canCompact: canCompact(room),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,

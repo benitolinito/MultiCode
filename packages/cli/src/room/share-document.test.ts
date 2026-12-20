@@ -114,6 +114,16 @@ describe("buildShareDocument", () => {
     expect(document.people).toEqual(["Host", "Participant 1", "Participant 2"]);
   });
 
+  it("shows a plan sent back with the changes asked for, redacted and anonymized as a prompt is", () => {
+    const entries = [
+      event({ type: "approval.requested", requestId: 1, approvalKind: "claude.tool.ExitPlanMode", details: {}, request: { kind: "plan", title: "Approve this plan?" } }),
+      event({ type: "approval.resolved", requestId: 1, decision: "decline", actorName: "Grace Hopper", feedback: "Ask Bob; key ghp_0123456789abcdefghijABCDEFGHIJ" }),
+    ];
+    const document = buildShareDocument({ entries, droppedThrough: 0 }, { ...options, host: "Ada Lovelace", anonymize: true, names: ["Ada Lovelace", "Bob", "Grace Hopper"] });
+    expect(document.rows[0]).toMatchObject({ kind: "decision", by: "Participant 1", text: expect.stringMatching(/sent back with changes: Ask Participant 2; key \[REDACTED\]$/) });
+    expect(JSON.stringify(document)).not.toMatch(/grace|bob|ghp_/i);
+  });
+
   it("runs names, the agent's included, through redaction", () => {
     const entries = [entry({ type: "prompt.started", prompt: prompt("hi", "ghp_0123456789abcdefghijABCDEFGHIJ", "p2") })];
     const document = buildShareDocument({ entries, droppedThrough: 0 }, { ...options, agent: "Agent sk-ant-api03-abcdefghijklmnop" });

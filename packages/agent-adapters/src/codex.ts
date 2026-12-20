@@ -24,7 +24,7 @@ import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
-import { type CodexAdapterPolicyState, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, refusedThreadPolicy, sandboxRetryNotice } from "./codex-policy.js";
+import { type CodexAdapterPolicyState, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
 import { type CodexSandboxStatus, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
@@ -1092,6 +1092,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
     const approval = this.pendingApprovals.get(requestId);
     if (!approval) throw new Error(`Approval request ${requestId} is no longer pending`);
+    // Feedback sends a plan back to be revised: refused on anything else, leaving the request open.
+    if (options?.feedback?.trim() && (decision !== "decline" || approval.kind !== codexPlanKind)) throw new Error("Only a plan that is declined can be sent back with changes");
     if (approval.kind === codexPlanKind) { await this.resolvePlan(requestId, decision, options); return; }
     this.write({ id: requestId, result: approvalResponse(approval, decision) });
     // No await since the lookup: of two concurrent calls only this one got here, so only it names its actor.
@@ -1103,7 +1105,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /**
    * The room's answer to a held plan. Accept leaves plan mode for ask, as
    * Claude's ExitPlanMode does, and has Codex implement the plan in the same
-   * room turn; decline ends the turn still in plan mode; cancel ends it as
+   * room turn; decline ends the turn still in plan mode, unless it sends the
+   * plan back with feedback, which Codex revises the plan from in the same
+   * room turn, still in plan mode (as a steer does); cancel ends it as
    * interrupted.
    */
   private async resolvePlan(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
@@ -1111,6 +1115,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Claimed before any await, so of two answers only the first acts.
     this.pendingApprovals.delete(requestId);
     if (held?.requestId !== requestId) return;
+    const feedback = decision === "decline" ? options?.feedback?.trim() : undefined;
+    if (feedback) {
+      this.settlePlan(held, decision, options);
+      await this.continueHeld(held, { promptId: `${held.requestId}:revise`, text: revisePlanText(feedback) });
+      return;
+    }
     if (decision !== "accept") {
       this.settlePlan(held, decision, options);
       this.releaseHeld(decision === "cancel" ? "interrupted" : "completed");
@@ -1129,7 +1139,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Takes the held plan's approval off the open requests and tells the room how it was answered. */
   private settlePlan(held: HeldTurn, decision: ApprovalDecision, options?: ResolveDecisionOptions): void {
     this.pendingApprovals.delete(held.requestId);
-    this.eventQueue.push({ type: "approval.resolved", requestId: held.requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}) });
+    const feedback = decision === "decline" ? options?.feedback?.trim() : undefined;
+    this.eventQueue.push({ type: "approval.resolved", requestId: held.requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}), ...(feedback ? { feedback } : {}) });
   }
 
   /** Ends the held room turn (or one whose continuation Codex has yet to start) with `status`. */

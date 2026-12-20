@@ -278,10 +278,12 @@ export class CollaborationBridge implements vscode.Disposable {
   /**
    * `acknowledgeTruncated`: the user confirmed allowing a request that arrived cut; the host refuses that accept without it.
    * `scope: "session"`: allow the command for the session too, when the request offered it; older hosts do a plain accept.
+   * `feedback`: a declined plan sent back with changes; offered only when the host lists `hostFeature.planFeedback`.
    */
-  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true; scope?: ApprovalScope } = {}): boolean {
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true; scope?: ApprovalScope; feedback?: string } = {}): boolean {
     const acknowledged = decision === "accept" && options.acknowledgeTruncated === true, session = decision === "accept" && options.scope === "session";
-    if (!this.send({ type: "approval.resolve", requestId, decision, ...(acknowledged ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}) })) return false;
+    const feedback = decision === "decline" ? options.feedback?.trim() : undefined;
+    if (!this.send({ type: "approval.resolve", requestId, decision, ...(acknowledged ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}), ...(feedback ? { feedback } : {}) })) return false;
     this.diagnostic("approval.response_sent", { requestId, decision });
     return true;
   }

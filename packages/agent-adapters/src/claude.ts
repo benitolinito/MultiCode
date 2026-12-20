@@ -383,6 +383,16 @@ async function projectSkillShellSetting(cwd: string): Promise<"off" | "unset" | 
 /** The actor a successful resolve stamps on its event; none when the caller named nobody. */
 function actor(options: ResolveDecisionOptions | undefined): { actorName?: string } { return options?.actorName ? { actorName: options.actorName } : {}; }
 
+/**
+ * What Claude's ExitPlanMode is told when the room sends its plan back with `feedback`: the call is refused without
+ * stopping the turn, so Claude reads this as the tool's result and revises the plan, still in plan mode, in the same turn.
+ * The feedback is a reviewer's instructions, at a prompt's trust.
+ */
+export function claudePlanFeedbackMessage(feedback: string, inPlanMode: boolean): string {
+  const revise = inPlanMode ? "Stay in plan mode: revise the plan as they ask" : "Revise the plan as they ask, without starting on it";
+  return `The user wants changes to this plan before it goes ahead, so it was not approved. ${revise}, then call ExitPlanMode again to present the revised plan. The changes they asked for:\n\n${feedback}`;
+}
+
 interface PendingPermission {
   toolName: string;
   input: JsonObject;
@@ -1273,12 +1283,17 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const id = String(requestId);
     const pending = this.pendingPermissions.get(id);
     if (!pending || pending.answered) throw new Error(`Approval request ${id} is no longer pending`);
+    // Feedback sends a plan back to be revised: refused on anything else, leaving the request open.
+    const feedback = options?.feedback?.trim() || undefined;
+    if (feedback !== undefined && (decision !== "decline" || pending.toolName !== "ExitPlanMode")) throw new Error("Only a plan that is declined can be sent back with changes");
     if (decision === "accept" && pending.toolName === "ExitPlanMode" && this.permissionMode === "plan" && this.query) { await this.approvePlan(id, pending, options); return; }
     this.pendingPermissions.delete(id); pending.cleanup();
     if (decision === "accept") pending.resolve({ behavior: "allow", updatedInput: pending.input });
+    // A plan sent back is refused without an interrupt, so Claude goes on in the same turn with the feedback as the tool's result.
+    else if (feedback !== undefined) pending.resolve({ behavior: "deny", message: claudePlanFeedbackMessage(feedback, this.permissionMode === "plan") });
     else pending.resolve({ behavior: "deny", message: decision === "cancel" ? "Turn cancelled by user" : "Tool use declined by user", ...(decision === "cancel" ? { interrupt: true } : {}) });
     // Only the call that took the pending entry above (synchronously, before any await) gets here, so the name is race-free.
-    this.eventQueue.push({ type: "approval.resolved", requestId: id, decision, ...actor(options) });
+    this.eventQueue.push({ type: "approval.resolved", requestId: id, decision, ...actor(options), ...(feedback !== undefined ? { feedback } : {}) });
     if (decision === "cancel") await this.interrupt();
   }
 

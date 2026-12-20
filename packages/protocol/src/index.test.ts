@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { agentModesOf, agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointAckEvery, checkpointChunkBytes, checkpointWindowChunks, maxCheckpointChunks, describeAgentPolicy, describeAgentStatus, describeProjectCommands, maxProjectCommands, projectCommandsOf, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
+import { agentModesOf, agentStatus, agentStatusMaxText, checkRoomServerMessage, checkpointAckEvery, checkpointChunkBytes, checkpointWindowChunks, maxCheckpointChunks, describeAgentPolicy, describeAgentStatus, describeProjectCommands, maxProjectCommands, projectCommandsOf, type AgentConfig, type AgentPolicySummary, isAgentPermissionMode, parseAgentPermissionMode, productVersion, parseApprovalRequestId, roomClientMessageSchema, sessionHelloSchema, hostCommandSchema, maxPlanFeedbackChars, currentHostFeatures, hostFeature, workspaceCheckpointChunkSchema, workspaceCheckpointDescriptorSchema, workspaceDiffSchema } from "./index.js";
 
 describe("room protocol", () => {
   it("preserves numeric approval request IDs across CLI input", () => {
@@ -32,6 +32,13 @@ describe("room protocol", () => {
     expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: "r1", decision: "maybe" }).success).toBe(false);
     expect(roomClientMessageSchema.parse({ type: "approval.resolve", requestId: 91, decision: "accept", scope: "session" })).toEqual({ type: "approval.resolve", requestId: 91, decision: "accept", scope: "session" });
     expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: 91, decision: "accept", scope: "always" }).success).toBe(false);
+    // A plan sent back with changes: trimmed, never empty, at most maxPlanFeedbackChars.
+    expect(roomClientMessageSchema.parse({ type: "approval.resolve", requestId: "p", decision: "decline", feedback: "  Use SQLite\n" })).toEqual({ type: "approval.resolve", requestId: "p", decision: "decline", feedback: "Use SQLite" });
+    expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: "p", decision: "decline", feedback: "   " }).success).toBe(false);
+    expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: "p", decision: "decline", feedback: "x".repeat(maxPlanFeedbackChars) }).success).toBe(true);
+    expect(roomClientMessageSchema.safeParse({ type: "approval.resolve", requestId: "p", decision: "decline", feedback: "x".repeat(maxPlanFeedbackChars + 1) }).success).toBe(false);
+    expect(hostCommandSchema.parse({ type: "approval.resolve", requestId: 3, decision: "decline", feedback: " Fewer steps " })).toEqual({ type: "approval.resolve", requestId: 3, decision: "decline", feedback: "Fewer steps" });
+    expect(currentHostFeatures).toContain(hostFeature.planFeedback);
     expect(roomClientMessageSchema.parse({ type: "input.resolve", requestId: "i1", answers: null })).toEqual({ type: "input.resolve", requestId: "i1", answers: null });
     expect(roomClientMessageSchema.safeParse({ type: "input.resolve", requestId: "i1" }).success).toBe(false);
     expect(roomClientMessageSchema.safeParse({ type: "input.resolve", requestId: "i1", answers: { q: Array(21).fill("a") } }).success).toBe(false);

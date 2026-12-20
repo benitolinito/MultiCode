@@ -414,6 +414,12 @@ export const chatViewStyles = `
     .decision-hints { display: flex; justify-content: flex-end; }
     .decision-hints button.ghost { min-height: 22px; padding: 1px 6px; font-size: 11.5px; }
     .decision-waiting { padding: 0 12px 11px; color: var(--muted); font-size: 12px; }
+    /* "Request changes": the box that sends a plan back, in place of the choices; then what was asked, on the settled card. */
+    .decision-changes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 0 8px 8px; }
+    .decision-changes textarea { width: 100%; min-width: 0; min-height: 60px; resize: vertical; line-height: 1.45; }
+    .decision-changes-actions { display: flex; justify-content: flex-end; gap: 6px; }
+    .decision-changes-actions button { min-height: 24px; padding: 2px 10px; }
+    .decision-feedback { padding-left: 9px; border-left: 2px solid var(--vscode-textBlockQuote-border, var(--line)); color: var(--fg); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
     .question { display: grid; gap: 5px; }
     .question strong { font-weight: 600; }
     .option { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }

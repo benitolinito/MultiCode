@@ -127,6 +127,14 @@ export const codexPlanKind = "codex.plan";
 export const implementPlanText = "Implement the plan.";
 
 /**
+ * What Codex is told when the room sends its plan back with `feedback`: a plan-mode follow-up in the same room turn, so
+ * Codex revises the plan and presents it again. The feedback is a reviewer's instructions, at a prompt's trust.
+ */
+export function revisePlanText(feedback: string): string {
+  return `The user wants changes to the plan before it goes ahead, so it was not approved. Revise the plan as they ask and present the revised plan. The changes they asked for:\n\n${feedback}`;
+}
+
+/**
  * The approval for a plan Codex finished in plan mode. The same details as
  * Claude's ExitPlanMode, which every client already shows as a plan approval.
  */

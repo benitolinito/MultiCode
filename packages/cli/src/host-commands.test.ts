@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseHostCommand, pullRequestHiddenCharactersWarning, reservedCommandNames, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
-import { discardUsage, executeHostCommand, handoffUsage, parseSlashCommand, renderForTerminal, rewindUsage, shareUsage, usageLines, type HostEngine } from "./host-commands.js";
+import { discardUsage, executeHostCommand, handoffUsage, parseSlashCommand, planFeedbackUsage, renderForTerminal, rewindUsage, shareUsage, usageLines, type HostEngine } from "./host-commands.js";
 
 const participant = (id: string, name: string, capabilities: RoomParticipant["capabilities"] = ["viewer"]) => ({ id, name, capabilities }) as RoomParticipant;
 const usage = { usage: [], promptLimit: null };
@@ -58,6 +58,12 @@ describe("parseSlashCommand", () => {
     ["/discard abcdefghijklmnopqrstuv src/my notes.md", { command: { type: "workspace.action", action: { action: "revert-hunk", hunk: "abcdefghijklmnopqrstuv", path: "src/my notes.md" } } }],
     ["/discard src/a.ts", { error: discardUsage }],
     ["/discard", { error: discardUsage }],
+    ['/approve 7 decline "Use SQLite,\\nnot JSON"', { command: { type: "approval.resolve", requestId: 7, decision: "decline", feedback: "Use SQLite,\nnot JSON" } }],
+    ['/approve toolu_1 decline " Fewer steps "', { command: { type: "approval.resolve", requestId: "toolu_1", decision: "decline", feedback: "Fewer steps" } }],
+    ['/approve 7 decline "  "', { error: "Say what to change, or decline the plan without feedback." }],
+    [`/approve 7 decline ${JSON.stringify("x".repeat(4_001))}`, { error: "Say what to change in at most 4000 characters." }],
+    ['/approve 7 decline "unterminated', { prompt: '/approve 7 decline "unterminated' }],
+    ['/approve 7 decline "a" "b"', { error: planFeedbackUsage }],
     ["/discarded is a word", { prompt: "/discarded is a word" }],
     ["/end", { command: { type: "end" } }],
     ["/handoff Grace full", { command: { type: "transfer", participant: "Grace", conversation: "transcript" } }],
@@ -148,6 +154,7 @@ describe("executeHostCommand", () => {
     [{ type: "mode", mode: "plan" }, "changeMode", ["plan"]],
     [{ type: "approval.resolve", requestId: 7, decision: "accept" }, "resolveApproval", [7, "accept"]],
     [{ type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" }, "resolveApproval", [7, "accept", "session"]],
+    [{ type: "approval.resolve", requestId: 7, decision: "decline", feedback: "Use SQLite" }, "resolveApproval", [7, "decline", undefined, "Use SQLite"]],
     [{ type: "revoke-grants" }, "revokeGrants", []],
     [{ type: "input.resolve", requestId: "q1" }, "resolveInput", ["q1", null]],
     [{ type: "capabilities", participantId: "p1", capabilities: ["viewer"] }, "setParticipantCapabilities", ["p1", ["viewer"]]],

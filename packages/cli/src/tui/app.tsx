@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
-import { agentModesOf, canRun, extractInvite, hostFeature, joinInviteEnv, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
+import { agentModesOf, canRun, extractInvite, hostFeature, joinInviteEnv, maxPlanFeedbackChars, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import { append, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
@@ -97,6 +97,9 @@ export function InteractiveCli({
   const [approvalChoice, setApprovalChoice] = useState(1);
   /** The approval whose "allow without seeing all" was pressed once and waits for a second press. */
   const [confirmingApproval, setConfirmingApproval] = useState<string | number | undefined>(undefined);
+  /** The plan whose "Request changes" was chosen: the composer takes the changes, and the prompt draft waits in `stashedDraft`. */
+  const [changesFor, setChangesFor] = useState<string | number | undefined>(undefined);
+  const stashedDraft = useRef<Draft>(emptyDraft);
   // Progress is keyed by the question's request, so a new question starts fresh in the same render
   // that shows it. Resetting in an effect instead dropped keys pressed before the effect ran.
   const [questionState, setQuestionState] = useState<{ requestId?: string | undefined; progress: QuestionProgress }>({ progress: freshProgress });
@@ -142,6 +145,9 @@ export function InteractiveCli({
   const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)).sort((a, b) => Number(b.name === draft.text) - Number(a.name === draft.text)) : [];
   const suggestion = suggestionIndex < matches.length ? suggestionIndex : 0;
   const decisionOpen = Boolean((approval && canApprove) || (pendingQuestion && canPrompt && !freeformAnswer));
+  // A plan can be sent back with changes only to a host that takes them; an older one would drop them and only decline.
+  const offerChanges = Boolean(approval?.isPlan && canApprove && hostOffers(session.room, hostFeature.planFeedback));
+  const writingChanges = Boolean(offerChanges && approval && changesFor === approval.requestId);
 
   // Each approval, and each question of a request, starts fresh and arms its keys in the render where this user can first
   // act on it (an effect ran too late and undid a press made before it). One shown while they couldn't, before they were
@@ -149,7 +155,18 @@ export function InteractiveCli({
   const shownDecision = approval && canApprove ? `approval:${String(approval.requestId)}` : pendingQuestion && canPrompt ? `input:${pendingQuestion.requestId}:${question.index}` : undefined;
   const [armedDecision, setArmedDecision] = useState<string | undefined>(undefined);
   // An approval starts on Deny with no first press, even one the user could act on before (a role taken and given back).
-  if (armedDecision !== shownDecision) { setArmedDecision(shownDecision); setApprovalChoice(1); setConfirmingApproval(undefined); decisionShownAt.current = now(); engaged.current = false; }
+  if (armedDecision !== shownDecision) {
+    setArmedDecision(shownDecision); setApprovalChoice(1); setConfirmingApproval(undefined); decisionShownAt.current = now(); engaged.current = false;
+    // The plan was settled (or this user stopped reviewing) while they wrote changes: the prompt draft comes back, and
+    // what they wrote goes to the history (↑), never into the next prompt by accident.
+    if (changesFor !== undefined) {
+      const written = draft.text.trim();
+      setChangesFor(undefined);
+      setDraft(stashedDraft.current);
+      stashedDraft.current = emptyDraft;
+      if (written) { setHistory((current) => [...current.filter((entry) => entry !== written), written].slice(-100)); setNotice("The plan was settled before your changes were sent: ↑ brings them back."); }
+    }
+  }
   useEffect(() => { setSuggestion(0); }, [draft.text]);
   useEffect(() => {
     const pending = pendingRefill.current, rewind = session.conversationRewind;
@@ -512,6 +529,33 @@ export function InteractiveCli({
     if (!draft.text) draftStartedAt.current = at;
     const swallow = (notice = decisionNotice): void => { engaged.current = false; setNotice(notice); };
 
+    // Writing the changes for a plan sent back: the composer edits them, enter sends them, esc goes back to the choices.
+    if (writingChanges && approval) {
+      const back = (): void => { setChangesFor(undefined); setDraft(stashedDraft.current); stashedDraft.current = emptyDraft; };
+      if (key.escape || (key.ctrl && input === "c")) { back(); return; }
+      if (key.return) {
+        if (key.shift || key.meta) { setDraft(insertText(draft, "\n")); return; }
+        if (draft.cursor > 0 && draft.text[draft.cursor - 1] === "\\") { setDraft({ text: `${draft.text.slice(0, draft.cursor - 1)}\n${draft.text.slice(draft.cursor)}`, cursor: draft.cursor }); return; }
+        const text = draft.text.trim();
+        if (!text) { setNotice("Write what to change, or press esc to go back to the choices."); return; }
+        if (text.length > maxPlanFeedbackChars) { setNotice(`Changes can be at most ${maxPlanFeedbackChars} characters; these are ${text.length}.`); return; }
+        const id = `approval:${String(approval.requestId)}`;
+        if (sentDecisions.current.has(id)) return;
+        sentDecisions.current.add(id);
+        send(`/approve ${String(approval.requestId)} decline ${JSON.stringify(text)}`);
+        back();
+        return;
+      }
+      if ((key.upArrow || key.downArrow) && draft.text.includes("\n")) {
+        const cursor = verticalCursor(draft, key.upArrow ? -1 : 1);
+        if (cursor !== undefined) setDraft({ text: draft.text, cursor });
+        return;
+      }
+      if (key.upArrow || key.downArrow || key.tab) return;
+      applyDraftKey(input, key);
+      return;
+    }
+
     if (key.ctrl && input === "c") {
       if (picker && !decisionOpen) { setPicker(undefined); return; }
       if (draft.text || attachments.length) { setDraft(emptyDraft); setAttachments([]); return; }
@@ -526,12 +570,14 @@ export function InteractiveCli({
 
     if (approval && canApprove) {
       const { partial, unseen } = approvalDisplay(approval, width);
-      const options = approvalOptions(approval, partial, unseen);
+      const options = approvalOptions(approval, partial, unseen, offerChanges);
       const confirming = confirmingApproval === approval.requestId;
       const decide = (index: number): void => {
         const option = options[index];
         const id = `approval:${String(approval.requestId)}`;
         if (!option || sentDecisions.current.has(id)) return;
+        // "Request changes": the composer takes them, with the prompt draft put aside until they are sent or dropped.
+        if (option.changes) { stashedDraft.current = draft; setDraft(emptyDraft); setChangesFor(approval.requestId); setApprovalChoice(1); setNotice(undefined); return; }
         // Allowing what the user hasn't fully seen, or for the whole session, takes a second press of the same choice.
         // A participant also tells the host, which won't take a truncated accept without it; the host's own stdin is
         // trusted and takes no flag.
@@ -681,13 +727,14 @@ export function InteractiveCli({
   if (screen === "join") return <JoinPrompt token={token} error={joinError} cwd={options.cwd} />;
 
   const agent = session.room.agentConfig?.displayName ?? "Agent";
-  const placeholder = freeformAnswer ? "Type your answer…"
+  const placeholder = writingChanges ? `Tell ${agent} what to change in the plan…`
+    : freeformAnswer ? "Type your answer…"
     : !session.room.localRole ? "Starting the room…"
     : !canPrompt ? "Following the room (view only)"
     : attachments.length ? `Say what the image${attachments.length > 1 ? "s are" : " is"} for, or press enter to send…`
     : working ? "Queue another prompt…"
     : `Ask ${agent}…`;
-  const hint = !freeformAnswer && session.room.localRole && width >= placeholder.length + 22 ? "/ for commands" : undefined;
+  const hint = !freeformAnswer && !writingChanges && session.room.localRole && width >= placeholder.length + 22 ? "/ for commands" : undefined;
 
   return (
     <>
@@ -705,17 +752,17 @@ export function InteractiveCli({
               <AgentReply key={message.itemId} text={message.text} width={width - 2} />
             ))}
             <LiveTools tools={session.room.tools} outputs={session.outputs} />
-            {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} /> : null}
+            {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} changes={offerChanges} writing={writingChanges} /> : null}
             {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} width={width - 2} thinking={thinking} /> : null}
             {working && !decisionOpen && plan ? <Box paddingLeft={2}><Result><PlanList items={plan} width={width - 8} /></Result></Box> : null}
             <QueueTray state={session} width={width - 2} />
           </Box>
           {!decisionOpen && picker ? <Box flexDirection="column" paddingX={1}><PickerPanel picker={picker} agent={agent} width={width - 2} /></Box> : null}
-          {!decisionOpen && !picker ? (
+          {writingChanges || (!decisionOpen && !picker) ? (
             <Box flexDirection="column" marginTop={1} paddingX={1}>
-              <Composer draft={draft} placeholder={placeholder} active={canPrompt || freeformAnswer} hint={hint} images={attachments.length} />
-              {matches.length ? <Suggestions commands={matches} selected={suggestion} rows={rows} /> : null}
+              <Composer draft={draft} placeholder={placeholder} active={canPrompt || freeformAnswer || writingChanges} hint={hint} images={writingChanges ? 0 : attachments.length} />
+              {matches.length && !writingChanges ? <Suggestions commands={matches} selected={suggestion} rows={rows} /> : null}
             </Box>
           ) : null}
           <StatusLine state={session} notice={notice} width={width} />

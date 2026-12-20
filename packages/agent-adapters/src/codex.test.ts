@@ -4,7 +4,7 @@ import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type CodexPathContext, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, resolvedPermissions, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
-import { sandboxRetryNotice } from "./codex-policy.js";
+import { revisePlanText, sandboxRetryNotice } from "./codex-policy.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
 import { WindowsCommandLineTooLong } from "./windows-spawn.js";
@@ -357,6 +357,8 @@ describe("normalizeCodexMessage", () => {
     request(7);
     request(8);
     await fake.flush();
+    // Feedback is for a plan only: refused here, and the request stays open.
+    await expect(adapter.resolveApproval(8, "decline", { feedback: "Ask for less" })).rejects.toThrow("Only a plan that is declined");
     await adapter.resolveApproval(7, "accept");
     await adapter.resolveApproval(8, "decline");
     expect([await fake.nextWrite(), await fake.nextWrite()]).toEqual([
@@ -2749,6 +2751,33 @@ describe("Codex plan approval", () => {
       await expect(adapter.resolveApproval("codex-plan:turn_1", "accept")).rejects.toThrow("no longer pending");
       await adapter.stop();
     }
+  });
+
+  it("sends a held plan back with the room's feedback: Codex revises it in the same room turn, still planning", async () => {
+    const { fake, adapter, seen } = await heldPlan();
+    // Feedback only goes with a decline; the plan stays held.
+    await expect(adapter.resolveApproval("codex-plan:turn_1", "accept", { feedback: "Use SQLite" })).rejects.toThrow("Only a plan that is declined");
+    const resolving = adapter.resolveApproval("codex-plan:turn_1", "decline", { actorName: "Grace", feedback: " Use SQLite, not JSON files. " });
+    const params = await serveTurnStart(fake, "turn_2");
+    await resolving;
+    await fake.flush();
+    expect(params).toMatchObject({ input: [{ type: "text", text: revisePlanText("Use SQLite, not JSON files.") }], clientUserMessageId: "codex-plan:turn_1:revise", collaborationMode: { mode: "plan" } });
+    expect(revisePlanText("Use SQLite, not JSON files.")).toMatch(/^The user wants changes to the plan.*Revise the plan.*\n\nUse SQLite, not JSON files\.$/s);
+    expect(adapter.configuration().permissionMode).toBe("plan");
+    expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision: "decline", actorName: "Grace", feedback: "Use SQLite, not JSON files." }]);
+    expect(of(seen, "turn.completed")).toEqual([]);
+
+    // The revised plan is held again, under its own request, in the same room turn.
+    fake.send({ method: "turn/started", params: { threadId: thread, turn: { id: "turn_2" } } });
+    fake.send(planItem("turn_2", "1. Add a SQLite store"));
+    fake.send(completed("turn_2"));
+    await vi.waitFor(() => expect(of(seen, "approval.requested")).toHaveLength(2));
+    expect(of(seen, "approval.requested")[1]).toMatchObject({ requestId: "codex-plan:turn_2", details: { input: { plan: "1. Add a SQLite store" } } });
+    expect(of(seen, "turn.started")).toHaveLength(1);
+    await adapter.resolveApproval("codex-plan:turn_2", "decline");
+    await fake.flush();
+    expect(of(seen, "turn.completed")).toEqual([{ type: "turn.completed", threadId: thread, turnId: "turn_1", status: "completed" }]);
+    await adapter.stop();
   });
 
   it("ends a held turn as interrupted when stopped, without asking Codex", async () => {

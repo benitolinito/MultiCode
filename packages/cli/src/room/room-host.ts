@@ -129,8 +129,12 @@ export interface RoomHostOptions {
   onSteer: (prompt: QueuedPrompt, images?: PromptImage[]) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
   onWorkspaceAction: (participant: RoomParticipant, action: WorkspaceAction) => Promise<void>;
-  /** `scope: "session"`: an accept of a request that offered `accept-session` (checked here), to make a session grant. */
-  onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision, options: { scope?: ApprovalScope }) => Promise<void>;
+  /**
+   * `scope: "session"`: an accept of a request that offered `accept-session` (checked here), to make a session grant.
+   * `feedback`: a decline of a plan approval (checked here) that sends the plan back with changes; counted as the
+   * participant's prompt once the agent has it.
+   */
+  onApproval: (participant: RoomParticipant, requestId: string | number, decision: ApprovalDecision, options: { scope?: ApprovalScope; feedback?: string }) => Promise<void>;
   onInput: (participant: RoomParticipant, requestId: string, answers: AgentInputAnswers | null) => Promise<void>;
   /** A participant asked for the latest checkpoint; answer with `sendWorkspaceCheckpoint`. A rejection is shown to that participant only. */
   onCheckpointRequest: (participantId: string, sequence: number, transfer: { windowed: boolean; have?: string }) => Promise<void> | void;
@@ -269,7 +273,7 @@ export class RoomHost {
    * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
    * out cut, and whether it offered "Allow for this session" (only then may an accept carry that scope).
    */
-  private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true; session?: true }>();
+  private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true; session?: true; plan?: true }>();
   /** When a drop notice last went out, per message type (keyed "<conn>:<type>" for one connection's). */
   private readonly droppedNotices = new Map<string, number>();
   /** Whether prompts may start; see `holdDispatch`. */
@@ -477,11 +481,15 @@ export class RoomHost {
     if (event.type === "turn.started") this.usage.turnStarted(event.turnId, this.activePrompt?.participantName);
     this.trackStatus(event);
     const fitted = fitAgentEvent(event);
-    trackDecisions(this.openDecisions, fitted, (request) => ({
-      digest: decisionDigest(request),
-      ...(request.type === "approval.requested" && request.truncated ? { truncated: true as const } : {}),
-      ...(request.type === "approval.requested" && approvalView(request).sessionOption ? { session: true as const } : {}),
-    }));
+    trackDecisions(this.openDecisions, fitted, (request) => {
+      const view = request.type === "approval.requested" ? approvalView(request) : undefined;
+      return {
+        digest: decisionDigest(request),
+        ...(request.type === "approval.requested" && request.truncated ? { truncated: true as const } : {}),
+        ...(view?.sessionOption ? { session: true as const } : {}),
+        ...(view?.isPlan ? { plan: true as const } : {}),
+      };
+    });
     if (this.openDecisions.size > 500) this.openDecisions.delete(this.openDecisions.keys().next().value as DecisionKey);
     this.broadcast({ type: "agent.event", event: fitted });
     if (event.type === "agent.status" && event.kind === "rate-limited") {
@@ -920,7 +928,12 @@ export class RoomHost {
           fail("Part of this request was too large to show, so allowing it needs a confirmation. Update MultiCode, or deny it.");
           return;
         }
-        void this.options.onApproval(participant, message.requestId, message.decision, session ? { scope: "session" } : {}).catch(failWith(""));
+        // Feedback sends a plan back to be revised; on anything else it would be dropped, so it is refused.
+        const feedback = message.feedback;
+        if (feedback !== undefined && (message.decision !== "decline" || !open?.plan)) { fail("Only a plan that is declined can be sent back with changes."); return; }
+        const author = connection.author;
+        void this.options.onApproval(participant, message.requestId, message.decision, { ...(session ? { scope: "session" as const } : {}), ...(feedback !== undefined ? { feedback } : {}) })
+          .then(() => { if (feedback !== undefined) this.recordPlanFeedback(participant.name, feedback, author); }, failWith(""));
         return;
       }
       case "input.resolve": {
@@ -1143,6 +1156,17 @@ export class RoomHost {
       }
       this.dispatchNext();
     });
+  }
+
+  /**
+   * Counts the changes someone asked for when they sent a plan back, once the agent has them: instructions the agent
+   * works from, like a steer, so they go in the usage and the prompt records (pull request credit) under their name. The
+   * prompt limit never applies, as only the host and reviewers, who are exempt from it, can send a plan back. The turn's
+   * cost stays with whoever's prompt started it. `author`: their git identity, if they shared one.
+   */
+  recordPlanFeedback(name: string, text: string, author?: GitAuthor): void {
+    this.usage.recordPrompt({ participantName: name, text }, author);
+    this.broadcastUsage();
   }
 
   /** Counts a prompt that started (or steered the active turn) against its author. */
