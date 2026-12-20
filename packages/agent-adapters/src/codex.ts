@@ -1114,11 +1114,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const held = this.held;
     // Claimed before any await, so of two answers only the first acts.
     this.pendingApprovals.delete(requestId);
-    if (held?.requestId !== requestId) return;
     const feedback = decision === "decline" ? options?.feedback?.trim() : undefined;
+    // Feedback is counted as a prompt once this resolves, so one that reaches no plan says so.
+    if (held?.requestId !== requestId) {
+      if (feedback) throw new Error("That plan is no longer waiting for an answer.");
+      return;
+    }
     if (feedback) {
       this.settlePlan(held, decision, options);
-      await this.continueHeld(held, { promptId: `${held.requestId}:revise`, text: revisePlanText(feedback) });
+      await this.continueHeld(held, { promptId: `${held.requestId}:revise`, text: revisePlanText(feedback, this.permissionMode === "plan") });
       return;
     }
     if (decision !== "accept") {

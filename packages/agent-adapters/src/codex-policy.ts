@@ -130,8 +130,10 @@ export const implementPlanText = "Implement the plan.";
  * What Codex is told when the room sends its plan back with `feedback`: a plan-mode follow-up in the same room turn, so
  * Codex revises the plan and presents it again. The feedback is a reviewer's instructions, at a prompt's trust.
  */
-export function revisePlanText(feedback: string): string {
-  return `The user wants changes to the plan before it goes ahead, so it was not approved. Revise the plan as they ask and present the revised plan. The changes they asked for:\n\n${feedback}`;
+export function revisePlanText(feedback: string, inPlanMode = true): string {
+  // Outside plan mode (the host left it while the plan waited) nothing else keeps Codex from starting on it.
+  const revise = inPlanMode ? "Revise the plan as they ask" : "Revise the plan as they ask, without starting on it,";
+  return `The user wants changes to the plan before it goes ahead, so it was not approved. ${revise} and present the revised plan. The changes they asked for:\n\n${feedback}`;
 }
 
 /**

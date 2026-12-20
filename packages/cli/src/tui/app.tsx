@@ -146,7 +146,8 @@ export function InteractiveCli({
   const suggestion = suggestionIndex < matches.length ? suggestionIndex : 0;
   const decisionOpen = Boolean((approval && canApprove) || (pendingQuestion && canPrompt && !freeformAnswer));
   // A plan can be sent back with changes only to a host that takes them; an older one would drop them and only decline.
-  const offerChanges = Boolean(approval?.isPlan && canApprove && hostOffers(session.room, hostFeature.planFeedback));
+  // Feedback is instructions to the agent, so it takes the prompter role too (the host refuses it otherwise).
+  const offerChanges = Boolean(approval?.isPlan && canApprove && can(session.room, "prompter") && hostOffers(session.room, hostFeature.planFeedback));
   const writingChanges = Boolean(offerChanges && approval && changesFor === approval.requestId);
 
   // Each approval, and each question of a request, starts fresh and arms its keys in the render where this user can first

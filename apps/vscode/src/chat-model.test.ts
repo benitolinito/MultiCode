@@ -73,6 +73,8 @@ describe("ChatModel", () => {
     expect(offered(reviewer, ["plan-feedback-v1"]).snapshot().canRequestPlanChanges).toBe(true);
     expect(offered(reviewer, []).snapshot().canRequestPlanChanges).toBe(false);
     expect(offered(prompter, ["plan-feedback-v1"]).snapshot().canRequestPlanChanges).toBe(false);
+    // Changes are instructions to the agent, so a reviewer who can't prompt isn't offered them.
+    expect(offered({ ...participant, capabilities: ["viewer", "reviewer"] }, ["plan-feedback-v1"]).snapshot().canRequestPlanChanges).toBe(false);
 
     const model = offered(reviewer, ["plan-feedback-v1"]);
     model.handle({ type: "agent.event", event: { type: "approval.requested", requestId: "plan-1", approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Fix" } } } });

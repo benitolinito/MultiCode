@@ -299,7 +299,8 @@ export class ChatModel {
       canAttachImages: can(room, "prompter") && Boolean(room.hostFeatures?.includes(hostFeature.promptImages)),
       canRevertHunks: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.revertHunk)),
       canRewind: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.rewind)),
-      canRequestPlanChanges: can(room, "reviewer") && Boolean(room.hostFeatures?.includes(hostFeature.planFeedback)),
+      // Feedback is instructions to the agent, so it takes both roles (the host refuses it otherwise).
+      canRequestPlanChanges: can(room, "reviewer") && can(room, "prompter") && Boolean(room.hostFeatures?.includes(hostFeature.planFeedback)),
       canRewindConversation: canRewindConversation(room),
       canCompact: canCompact(room),
       canReturnToStart: this.connection === "idle" && this.timeline.length > 0,

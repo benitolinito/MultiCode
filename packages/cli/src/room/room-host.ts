@@ -931,9 +931,12 @@ export class RoomHost {
         // Feedback sends a plan back to be revised; on anything else it would be dropped, so it is refused.
         const feedback = message.feedback;
         if (feedback !== undefined && (message.decision !== "decline" || !open?.plan)) { fail("Only a plan that is declined can be sent back with changes."); return; }
+        // Feedback is instructions the agent acts on, at a prompt's trust: a reviewer who can't prompt can't send it.
+        if (feedback !== undefined && !can("prompter")) return;
         const author = connection.author;
         void this.options.onApproval(participant, message.requestId, message.decision, { ...(session ? { scope: "session" as const } : {}), ...(feedback !== undefined ? { feedback } : {}) })
-          .then(() => { if (feedback !== undefined) this.recordPlanFeedback(participant.name, feedback, author); }, failWith(""));
+          .then(() => { if (feedback !== undefined) this.recordPlanFeedback(participant.name, feedback, author); })
+          .catch(failWith(""));
         return;
       }
       case "input.resolve": {

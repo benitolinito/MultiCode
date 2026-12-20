@@ -33,7 +33,7 @@ export function participantCommand(text: string, view: RoomView): RoomClientMess
   let match = planFeedbackPattern.exec(text);
   if (match) {
     const feedback = planFeedbackArgument(match[2] as string);
-    return refused("approve") ?? older(hostFeature.planFeedback, "take changes to a plan") ?? ("error" in feedback ? feedback : { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: "decline", feedback: feedback.feedback });
+    return refused("approve") ?? refused("prompt") ?? older(hostFeature.planFeedback, "take changes to a plan") ?? ("error" in feedback ? feedback : { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: "decline", feedback: feedback.feedback });
   }
   match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)(\s+--partial)?$/.exec(text);
   if (match) {

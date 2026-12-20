@@ -2763,6 +2763,9 @@ describe("Codex plan approval", () => {
     await fake.flush();
     expect(params).toMatchObject({ input: [{ type: "text", text: revisePlanText("Use SQLite, not JSON files.") }], clientUserMessageId: "codex-plan:turn_1:revise", collaborationMode: { mode: "plan" } });
     expect(revisePlanText("Use SQLite, not JSON files.")).toMatch(/^The user wants changes to the plan.*Revise the plan.*\n\nUse SQLite, not JSON files\.$/s);
+    expect(revisePlanText("Use SQLite, not JSON files.")).not.toContain("without starting");
+    // Should the host have left plan mode while the plan waited, nothing else keeps Codex from starting on it.
+    expect(revisePlanText("Use SQLite, not JSON files.", false)).toContain("Revise the plan as they ask, without starting on it, and present the revised plan.");
     expect(adapter.configuration().permissionMode).toBe("plan");
     expect(of(seen, "approval.resolved")).toEqual([{ type: "approval.resolved", requestId: "codex-plan:turn_1", decision: "decline", actorName: "Grace", feedback: "Use SQLite, not JSON files." }]);
     expect(of(seen, "turn.completed")).toEqual([]);

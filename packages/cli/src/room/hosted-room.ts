@@ -376,6 +376,7 @@ export class HostedRoom implements HostEngine {
   changeMode(mode: string): Promise<{ mode: string }> { return changeAgentMode(this.adapter, mode, () => this.publishConfig()); }
   /** `feedback`: the host sends a plan back with changes, counted as their prompt as a participant's is (RoomHost.recordPlanFeedback). */
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope, feedback?: string): Promise<void> {
+    if (feedback !== undefined && decision !== "decline") throw new Error("Only a plan that is declined can be sent back with changes.");
     await this.grants.resolve(requestId, decision, this.options.name, scope, feedback);
     if (feedback !== undefined) this.room.recordPlanFeedback(this.options.name, feedback);
   }

@@ -960,6 +960,15 @@ describe("RoomHost over the relay", () => {
     await vi.waitFor(() => expect(room.promptHistory()).toEqual([{ name: "Grace", text: "Use SQLite", author: { name: "Grace Hopper", email: "grace@example.com" } }]));
     expect(room.usageReport().usage).toEqual([{ name: "Grace", prompts: 1, tokens: 0 }]);
 
+    // Changes are instructions to the agent: a reviewer who can't prompt still approves and denies, but can't send them.
+    room.setParticipantCapabilities(welcome.selfId, ["viewer", "reviewer"]);
+    room.publishAgentEvent(plan(3));
+    const third = await shown(3);
+    grace.send({ type: "approval.resolve", requestId: 3, decision: "decline", feedback: "Skip the tests", digest: decisionDigest(third) });
+    expect((await grace.next("room.error")).message).toBe(roleRefusal("prompter"));
+    expect(answered).toHaveLength(1);
+    room.setParticipantCapabilities(welcome.selfId, ["viewer", "prompter", "reviewer"]);
+
     // Changes the agent never took count for nothing.
     refuse = true;
     room.publishAgentEvent(plan(2));
