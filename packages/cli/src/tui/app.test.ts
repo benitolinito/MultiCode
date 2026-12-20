@@ -325,6 +325,21 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("The plan was settled before your changes were sent"));
     expect(instance.lastFrame()).toContain("half a prompt");
     expect(lines).toEqual(['/approve 9 decline "Use SQLite 2"']);
+
+    // The host refuses changes sent: the plan is offered again, and they go to the history.
+    child.emitUi(plan(11));
+    await waitFor(() => expect(instance.lastFrame()).toContain("3. Request changes…"));
+    clock.advance();
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Request changes: write what to change below."));
+    instance.stdin.write("Keep the API");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Keep the API"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(lines.at(-1)).toBe('/approve 11 decline "Keep the API"'));
+    child.emitUi({ kind: "room", message: { type: "room.error", message: "You need the prompter role for that.", decision: { kind: "approval", requestId: 11 } } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("The host didn't take your changes: ↑ brings them back."));
+    expect(instance.lastFrame()).not.toContain("Sending");
+    expect(instance.lastFrame()).toContain("3. Request changes…");
     instance.cleanup();
   });
 

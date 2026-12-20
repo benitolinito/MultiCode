@@ -149,6 +149,13 @@ describe("host message guards", () => {
     expect(decisionDigest(result.message.event)).toBe(before);
   });
 
+  it("takes a room.error that names the answer it refuses, and never drops one over a malformed name", () => {
+    expect(checkRoomServerMessage({ type: "room.error", message: "x", decision: { kind: "approval", requestId: 7 } }).ok).toBe(true);
+    expect(checkRoomServerMessage({ type: "room.error", message: "x", decision: { kind: "input", requestId: "q1" } }).ok).toBe(true);
+    expect(checkRoomServerMessage({ type: "room.error", message: "x", decision: { kind: "vote", requestId: [] } }).ok).toBe(true);
+    expect(checkRoomServerMessage({ type: "room.error", message: "x", decision: "approval-7" }).ok).toBe(true);
+  });
+
   it("passes unknown agent-event types and refuses unknown message types", () => {
     expect(checkRoomServerMessage({ type: "agent.event", event: { type: "agent.future", anything: 1 } }).ok).toBe(true);
     expect(checkRoomServerMessage({ type: "room.future", seq: 3 })).toEqual({ ok: false, type: "room.future", issue: "type" });

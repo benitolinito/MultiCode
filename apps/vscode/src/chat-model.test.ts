@@ -591,6 +591,26 @@ describe("ChatModel", () => {
     expect(model.snapshot().timeline.find((item) => item.id === "approval:91")?.status).toBe("approved");
   });
 
+  it("offers an answer again when the host refuses it, and only the one it names", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    for (const requestId of [1, 2]) model.handle({ type: "agent.event", event: { type: "approval.requested", requestId, approvalKind: "x", details: { command: "ls" } } });
+    model.handle({ type: "agent.event", event: { type: "input.requested", requestId: "q1", toolUseId: "t", questions: [{ id: "a", header: "File", question: "Which?", options: [], multiSelect: false, allowFreeform: true }] } });
+    model.approvalSubmitting(1);
+    model.approvalSubmitting(2);
+    model.inputSubmitting("q1");
+    const status = (id: string) => model.snapshot().timeline.find((item) => item.id === id)?.status;
+    model.handle({ type: "room.error", message: "That request is no longer open, or isn't the one the agent made. Nothing was answered.", decision: { kind: "approval", requestId: 1 } });
+    expect([status("approval:1"), status("approval:2"), status("input:q1")]).toEqual(["pending", "resolving", "resolving"]);
+    model.handle({ type: "room.error", message: "Slow down: too many requests", decision: { kind: "input", requestId: "q1" } });
+    expect(status("input:q1")).toBe("pending");
+    // An older host names none: the answer waits for the room to settle it, as before.
+    model.handle({ type: "room.error", message: "The host is busy" });
+    expect(status("approval:2")).toBe("resolving");
+    expect(model.snapshot().timeline.filter((item) => item.kind === "error").map((item) => item.text)).toHaveLength(3);
+  });
+
   it("marks a card allowed for the session, and shows a grant's answer to an unseen request as one line", () => {
     const model = new ChatModel();
     model.start("host");

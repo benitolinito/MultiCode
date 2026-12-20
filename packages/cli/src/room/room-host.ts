@@ -864,7 +864,9 @@ export class RoomHost {
 
   private handle(conn: number, connection: Extract<Connection, { stage: "admitted" }>, message: RoomClientMessage): void {
     const participant = connection.participant;
-    const fail = (text: string) => this.sendTo(conn, { type: "room.error", message: text });
+    // Any refusal of an answer names it, so the client offers it again rather than showing it as being sent.
+    const decision = message.type === "approval.resolve" ? { kind: "approval" as const, requestId: message.requestId } : message.type === "input.resolve" ? { kind: "input" as const, requestId: message.requestId } : undefined;
+    const fail = (text: string) => this.sendTo(conn, { type: "room.error", message: text, ...(decision ? { decision } : {}) });
     const failWith = (prefix: string) => (error: unknown) => fail(`${prefix}${error instanceof Error ? error.message : String(error)}`);
     const can = (capability: "prompter" | "reviewer") => {
       if (participant.capabilities.includes(capability)) return true;

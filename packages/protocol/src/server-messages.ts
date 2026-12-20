@@ -144,7 +144,8 @@ export const roomServerMessageGuards: Record<RoomServerMessage["type"], z.ZodTyp
   "workspace.checkpoint.chunk": message({ chunk: workspaceCheckpointChunkSchema.loose() }),
   "workspace.checkpoint.complete": message({}),
   "collab.event": message({ event: collabEvent }),
-  "room.error": message({ message: text, fatal: z.boolean().optional(), code: z.number().int().optional() }),
+  // A malformed `decision` is dropped, never the error with it.
+  "room.error": message({ message: text, fatal: z.boolean().optional(), code: z.number().int().optional(), decision: z.looseObject({ kind: z.enum(["approval", "input"]), requestId: z.union([z.string(), z.number()]) }).optional().catch(undefined).optional() }),
   // Handed only to the client that can take the room over, which reads every field (see transfer.ts).
   "room.transfer.offer": message({
     offer: z.looseObject({

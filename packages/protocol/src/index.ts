@@ -713,7 +713,8 @@ export type RoomServerMessage = { seq?: number } & (
   | { type: "collab.event"; event: CollaborationEvent }
   | { type: "participant.synced"; participantId: string; sequence: number; commit: string }
   /** `code` (close-code table) is additive: hosts before it send none, and clients before it read only `fatal`. */
-  | { type: "room.error"; message: string; fatal?: boolean; code?: number }
+  /** `decision`: the answer this refuses, which the client can offer again (hosts from 0.7.3; older ones leave it out). */
+  | { type: "room.error"; message: string; fatal?: boolean; code?: number; decision?: { kind: "approval" | "input"; requestId: string | number } }
   /**
    * A room handoff (see transfer.ts), sent only on the target's own channel and only to a client that lists
    * `clientFeature.hostTransfer`, so no other client ever receives one.
