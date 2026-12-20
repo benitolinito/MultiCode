@@ -82,7 +82,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q bubblewrap socat
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.apparmor_restrict_unprivileged_unconfined=0
+          sysctl kernel.unprivileged_userns_clone user.max_user_namespaces 2>/dev/null || true
+          unshare --user --map-root-user true && echo 'unprivileged user namespaces: ok'
 
       - name: Install the newest ${{ matrix.agent }} CLI
         env:
