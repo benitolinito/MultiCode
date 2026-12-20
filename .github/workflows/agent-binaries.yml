@@ -1,0 +1,100 @@
+name: Agent binaries
+
+# The adapter tests that drive a real `claude` or `codex` binary against a
+# local fake model server (claude.binary, claude.live, claude-sandbox.live,
+# codex.binary, codex-sandbox.live). They need no secrets and cost no API
+# spend, but they are skipped in the main test run, which once let a change
+# break them unnoticed and let a Claude Code release change plan mode without
+# a failing test. Here they run on every change to the adapters, against the
+# newest CLIs and, for Claude, the Agent SDK's bundled floor binary too, and
+# nightly, so a new agent release that breaks MultiCode shows up within a day.
+#
+# Not a release gate: a new agent release can turn this red without any change
+# here. Scheduled workflows run only from the default branch.
+
+on:
+  pull_request:
+    paths:
+      - "packages/agent-adapters/**"
+      - "packages/protocol/**"
+      - "package-lock.json"
+      - ".github/workflows/agent-binaries.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/agent-adapters/**"
+      - "packages/protocol/**"
+      - "package-lock.json"
+      - ".github/workflows/agent-binaries.yml"
+  schedule:
+    - cron: "30 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-binaries-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  binaries:
+    name: ${{ matrix.agent }} binary tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        agent: [claude, codex]
+    env:
+      NO_COLOR: "1"
+      MULTICODE_BINARY_TESTS: "1"
+      MULTICODE_LIVE_CLAUDE: "1"
+      MULTICODE_LIVE_SANDBOX: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # Packages resolve each other through dist.
+      - name: Build
+        run: npm run typecheck
+
+      # Claude Code's shell sandbox needs these on Linux; where it still can't
+      # start, the sandbox tests skip themselves.
+      - name: Install sandbox tools (Linux)
+        if: runner.os == 'Linux' && matrix.agent == 'claude'
+        run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap socat
+
+      - name: Install the newest ${{ matrix.agent }} CLI
+        env:
+          AGENT: ${{ matrix.agent }}
+        run: |
+          case "$AGENT" in
+            claude) npm i -g --no-audit --no-fund @anthropic-ai/claude-code@latest && claude --version ;;
+            codex) npm i -g --no-audit --no-fund @openai/codex@latest && codex --version ;;
+          esac
+
+      - name: Run the binary tests
+        env:
+          AGENT: ${{ matrix.agent }}
+        run: |
+          case "$AGENT" in
+            claude) files="claude.binary claude.live claude-sandbox.live" ;;
+            codex) files="codex.binary codex-sandbox.live" ;;
+          esac
+          paths=()
+          for file in $files; do paths+=("packages/agent-adapters/src/$file.test.ts"); done
+          npx vitest run "${paths[@]}"
