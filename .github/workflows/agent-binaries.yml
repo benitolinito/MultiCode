@@ -72,11 +72,17 @@ jobs:
       - name: Build
         run: npm run typecheck
 
-      # Claude Code's shell sandbox needs these on Linux; where it still can't
-      # start, the sandbox tests skip themselves.
-      - name: Install sandbox tools (Linux)
-        if: runner.os == 'Linux' && matrix.agent == 'claude'
-        run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap socat
+      # Claude Code's shell sandbox needs bubblewrap and socat on Linux, and
+      # both agents' Linux sandboxes need unprivileged user namespaces, which
+      # Ubuntu 24.04's AppArmor restricts by default ("nested userns is
+      # capability-restricted"). Users' machines are often set up the same
+      # way; MultiCode then reports the sandbox as partial, which the tests
+      # check elsewhere.
+      - name: Set up the agents' Linux sandboxes
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Install the newest ${{ matrix.agent }} CLI
         env:
