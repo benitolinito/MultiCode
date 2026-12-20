@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- In a Claude room with the shell sandbox and allowed domains, node tools and `fetch` now reach those domains: MultiCode tells node to use Claude Code's sandbox proxy, which it ignored before. The docs also note that on macOS a sandboxed `curl` can fail to verify some https sites (curl error 60).
+
 ## 0.7.1
 
 - Plan mode in a Claude room works with Claude Code 2.1.353 and later, which shows the plan from the plan file Claude writes rather than from its request to leave plan mode: in plan mode the agent may now write, read and change that conversation's plan file in Claude Code's plans folder, also after the room resumes, and the room sees that plan when asked to approve it. Every other file there stays out of reach.

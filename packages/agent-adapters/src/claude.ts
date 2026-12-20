@@ -582,6 +582,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // The SDK sets sdk-ts only when the variable is unset, so a host started from another Claude Code's shell would
       // pass that one's entrypoint on, and Claude Code changes some behaviour by entrypoint.
       CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
+      // A sandbox that lets commands reach the host's allowed domains does it through Claude Code's proxy, which
+      // node's fetch ignores unless told: without this, node tools in the room can't reach those domains at all.
+      // Commands outside the sandbox get no proxy from Claude Code, so it changes nothing for them.
+      ...(this.sandbox !== "off" && this.sandboxDomains.length ? { NODE_USE_ENV_PROXY: "1" } : {}),
     };
     const sdkOptions: Options = {
       cwd: this.cwd,
