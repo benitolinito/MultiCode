@@ -12,6 +12,7 @@ import { createRoom, endRoom, hostRoom } from "./host.js";
 import { handoffConversationChoice, parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, shareExportLines, usageLines } from "./host-commands.js";
 import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } from "./host-options.js";
 import { joinRoom } from "./join.js";
+import { receiveHandoff } from "./receive-handoff.js";
 import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
 import { defaultShareDirectory } from "./room/share-html.js";
@@ -90,6 +91,11 @@ program
   .option("--bootstrap-only", "validate the room and hand the connection to another client")
   .option("--no-credit", "don't share your git name and email with the host for co-author credit")
   .action(joinRoom);
+
+program
+  .command("receive-handoff", { hidden: true })
+  .description("Take over a room offered to a client that holds the room connection itself (the VS Code extension), in the current checkout; JSON lines on stdin and stdout")
+  .action(() => receiveHandoff({ input: process.stdin, output: (line) => process.stdout.write(`${JSON.stringify(line)}\n`), cwd: process.cwd() }));
 
 program
   .command("cleanup")

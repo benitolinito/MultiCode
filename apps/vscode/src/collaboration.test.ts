@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostSession, productVersion, roomContentKeys, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
+import { HostSession, productVersion, rejoinPublicKey, roomContentKeys, verifiedRejoinKey, type RoomServerMessage, type WorkspaceCheckpointDescriptor } from "@multicode/protocol";
 import { createMirrorBundle, createMirrorCommit, createWorkspaceCheckpoint, encryptWorkspaceCheckpointBundle } from "@multicode/workspace";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { startTestHost, testRoomCode as code, testWelcome } from "../../../packages/room-client/src/test-host.js";
@@ -49,7 +49,7 @@ vi.mock("vscode", () => {
 });
 
 // Imported after the mock so the bridge sees the stubbed `vscode` module.
-import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
+import { CollaborationBridge, type SynchronizedWorkspace, type TransferServerMessage } from "./collaboration.js";
 
 // These waits cover git and render work that can exceed vi.waitFor's 1 s default on a busy machine or CI runner.
 const waitFor = <T>(callback: () => T | Promise<T>): Promise<T> => vi.waitFor(callback, { timeout: 10_000 });
@@ -188,6 +188,46 @@ describe("CollaborationBridge", () => {
     expect(helloCapabilities(1)).toContain("workspace-mirror-v1");
     host.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: checkpoint(2) });
     await waitFor(() => expect(host.received).toContainEqual({ type: "workspace.checkpoint.request", sequence: 2, windowed: true }));
+  });
+
+  it("says it can take the room over only when asked, and keeps the room's handoff messages out of the chat", async () => {
+    const acceptHello = vi.spyOn(HostSession.prototype, "acceptHello");
+    cleanups.push(() => acceptHello.mockRestore());
+    const host = await startHost();
+    const messages: RoomServerMessage[] = [];
+    const transfers: TransferServerMessage[] = [];
+    const bridge = new CollaborationBridge((message) => messages.push(message), undefined, undefined, undefined, undefined, undefined, (message) => transfers.push(message));
+    cleanups.push(() => bridge.dispose(), host.close);
+    const cancelled = { type: "room.transfer.cancelled", transferId: "t".repeat(22), reason: "The host cancelled the handoff" } as const;
+
+    bridge.connect(host.url, `${code}.${secret}`, "Grace");
+    await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(1));
+    expect(host.hellos[0]?.client?.features).not.toContain("host-transfer-v1");
+    expect(bridge.transferIdentity).toBeUndefined();
+    host.sendToLatest(cancelled);
+    host.sendToLatest({ type: "room.error", message: "after" });
+    await waitFor(() => expect(messages.some((message) => message.type === "room.error")).toBe(true));
+    expect(transfers).toEqual([]);
+    expect(messages.some((message) => message.type.startsWith("room.transfer."))).toBe(false);
+
+    // A participant's window: the feature, and the key its handoff answer is signed with is the one it was admitted under.
+    bridge.connect(host.url, `${code}.${secret}`, "Grace", { hostTransfer: true });
+    await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
+    expect(host.hellos[1]?.client?.features).toContain("host-transfer-v1");
+    const identity = bridge.transferIdentity;
+    expect(identity?.code).toBe(code);
+    expect(verifiedRejoinKey(host.hellos[1]!)).toBe(rejoinPublicKey(identity!.identity));
+    host.sendToLatest(cancelled);
+    await waitFor(() => expect(transfers).toEqual([cancelled]));
+    expect(messages.some((message) => message.type.startsWith("room.transfer."))).toBe(false);
+    expect(bridge.sendTransfer({ type: "room.transfer.failed", transferId: "t".repeat(22), reason: "Stopped" })).toBe(true);
+    expect(bridge.sendTransfer({ type: "agent.interrupt.request" })).toBe(false);
+    await waitFor(() => expect(host.received).toEqual([{ type: "room.transfer.failed", transferId: "t".repeat(22), reason: "Stopped" }]));
+
+    // A viewer never takes a room over.
+    bridge.connect(host.url, `${code}.${secret}`, "Grace", { role: "viewer", hostTransfer: true });
+    await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(3));
+    expect(host.hellos[2]?.client?.features).not.toContain("host-transfer-v1");
   });
 
   it("stops with a clear error when the invite's secret is wrong", async () => {

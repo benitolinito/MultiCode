@@ -53,7 +53,7 @@ const actions: ChatActions = {
   openOutput: () => undefined,
   reviewChanges: () => undefined,
   openChangedFile: () => undefined,
-  openWorkspaceFile: () => undefined, openPullRequest: () => undefined, setPromptLimit: () => undefined, setSpendLimit: () => undefined,
+  openWorkspaceFile: () => undefined, openPullRequest: () => undefined, setPromptLimit: () => undefined, setSpendLimit: () => undefined, handOff: () => undefined, cancelHandoff: () => undefined, acceptHandoff: () => undefined, declineHandoff: () => undefined,
 };
 
 describe("MultiCodeChatView", () => {
@@ -97,6 +97,29 @@ describe("MultiCodeChatView", () => {
     await receive({ type: "approval", requestId: 14, decision: "accept", scope: "forever" });
     expect(approve.mock.calls).toEqual([[7, "accept", { acknowledgeTruncated: true }], [8, "accept"], [9, "decline"], [10, "accept"],
       [11, "accept", { scope: "session" }], [12, "accept", { acknowledgeTruncated: true, scope: "session" }], [13, "decline"], [14, "accept"]]);
+  });
+
+  it("hands the room to the People panel's connections only when they look like ids, and shows a handoff to the side it concerns", async () => {
+    const handOff = vi.fn();
+    const posted: Array<{ type: string; state?: Record<string, unknown> }> = [];
+    const view = new MultiCodeChatView({} as never, { ...actions, handOff });
+    (view as unknown as { view: unknown }).view = { webview: { postMessage: (message: never) => { posted.push(JSON.parse(JSON.stringify(message))); return Promise.resolve(true); } } };
+    const receive = (view as unknown as { receive(message: unknown): Promise<void> }).receive.bind(view);
+    await receive({ type: "handOff", participantIds: ["grace", 7, " "] });
+    await receive({ type: "handOff" });
+    expect(handOff.mock.calls).toEqual([[["grace"]], []]);
+
+    const latest = () => posted.filter((message) => message.type === "state").at(-1)?.state;
+    view.start("host");
+    view.setHandoff({ handoffTo: "Grace", handoffOffer: { from: "Ada", lines: ["x"] } });
+    expect(latest()).toMatchObject({ handoffTo: "Grace" });
+    expect(latest()).not.toHaveProperty("handoffOffer");
+    view.start("join");
+    expect(latest()).not.toHaveProperty("handoffTo");
+    view.setHandoff({ handoffOffer: { from: "Ada", lines: ["x"] } });
+    expect(latest()).toMatchObject({ handoffOffer: { from: "Ada", lines: ["x"] } });
+    view.stopped();
+    expect(latest()).not.toHaveProperty("handoffOffer");
   });
 
   it("reports a failed host action and resets the approval-mode picker", async () => {

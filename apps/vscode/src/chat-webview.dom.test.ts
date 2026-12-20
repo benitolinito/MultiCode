@@ -200,6 +200,10 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     openPullRequest: () => undefined,
     setPromptLimit: () => undefined,
     setSpendLimit: () => undefined,
+    handOff: () => undefined,
+    cancelHandoff: () => undefined,
+    acceptHandoff: () => undefined,
+    declineHandoff: () => undefined,
     openChangedFile: () => undefined,
     openWorkspaceFile: () => undefined,
   };
@@ -1204,7 +1208,7 @@ describe("slash menu", () => {
     const m = await mountRoom();
     await type("/");
     expect(byId("commands").hidden).toBe(false);
-    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Spending cap", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Save transcript", "Invite", "Revoke session approvals", "Show logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Spending cap", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Save transcript", "Hand off room", "Invite", "Revoke session approvals", "Show logs"]);
     await type("/pr");
     expect(menuLabels("commands")[0]).toBe("Open pull request");
     await key(byId("prompt"), "Escape");
@@ -1448,5 +1452,54 @@ describe("usage and context", () => {
     await key(byId("prompt"), "Enter");
     const context = $$(".usage-row.total", byId("usagePanel")).find((row) => text($(".usage-name", row)) === "Context")!;
     expect(text($(".usage-value", context))).toBe("1.5k of 2k tokens (75%)");
+  });
+});
+
+describe("room handoff", () => {
+  it("lets the host hand the room off from the / menu and a person's row, and cancel it while it is under way", async () => {
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
+    await type("/hand");
+    expect(menuLabels("commands")).toEqual(["Hand off room"]);
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.handOff).toHaveBeenCalledExactlyOnceWith();
+    expect(m.actions.submit).not.toHaveBeenCalled();
+
+    await click(byId("people"));
+    const rows = $$(".person", byId("peoplePanel"));
+    // Not to yourself, the host.
+    expect($$("button.person-handoff", rows[0]!)).toHaveLength(0);
+    await click(buttonByText("Hand off…", rows[1]!));
+    expect(m.actions.handOff).toHaveBeenLastCalledWith(["grace"]);
+    expect(byId("peoplePanel").hidden).toBe(true);
+
+    m.view.setHandoff({ handoffTo: "Grace" });
+    await settle();
+    await type("/hand");
+    expect(menuLabels("commands")).toEqual(["Cancel handoff"]);
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.cancelHandoff).toHaveBeenCalledOnce();
+    await click(byId("people"));
+    expect($$("button.person-handoff", byId("peoplePanel"))).toHaveLength(0);
+  });
+
+  it("offers a participant Accept and Decline only while someone offers them the room", async () => {
+    const m = await mountRoom({ self: prompterPerson });
+    await type("/");
+    expect(menuLabels("commands")).not.toContain("Hand off room");
+    expect(menuLabels("commands")).not.toContain("Accept handoff");
+    await key(byId("prompt"), "Escape");
+    m.view.setHandoff({ handoffOffer: { from: "Ada", lines: ["Ada offers to hand you this room."] } });
+    await settle();
+    await type("/handoff");
+    expect(menuLabels("commands")).toEqual(["Accept handoff", "Decline handoff"]);
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.acceptHandoff).toHaveBeenCalledOnce();
+    await type("/decline");
+    await key(byId("prompt"), "Enter");
+    expect(m.actions.declineHandoff).toHaveBeenCalledOnce();
+    m.view.setHandoff({});
+    await settle();
+    await type("/");
+    expect(menuLabels("commands")).not.toContain("Accept handoff");
   });
 });

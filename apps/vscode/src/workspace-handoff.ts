@@ -36,6 +36,12 @@ export interface WorkspaceHandoff {
   roomLabel: string;
   roomId?: string;
   updatedAt: number;
+  /**
+   * Host mode only: the room was just handed to this person from another machine, and this window opens the checkout
+   * it arrived in to carry it on. It resumes with the room's own settings (see MultiCodeController.resumeHostedRoom);
+   * the record the resumed room saves leaves this out.
+   */
+  handedOver?: true;
 }
 
 export function workspaceHandoffId(workspace: string): string {
@@ -64,7 +70,7 @@ function nonEmptyString(value: unknown): value is string {
  */
 export function parseWorkspaceHandoff(raw: unknown): WorkspaceHandoff | undefined {
   if (!isRecord(raw)) return undefined;
-  const { workspace, relay, name, role, mode, provider, roomLabel, roomId, updatedAt, ...unknownFields } = raw;
+  const { workspace, relay, name, role, mode, provider, roomLabel, roomId, updatedAt, handedOver, ...unknownFields } = raw;
   if (!nonEmptyString(workspace)) return undefined;
   if (mode !== "host" && mode !== "join") return undefined;
   // A NaN age would read as neither stale nor recent and resume without asking.
@@ -81,6 +87,7 @@ export function parseWorkspaceHandoff(raw: unknown): WorkspaceHandoff | undefine
     roomLabel: typeof roomLabel === "string" ? roomLabel : "",
     ...(typeof roomId === "string" ? { roomId } : {}),
     updatedAt,
+    ...(handedOver === true && mode === "host" ? { handedOver: true as const } : {}),
   };
 }
 
@@ -119,6 +126,7 @@ interface WorkspaceHandoffInput {
   roomLabel: string;
   roomId: string | undefined;
   now: number;
+  handedOver?: true;
 }
 
 /** The record persisted when a session connects. Same fields, in the same order, as v0.4.18 wrote. */
@@ -133,6 +141,7 @@ export function buildWorkspaceHandoff(input: WorkspaceHandoffInput): WorkspaceHa
     roomLabel: input.roomLabel,
     ...(input.roomId ? { roomId: input.roomId } : {}),
     updatedAt: input.now,
+    ...(input.handedOver && input.mode === "host" ? { handedOver: true as const } : {}),
   };
 }
 

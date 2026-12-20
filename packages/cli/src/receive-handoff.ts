@@ -1,0 +1,93 @@
+/**
+ * `multicode receive-handoff` (hidden): the new host's side of a room handoff for a client that holds the room
+ * connection itself, the VS Code extension. See `HandoffReceiveInput` in the protocol for the lines both ways. The
+ * handoff itself is `multicode join`'s: the same TransferReceiver answers and gathers it, and the same HandoffTarget
+ * checks this checkout and puts the room in place, saved as paused, for `multicode host --resume --resume-room-only`.
+ */
+import { createPrivateKey, createPublicKey } from "node:crypto";
+import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
+import type { HandoffReceiveInput, HandoffReceiveOutput, RejoinIdentity } from "@multicode/protocol";
+import { conversationLine, HandoffTarget } from "./room/transfer-package.js";
+import { TransferReceiver, isTransferServerMessage } from "./room/transfer-receiver.js";
+import { RoomStateStore } from "./room/room-state.js";
+
+/** The rejoin key pair from its private half, as the client sends it: PKCS#8 DER, base64url. */
+export function identityFrom(privateKey: string): RejoinIdentity {
+  const key = createPrivateKey({ key: Buffer.from(privateKey, "base64url"), format: "der", type: "pkcs8" });
+  if (key.asymmetricKeyType !== "ed25519") throw new Error("The handoff's rejoin key is not an Ed25519 key");
+  return { privateKey: key, publicKey: createPublicKey(key) };
+}
+
+/**
+ * Runs one handoff from `input`'s lines, writing `output`'s, in `cwd`. Resolves once it has ended (the `end` line, or
+ * `refused` when this checkout can't take the room), or when `input` closes before then, which fails the handoff.
+ */
+export async function receiveHandoff(options: {
+  input: Readable;
+  output: (line: HandoffReceiveOutput) => void;
+  cwd: string;
+  /** For tests: where the room is saved and its session kept (~/.multicode), and the Claude transcript install. */
+  store?: RoomStateStore;
+  dataDirectory?: string;
+  install?: ConstructorParameters<typeof HandoffTarget>[0]["install"];
+}): Promise<void> {
+  const { output } = options;
+  let ended = false;
+  let resolve: () => void = () => undefined;
+  const finished = new Promise<void>((settle) => { resolve = settle; });
+  const finish = () => { ended = true; resolve(); };
+  let receiver: TransferReceiver | undefined;
+  const lines = createInterface({ input: options.input, crlfDelay: Infinity });
+
+  const start = (line: Extract<HandoffReceiveInput, { kind: "start" }>): void => {
+    const target = new HandoffTarget({ code: line.code, cwd: options.cwd, name: line.name, store: options.store ?? new RoomStateStore(), ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}), ...(options.install ? { install: options.install } : {}) });
+    const created: TransferReceiver = receiver = new TransferReceiver({
+      code: line.code,
+      identity: identityFrom(line.identity),
+      // The client sends it on its connection; one that can't says so with a `fail` line.
+      send: (message) => { output({ kind: "send", message }); return true; },
+      onOffer: (offer) => void target.refusal(offer).then((refusal) => {
+        if (ended) return;
+        // Not declined: the person picked this folder, and may pick another for the same offer.
+        if (refusal) { output({ kind: "refused", reason: refusal }); finish(); return; }
+        created.accept();
+      }),
+      applyPackage: (offer, plaintext) => target.applyPackage(offer, plaintext),
+      applyCommit: (offer, plaintext) => target.applyCommit(offer, plaintext),
+      onProgress: (phase, received, total) => output({ kind: "progress", phase, received, total }),
+      onEnd: (outcome) => {
+        const adopted = target.adopted;
+        if (outcome.outcome === "hosting") output({ kind: "end", outcome: "hosting", branch: adopted?.branch ?? "", conversation: adopted ? conversationLine(adopted.conversation, adopted.transcript) : "" });
+        else output({ kind: "end", outcome: outcome.outcome, reason: outcome.reason });
+        finish();
+      },
+    });
+    created.receive({ type: "room.transfer.offer", offer: line.offer });
+    // An offer already expired by this machine's clock was declined on the spot, without asking anything.
+    if (!created.active) { output({ kind: "end", outcome: "failed", reason: "The offer had already expired by this machine's clock. Check both clocks, then ask for the room again." }); finish(); }
+  };
+
+  lines.on("line", (text) => {
+    if (ended) return;
+    let line: HandoffReceiveInput;
+    try { line = JSON.parse(text) as HandoffReceiveInput; } catch { return; }
+    try {
+      if (line.kind === "start" && !receiver) start(line);
+      else if (line.kind === "message" && receiver && isTransferServerMessage(line.message)) receiver.receive(line.message);
+      else if (line.kind === "fail") { receiver?.fail(String(line.reason)); if (!receiver?.active) finish(); }
+    } catch (error) {
+      output({ kind: "end", outcome: "failed", reason: error instanceof Error ? error.message : String(error) });
+      finish();
+    }
+  });
+  // The client went away: give up on the handoff, telling the host if the message can still get there. Putting the
+  // room in place finishes either way (see TransferReceiver.fail), so this ends once it has.
+  lines.once("close", () => {
+    if (ended) return;
+    receiver?.fail("The window taking the room over closed");
+    if (!receiver?.active) finish();
+  });
+  await finished;
+  lines.close();
+}

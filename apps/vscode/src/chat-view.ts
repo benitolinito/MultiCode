@@ -86,6 +86,11 @@ export interface ChatActions {
   openPullRequest(): void | Promise<void>;
   setPromptLimit(): void | Promise<void>;
   setSpendLimit(): void | Promise<void>;
+  /** `participantIds`: one person's connections, from the People panel; none to pick from everyone. */
+  handOff(participantIds?: string[]): void | Promise<void>;
+  cancelHandoff(): void | Promise<void>;
+  acceptHandoff(): void | Promise<void>;
+  declineHandoff(): void | Promise<void>;
   openChangedFile(file: string): void | Promise<void>;
   openWorkspaceFile(reference: string): void | Promise<void>;
 }
@@ -99,6 +104,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private pendingMention: string | undefined;
   /** Who pays for the room this window hosts. */
   private billing: ChatSnapshot["billing"];
+  /** A handoff this window is part of, as the extension tracks it (see `setHandoff`). */
+  private handoff: Pick<ChatSnapshot, "handoffTo" | "handoffOffer"> = {};
   /** A rewound prompt to put back in the message box once the room says the agent forgot its turn. */
   private pendingRefill: { turnId: string; text: string } | undefined;
   /** HTML rendered for the retained timeline, by item and part, with the source it came from. */
@@ -122,12 +129,16 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   /** `billing`: who pays for a hosted room's prompts, shown to the host. */
-  start(mode: "host" | "join", roomLabel?: string, billing?: ChatSnapshot["billing"]): void { this.billing = mode === "host" ? billing : undefined; this.model.start(mode, roomLabel); this.publish(); }
+  start(mode: "host" | "join", roomLabel?: string, billing?: ChatSnapshot["billing"]): void { this.billing = mode === "host" ? billing : undefined; this.handoff = {}; this.model.start(mode, roomLabel); this.publish(); }
   ready(roomLabel: string): void { this.model.ready(roomLabel); this.publish(); }
   reconnecting(): void { this.model.reconnecting(); this.publish(); }
   stopping(): void { this.model.stopping(); this.publish(); }
-  stopped(message?: string): void { this.pendingRefill = undefined; this.model.stopped(message); this.publish(); }
-  reset(): void { this.pendingRefill = undefined; this.model.reset(); this.publish(); }
+  stopped(message?: string): void { this.pendingRefill = undefined; this.handoff = {}; this.model.stopped(message); this.publish(); }
+  reset(): void { this.pendingRefill = undefined; this.handoff = {}; this.model.reset(); this.publish(); }
+  /** The handoff under way from this host (`handoffTo`), or the offer made to this window (`handoffOffer`); `{}` when none. */
+  setHandoff(handoff: Pick<ChatSnapshot, "handoffTo" | "handoffOffer">): void { this.handoff = handoff; this.publish(); }
+  /** A line in the conversation from MultiCode itself, such as how a handoff went. */
+  note(text: string, warning = false): void { this.model.note(text, warning); this.publish(); }
   fail(message: string): void { this.model.fail(message); this.publish(); }
   previewWorkspaceDiff(turnId: string, revision: number, diff: WorkspaceDiff): void { this.model.previewWorkspaceDiff(turnId, revision, diff); this.publish(); }
   handle(message: RoomServerMessage): void { this.model.handle(message); this.refillFrom(message); this.publish(); }
@@ -153,6 +164,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     else if (event.turnId === pending.turnId && event.conversationKept !== undefined) this.pendingRefill = undefined;
   }
   usageReport(): UsageReport { return this.model.usageReport(); }
+  handoffCandidates(): ReturnType<ChatModel["handoffCandidates"]> { return this.model.handoffCandidates(); }
 
   /** True while the MultiCode sidebar is on screen. */
   get visible(): boolean { return Boolean(this.view?.visible); }
@@ -219,6 +231,14 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "openPullRequest": await this.actions.openPullRequest(); break;
       case "setPromptLimit": await this.actions.setPromptLimit(); break;
       case "setSpendLimit": await this.actions.setSpendLimit(); break;
+      case "handOff": {
+        const ids = Array.isArray(message.participantIds) ? message.participantIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).slice(0, 16) : [];
+        await (ids.length ? this.actions.handOff(ids) : this.actions.handOff());
+        break;
+      }
+      case "cancelHandoff": await this.actions.cancelHandoff(); break;
+      case "acceptHandoff": await this.actions.acceptHandoff(); break;
+      case "declineHandoff": await this.actions.declineHandoff(); break;
       case "openChangedFile": if (message.file?.trim()) await this.actions.openChangedFile(message.file.trim()); break;
       case "openLink": {
         const href = message.href?.trim();
@@ -303,6 +323,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     const renderedState: WebviewState = {
       ...state,
       ...(this.billing && state.mode === "host" ? { billing: { ...this.billing } } : {}),
+      ...(this.handoff.handoffTo && state.mode === "host" ? { handoffTo: this.handoff.handoffTo } : {}),
+      ...(this.handoff.handoffOffer && state.mode === "join" ? { handoffOffer: { from: this.handoff.handoffOffer.from, lines: [...this.handoff.handoffOffer.lines] } } : {}),
       timeline: state.timeline.map((item) => {
         if (item.kind === "user" || item.kind === "assistant" || item.kind === "reasoning") {
           return withHtml(item, "markdownHtml", `markdown:${item.id}`, item.text, renderChatMarkdown);

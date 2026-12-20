@@ -38,6 +38,10 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     "multicode.setSpendLimit": () => setSpendLimit(c),
     "multicode.showUsage": () => showUsage(c),
     "multicode.openPreview": () => c.openPreview(),
+    "multicode.handOff": () => handOffRoom(c),
+    "multicode.cancelHandoff": () => cancelHandoff(c),
+    "multicode.acceptHandoff": () => c.acceptHandoff(),
+    "multicode.declineHandoff": () => c.declineHandoff(),
   };
   context.subscriptions.push(...Object.entries(commands).map(([id, run]) => vscode.commands.registerCommand(id, run)));
 }
@@ -421,6 +425,103 @@ async function replaceReviewerInvite(c: MultiCodeController): Promise<void> {
   if (!invite) return;
   await vscode.env.clipboard.writeText(inviteShareText(invite));
   void vscode.window.showWarningMessage("Replaced the reviewer invite and copied the new one. Share it only with people you trust to approve commands.");
+}
+
+/** Someone the host may hand the room to: one connection, with its MultiCode version when its client says. */
+export interface HandoffCandidate { id: string; name: string; version?: string }
+
+/** The people to hand the room to, for the picker: one entry per connection, the windows of one person told apart. */
+export function handoffTargetItems(candidates: readonly HandoffCandidate[]): Array<vscode.QuickPickItem & { candidate: HandoffCandidate }> {
+  const count = new Map<string, number>();
+  for (const { name } of candidates) count.set(name.toLocaleLowerCase(), (count.get(name.toLocaleLowerCase()) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return candidates.map((candidate) => {
+    const key = candidate.name.toLocaleLowerCase(), many = (count.get(key) ?? 0) > 1, index = (seen.get(key) ?? 0) + 1;
+    seen.set(key, index);
+    // A name is the person's own text: $(name) in it must not render as an icon.
+    const label = candidate.name.replaceAll("$(", "$\u200b(");
+    const description = [candidate.version ? `MultiCode ${candidate.version}` : "", many ? `connection ${index} of ${count.get(key)}` : ""].filter(Boolean).join(" · ");
+    return { label, ...(description ? { description } : {}), candidate };
+  });
+}
+
+/**
+ * What the new host's agent gets: Claude's whole conversation or a summary, the person's choice; Codex's is always a
+ * summary, said rather than asked. Undefined when dismissed.
+ */
+export async function pickHandoffConversation(provider: AgentProvider, name: string): Promise<"transcript" | "summary" | undefined> {
+  if (provider !== "claude") return "summary";
+  const choice = await vscode.window.showQuickPick([
+    { label: "Full conversation", description: "Claude carries on the same conversation", detail: "Everything the agent read on this machine goes too, file contents and command output included.", conversation: "transcript" as const },
+    { label: "Summary", description: "Claude starts a new conversation", detail: "The prompts and the agent's answers, as text. Tool calls and their output stay here.", conversation: "summary" as const },
+  ], { title: `Hand the room to ${name}`, placeHolder: `What ${name}'s Claude gets`, ignoreFocusOut: true });
+  return choice?.conversation;
+}
+
+/** The confirmation before the offer goes out: what happens, to whom, and what goes with the room. */
+export function handoffConfirmation(name: string, provider: AgentProvider, conversation: "transcript" | "summary"): { message: string; detail: string } {
+  const agent = provider === "claude" ? "Claude" : "Codex";
+  const gets = provider === "claude"
+    ? conversation === "transcript" ? `${name}'s Claude carries on the full conversation, which holds everything the agent read on this machine, file contents and command output included.` : `${name}'s Claude starts a new conversation with a summary of this one: the prompts and the agent's answers, as text.`
+    : `Codex conversations can't move to another machine yet, so ${name}'s Codex starts a new conversation with a summary of this one: the prompts and the agent's answers, as text.`;
+  return {
+    message: `Hand the room to ${name}?`,
+    detail: [
+      `${name} hosts the room from then on, from their own clean checkout of this repository, and its ${agent} agent runs on their account and bills to them. They accept or decline the offer first.`,
+      gets,
+      "The room's changes go to them as uncommitted changes on a new branch; this checkout keeps its copy. Sensitive files stay here, and their checkout keeps its own agent and editor settings, hooks and CI.",
+      "Until it's done, prompts wait in the queue and no one changes files or settings. If it fails once the room itself is on its way, the room pauses here rather than carry on in two places; resume it here if they don't have it.",
+      `${name} needs MultiCode 0.7.0 or newer in a terminal, or this version of the VS Code extension. The room must use a relay.`,
+    ].join("\n\n"),
+  };
+}
+
+/** Host: offer the room to someone here; `participantIds` (one person's connections, from the People panel) skips asking whom. */
+export async function handOffRoom(c: MultiCodeController, participantIds?: readonly string[]): Promise<void> {
+  if (!report(c.actions.host())) return;
+  if (c.state.handoffTo) {
+    const choice = await vscode.window.showInformationMessage(`The room is already being handed to ${plainNotice(c.state.handoffTo)}.`, "Cancel Handoff");
+    if (choice) await cancelHandoff(c);
+    return;
+  }
+  const candidates = c.chat.handoffCandidates().filter((candidate) => !participantIds?.length || participantIds.includes(candidate.id));
+  if (!candidates.length) { void vscode.window.showInformationMessage(participantIds?.length ? "They aren't in the room anymore." : "There's no one else in the room to hand it to."); return; }
+  const items = handoffTargetItems(candidates);
+  const target = items.length === 1 && participantIds?.length ? items[0]?.candidate
+    : (await vscode.window.showQuickPick(items, { title: "Hand Off Room", placeHolder: "Who hosts the room from now on, from their machine and agent account", ignoreFocusOut: true }))?.candidate;
+  if (!target) return;
+  const name = plainNotice(target.name);
+  const conversation = await pickHandoffConversation(c.agentProvider, name);
+  if (!conversation) return;
+  const { message, detail } = handoffConfirmation(name, c.agentProvider, conversation);
+  if (await vscode.window.showWarningMessage(message, { modal: true, detail }, "Hand Off Room") !== "Hand Off Room") return;
+  const result = report(await c.actions.transfer(target.id, conversation));
+  if (!result) return;
+  c.handoffOffered(result.participant);
+  const choice = await vscode.window.showInformationMessage(`Offered the room to ${plainNotice(result.participant)}. They accept or decline it; the room says how it goes.`, "Cancel Handoff");
+  if (choice) await cancelHandoff(c);
+}
+
+/** Host: stop the handoff under way, until the new host has the room. The room says that it was cancelled. */
+export async function cancelHandoff(c: MultiCodeController): Promise<void> {
+  const result = report(await c.actions.cancelTransfer());
+  if (result && !result.cancelled) void vscode.window.showInformationMessage("There's no handoff to cancel, or the new host may already have the room.");
+}
+
+/**
+ * Where to take a room over: one of this window's folders, or another chosen on disk. It must be a clean checkout of
+ * the room's repository; `multicode receive-handoff` checks that before answering. Undefined when dismissed.
+ */
+export async function pickHandoffCheckout(folders: readonly string[], from: string): Promise<string | undefined> {
+  const browse = { label: "$(folder-opened) Choose a folder…", folder: undefined };
+  const items = [...folders.map((folder) => ({ label: `$(repo) ${path.basename(folder)}`, description: folder, folder })), browse];
+  const picked = folders.length ? await vscode.window.showQuickPick(items, { title: `Take over the room from ${from}`, placeHolder: "Your own clean checkout of the room's repository", ignoreFocusOut: true }) : browse;
+  if (!picked) return undefined;
+  if (picked.folder) return picked.folder;
+  const chosen = await vscode.window.showOpenDialog({ title: "Choose your clean checkout of the room's repository", openLabel: "Take Over Here", canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
+  const folder = chosen?.[0];
+  if (folder && folder.scheme !== "file") { void vscode.window.showWarningMessage("Choose a folder on this computer: the room runs here."); return undefined; }
+  return folder?.fsPath;
 }
 
 /** Drop every command someone allowed "for this session", so each asks again. */

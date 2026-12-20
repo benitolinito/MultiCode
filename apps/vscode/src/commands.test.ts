@@ -1,19 +1,19 @@
 import { pullRequestHiddenCharactersWarning, type HostCommandResult } from "@multicode/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { conversationAge, copyInvite, openPullRequest, parseConversations, pickConversation, saveTranscript } from "./commands.js";
+import { cancelHandoff, conversationAge, copyInvite, handOffRoom, handoffConfirmation, handoffTargetItems, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHandoffConversation, saveTranscript } from "./commands.js";
 import type { MultiCodeController } from "./extension.js";
 
 const { showWarningMessage } = vi.hoisted(() => ({ showWarningMessage: vi.fn((_message: string, _options?: unknown, ..._items: string[]): Promise<string | undefined> => Promise.resolve(undefined)) }));
 
 const { showQuickPick, writeText, settings } = vi.hoisted(() => ({ showQuickPick: vi.fn(), writeText: vi.fn(), settings: new Map<string, unknown>() }));
-const { showSaveDialog, showInformationMessage } = vi.hoisted(() => ({ showSaveDialog: vi.fn(), showInformationMessage: vi.fn() }));
+const { showSaveDialog, showInformationMessage, showOpenDialog } = vi.hoisted(() => ({ showSaveDialog: vi.fn(), showInformationMessage: vi.fn(), showOpenDialog: vi.fn() }));
 
 vi.mock("vscode", () => ({
   env: { clipboard: { writeText }, openExternal: vi.fn() },
   commands: { executeCommand: vi.fn() },
   Uri: { file: (fsPath: string) => ({ scheme: "file", fsPath }) },
   workspace: { getConfiguration: () => ({ get: <T>(key: string, fallback: T) => (settings.has(key) ? settings.get(key) : fallback) as T }) },
-  window: { showQuickPick, showSaveDialog, showInformationMessage, showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined), withProgress: (_options: unknown, task: () => Promise<unknown>) => task() },
+  window: { showQuickPick, showSaveDialog, showOpenDialog, showInformationMessage, showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined), withProgress: (_options: unknown, task: () => Promise<unknown>) => task() },
   ProgressLocation: { Notification: 15 },
   QuickPickItemKind: { Separator: -1, Default: 0 },
 }));
@@ -206,5 +206,92 @@ describe("openPullRequest", () => {
     } finally { settings.clear(); }
     expect(previewPr).toHaveBeenCalledExactlyOnceWith("", false);
     expect(pr).toHaveBeenCalledExactlyOnceWith("", "p", false);
+  });
+});
+
+describe("handing the room off", () => {
+  beforeEach(() => { showQuickPick.mockReset(); showInformationMessage.mockReset(); showWarningMessage.mockClear(); showOpenDialog.mockReset(); });
+  const candidates = [{ id: "p2", name: "Grace", version: "0.7.1" }, { id: "p3", name: "Linus" }, { id: "p4", name: "grace", version: "0.8.0" }];
+  const host = (options: { provider?: "claude" | "codex"; handoffTo?: string } = {}) => {
+    const transfer = vi.fn(async () => ({ ok: true, value: { offered: true, participant: "Grace" } }));
+    const cancelTransfer = vi.fn(async () => ({ ok: true, value: { cancelled: false } }));
+    const handoffOffered = vi.fn();
+    const controller = {
+      agentProvider: options.provider ?? "codex",
+      state: { mode: "host", handoffTo: options.handoffTo },
+      actions: { host: () => ({ ok: true, value: {} }), transfer, cancelTransfer },
+      chat: { handoffCandidates: () => candidates },
+      handoffOffered,
+    } as unknown as MultiCodeController;
+    return { controller, transfer, cancelTransfer, handoffOffered };
+  };
+
+  it("lists each connection, telling one person's windows apart", () => {
+    expect(handoffTargetItems([...candidates, { id: "p5", name: "$(alert) Mallory" }]).map((item) => [item.label, item.description, item.candidate.id])).toEqual([
+      ["Grace", "MultiCode 0.7.1 · connection 1 of 2", "p2"],
+      ["Linus", undefined, "p3"],
+      ["grace", "MultiCode 0.8.0 · connection 2 of 2", "p4"],
+      ["$\u200b(alert) Mallory", undefined, "p5"],
+    ]);
+  });
+
+  it("asks Claude's host what the agent gets, and tells Codex's plainly that it is a summary", async () => {
+    await expect(pickHandoffConversation("codex", "Grace")).resolves.toBe("summary");
+    expect(showQuickPick).not.toHaveBeenCalled();
+    showQuickPick.mockImplementationOnce((items: Array<{ conversation: string }>) => items[0]);
+    await expect(pickHandoffConversation("claude", "Grace")).resolves.toBe("transcript");
+    expect(handoffConfirmation("Grace", "codex", "summary").detail).toContain("Codex conversations can't move to another machine yet");
+    const full = handoffConfirmation("Grace", "claude", "transcript");
+    expect(full.message).toBe("Hand the room to Grace?");
+    expect(full.detail).toContain("file contents and command output included");
+    expect(full.detail).toContain("clean checkout of this repository");
+    expect(full.detail).toContain("the room pauses here");
+  });
+
+  it("offers the room to the connection picked, after saying what happens", async () => {
+    const { controller, transfer, handoffOffered } = host({ provider: "claude" });
+    showQuickPick
+      .mockImplementationOnce((items: Array<{ candidate: { id: string } }>) => items.find((item) => item.candidate.id === "p2"))
+      .mockImplementationOnce((items: Array<{ conversation: string }>) => items[1]);
+    showWarningMessage.mockImplementationOnce(() => Promise.resolve("Hand Off Room"));
+    await handOffRoom(controller);
+    expect(showWarningMessage).toHaveBeenCalledWith("Hand the room to Grace?", expect.objectContaining({ modal: true }), "Hand Off Room");
+    expect(transfer).toHaveBeenCalledExactlyOnceWith("p2", "summary");
+    expect(handoffOffered).toHaveBeenCalledExactlyOnceWith("Grace");
+    expect(showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("Offered the room to Grace."), "Cancel Handoff");
+  });
+
+  it("asks nothing about whom from the People panel, and sends nothing when the confirmation is dismissed", async () => {
+    const { controller, transfer } = host();
+    await handOffRoom(controller, ["p3"]);
+    expect(showQuickPick).not.toHaveBeenCalled();
+    expect(showWarningMessage).toHaveBeenCalledWith("Hand the room to Linus?", expect.anything(), "Hand Off Room");
+    expect(transfer).not.toHaveBeenCalled();
+    await handOffRoom(controller, ["gone"]);
+    expect(showInformationMessage).toHaveBeenCalledWith("They aren't in the room anymore.");
+  });
+
+  it("offers to cancel a handoff already under way instead of starting another", async () => {
+    const { controller, transfer, cancelTransfer } = host({ handoffTo: "Grace" });
+    showInformationMessage.mockResolvedValueOnce("Cancel Handoff");
+    await handOffRoom(controller);
+    expect(transfer).not.toHaveBeenCalled();
+    expect(cancelTransfer).toHaveBeenCalledOnce();
+    // Nothing was under way after all: say so.
+    expect(showInformationMessage).toHaveBeenLastCalledWith(expect.stringContaining("no handoff to cancel"));
+    await cancelHandoff(controller);
+    expect(cancelTransfer).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes the room over in a folder of this window or one chosen on disk, never one elsewhere", async () => {
+    showQuickPick.mockImplementationOnce((items: Array<{ folder?: string }>) => items[0]);
+    await expect(pickHandoffCheckout(["/work/app"], "Ada")).resolves.toBe("/work/app");
+    showQuickPick.mockImplementationOnce((items: Array<{ folder?: string }>) => items.at(-1));
+    showOpenDialog.mockResolvedValueOnce([{ scheme: "file", fsPath: "/work/other" }]);
+    await expect(pickHandoffCheckout(["/work/app"], "Ada")).resolves.toBe("/work/other");
+    // No folder open (or only the room's mirror): straight to the folder picker.
+    showOpenDialog.mockResolvedValueOnce([{ scheme: "vscode-remote", fsPath: "/remote/app" }]);
+    await expect(pickHandoffCheckout([], "Ada")).resolves.toBeUndefined();
+    expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("on this computer"));
   });
 });

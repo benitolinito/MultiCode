@@ -717,6 +717,7 @@ export * from "./approval-view.js";
 export * from "./diff-hunks.js";
 export * from "./features.js";
 export * from "./fit.js";
+export * from "./handoff-receive.js";
 export * from "./host-command.js";
 export * from "./pipe.js";
 export * from "./relay-rules.js";

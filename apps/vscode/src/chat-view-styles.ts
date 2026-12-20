@@ -129,6 +129,7 @@ export const chatViewStyles = `
     .person-roles { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
     .person-roles label { display: inline-flex; align-items: center; gap: 5px; color: var(--fg); font-size: 12px; cursor: pointer; }
     .person-roles input { margin: 0; accent-color: var(--focus); }
+    .person-roles button.person-handoff { min-height: 20px; margin-left: auto; padding: 0 6px; font-size: 12px; }
     .people-foot { margin-top: 6px; color: var(--muted); font-size: 11px; }
     .tools { display: flex; align-items: center; gap: 4px; }
     #copy { width: auto; min-height: 26px; padding: 2px 9px; gap: 5px; color: var(--fg); background: var(--fill-control); border: 1px solid var(--hc); border-radius: 6px; font-size: 12px; font-weight: 500; }

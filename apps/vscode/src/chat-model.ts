@@ -83,6 +83,11 @@ export class ChatModel {
     this.agentStatus = undefined;
   }
 
+  /** A line from MultiCode itself; `warning` shows it as one. */
+  note(text: string, warning = false): void {
+    this.upsert(Date.now(), `note:${Date.now()}:${Math.random()}`, "system", text, undefined, warning ? "warning" : undefined);
+  }
+
   fail(message: string): void {
     this.connection = "error";
     this.add("error", message);
@@ -234,6 +239,16 @@ export class ChatModel {
     const item = this.find(`prompt:${promptId}`);
     if (item?.kind !== "user" || !item.turnId || item.status === "steered" || this.room.forgottenTurnIds?.includes(item.turnId)) return undefined;
     return { turnId: item.turnId, text: item.text };
+  }
+
+  /**
+   * Whom the host could hand the room to: every connection but the host's, with its MultiCode version when its client
+   * says. One person may be here on several connections; the host offers the room to one of them.
+   */
+  handoffCandidates(): Array<{ id: string; name: string; version?: string }> {
+    return this.room.participants
+      .filter((participant) => !participant.host && participant.id !== this.room.selfId)
+      .map((participant) => ({ id: participant.id, name: participant.name, ...(participant.version ? { version: participant.version } : {}) }));
   }
 
   /** The room's usage and prompt limit as the welcome and `room.usage` last reported them. */

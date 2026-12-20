@@ -59,5 +59,10 @@ export type WebviewMessage =
   | { type: "openPullRequest" }
   | { type: "setPromptLimit" }
   | { type: "setSpendLimit" }
+  /** Host: hand the room to one of these connections (one person's), or pick whom when there are none. */
+  | { type: "handOff"; participantIds?: string[] | undefined }
+  | { type: "cancelHandoff" }
+  | { type: "acceptHandoff" }
+  | { type: "declineHandoff" }
   | { type: "openChangedFile"; file?: string | undefined }
   | { type: "openLink"; href?: string | undefined };

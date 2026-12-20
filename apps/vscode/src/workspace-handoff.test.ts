@@ -149,6 +149,16 @@ describe("readWorkspaceHandoffs", () => {
     expect((read as Record<string, unknown>).workspace).toBeUndefined();
   });
 
+  it("marks a host record handed over from another machine, and never a join", () => {
+    const connection = { relay: host.relay, name: "Grace", role: "participant" as const };
+    const built = buildWorkspaceHandoff({ workspace: host.workspace, connection, mode: "host", provider: "codex", roomLabel: "ABCDE-FGHJK", roomId: undefined, now: 1, handedOver: true });
+    expect(built.handedOver).toBe(true);
+    expect(parseWorkspaceHandoff(built)).toEqual(built);
+    expect(buildWorkspaceHandoff({ workspace: host.workspace, connection, mode: "join", provider: "codex", roomLabel: "ABCDE-FGHJK", roomId: undefined, now: 1, handedOver: true })).not.toHaveProperty("handedOver");
+    expect(parseWorkspaceHandoff({ ...join, handedOver: true })).not.toHaveProperty("handedOver");
+    expect(parseWorkspaceHandoff({ ...host, handedOver: "yes" })).toEqual(host);
+  });
+
   it("keeps fields a newer version added", () => {
     expect(readWorkspaceHandoffs({ a: { ...host, futureField: { x: 1 } } })).toEqual({ a: { ...host, futureField: { x: 1 } } });
   });

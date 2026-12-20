@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Hand off a room you host from VS Code: **MultiCode: Hand Off Room…**, **Hand off room** in the chat's **/** menu, or **Hand off…** by a name in the People panel. Choose the person, then whether their agent gets the full Claude conversation or a summary (Codex rooms hand off a summary), and confirm. **Cancel handoff** withdraws the offer until the room's state starts going to them, and the chat says whether they took the room, declined or the handoff failed. Needs a host CLI on 0.7.0 or newer; MultiCode says so if the host's CLI is older.
+- Take over a room someone offers you in VS Code: the offer shows in a notification and the chat with who is offering, what comes with it and the agent's mode and sandbox. Choose **Accept…**, then a clean checkout of the same repository; the room's changes arrive uncommitted on a new `multicode/handoff-<room>` branch, and the window hosts the room from that checkout with the same invite, roles and queue. If the folder can't take the room, MultiCode says why and you can choose another one or decline.
+
 ## 0.7.1
 
 - Plan mode in a Claude room works with Claude Code 2.1.353 and later, which shows the plan from the plan file Claude writes rather than from its request to leave plan mode: in plan mode the agent may now write, read and change that conversation's plan file in Claude Code's plans folder, also after the room resumes, and the room sees that plan when asked to approve it. Every other file there stays out of reach.
