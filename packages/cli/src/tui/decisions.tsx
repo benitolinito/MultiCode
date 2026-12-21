@@ -81,7 +81,7 @@ export function approvalOptions(approval: ApprovalView, partial = false, unseen 
     { label: partial ? `${approval.isPlan ? "Approve the plan" : "Allow"}${despite}` : label("accept", approval.isPlan ? "Approve the plan" : "Allow"), decision: "accept" },
     { label: label("decline", approval.isPlan ? "Keep planning" : "Deny"), decision: "decline" },
     ...(changes && approval.isPlan ? [{ label: "Request changes…", decision: "decline" as const, changes: true as const }] : []),
-    { label: label("cancel", "Deny and stop the turn"), decision: "cancel" },
+    { label: label("cancel", "Deny and end this turn"), decision: "cancel" },
     ...session,
   ];
 }
@@ -136,12 +136,14 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
 
 export interface QuestionProgress { index: number; selected: number; picked: number[]; answers: Record<string, string | string[]> }
 
-export function QuestionPrompt({ pending, progress, actionable }: { pending: PendingQuestion; progress: QuestionProgress; actionable: boolean }): React.JSX.Element {
+/** Titled as the sidebar titles it ("Claude has a question"), with the agent's short header as a quiet tag; framed like an approval, since both wait on the room. */
+export function QuestionPrompt({ pending, progress, actionable, agentName = "The agent" }: { pending: PendingQuestion; progress: QuestionProgress; actionable: boolean; agentName?: string }): React.JSX.Element {
   const question = pending.questions[progress.index] as AgentQuestion;
   const total = pending.questions.length;
+  const tag = [question.header, total > 1 ? `${progress.index + 1} of ${total}` : undefined].filter(Boolean).join(" · ");
   return (
-    <Box borderStyle="round" borderColor="magenta" paddingX={1} flexDirection="column" marginTop={1}>
-      <Text bold color="magenta">{question.header || "Question"}{total > 1 ? <Text dimColor> ({progress.index + 1} of {total})</Text> : null}</Text>
+    <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column" marginTop={1}>
+      <Text><Text bold color="yellow">{agentName} has a question</Text>{tag ? <Text dimColor> · {tag}</Text> : null}</Text>
       <Text>{question.question}</Text>
       <Box flexDirection="column" marginTop={1}>
         {!actionable ? <Text dimColor>Waiting for a teammate who can prompt to answer.</Text>

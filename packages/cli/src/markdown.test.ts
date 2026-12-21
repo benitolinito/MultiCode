@@ -8,7 +8,9 @@ describe("renderTerminalMarkdown", () => {
     expect(output).toContain("Result");
     expect(output).toContain("• Passed");
     expect(output).toContain("Docs <https://example.com>");
-    expect(output).toContain("npm test");
+    expect(output).toContain("│ npm test");
+    // No language tag over a code block, as in Claude Code.
+    expect(output).not.toContain("[sh]");
     expect(output).not.toContain("<h2>");
   });
 

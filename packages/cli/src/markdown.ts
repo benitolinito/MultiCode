@@ -38,11 +38,9 @@ export function renderTerminalMarkdown(source: string): string {
   // Coloured, as Claude Code shows inline code; an inverse block was the loudest thing on screen.
   parser.renderer.rules.code_inline = (tokens, index) => chalk.hex(accent)(safe(tokens[index]?.content ?? ""));
   parser.renderer.rules.fence = (tokens, index) => {
-    const token = tokens[index];
-    const language = safe(token?.info.trim().split(/\s+/)[0] ?? "");
-    const header = language ? `${chalk.dim(`[${language}]`)}\n` : "";
-    const body = safe(token?.content.replace(/\n$/, "") ?? "").split("\n").map((line) => `${chalk.dim("│")} ${chalk.gray(line)}`).join("\n");
-    return `${header}${body}\n\n`;
+    // The │ rail marks the block; no language tag, as in Claude Code.
+    const body = safe(tokens[index]?.content.replace(/\n$/, "") ?? "").split("\n").map((line) => `${chalk.dim("│")} ${chalk.gray(line)}`).join("\n");
+    return `${body}\n\n`;
   };
   parser.renderer.rules.code_block = parser.renderer.rules.fence;
   parser.renderer.rules.blockquote_open = () => { quoteDepth += 1; return ""; };

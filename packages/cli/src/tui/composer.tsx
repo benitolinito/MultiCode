@@ -3,7 +3,7 @@ import { Box, Text, type Key } from "ink";
 import stringWidth from "string-width";
 import { formatCost, formatTokens, usageTotals } from "@multicode/protocol";
 import { canCompact, contextView, promptAllowance } from "@multicode/protocol/room-reducer";
-import { oneLine, policyNotice, type SessionState, type SlashCommand } from "../session-model.js";
+import { approvalModeLabel, effortLabel, oneLine, policyNotice, type SessionState, type SlashCommand } from "../session-model.js";
 import { colorFor, nextCursor, previousCursor } from "./text.js";
 import { accent } from "./theme.js";
 
@@ -172,38 +172,48 @@ export function Suggestions({ commands, selected, rows }: { commands: SlashComma
 const joinFields = (...fields: (string | undefined)[]): string => fields.filter(Boolean).join(" · ");
 
 export function StatusLine({ state, notice, width }: { state: SessionState; notice?: string | undefined; width: number }): React.JSX.Element {
-  const connection = { starting: ["yellow", "starting"], connected: ["green", "connected"], reconnecting: ["yellow", "reconnecting"], lost: ["red", "disconnected"], ended: ["gray", "ended"] }[state.connection] as [string, string];
   const { room } = state, config = room.agentConfig;
-  const agent = config?.displayName, mode = config?.permissionMode && `${config.permissionMode} mode`;
-  const effort = config?.effort && `${config.effort} effort`;
+  const agent = config?.displayName;
+  // The room can stay open after its agent exits (the queue waits): say that, not "connected".
+  const stopped = state.agentStopped && state.connection === "connected";
+  const connection = stopped ? ["yellow", `${agent ?? "Agent"} stopped`] as [string, string]
+    : { starting: ["yellow", "starting"], connected: ["green", "connected"], reconnecting: ["yellow", "reconnecting"], lost: ["red", "disconnected"], ended: ["gray", "ended"] }[state.connection] as [string, string];
+  // The names the sidebar's pickers show: "Opus", "High effort", "Ask first".
+  const mode = config?.permissionMode && approvalModeLabel(config.permissionMode);
+  const model = config?.model && (config.models?.find((option) => option.model === config.model)?.displayName || config.model);
+  const effort = config?.effort && `${effortLabel(config.effort)} effort`;
   const totals = usageTotals(room.usage), allowance = promptAllowance(room);
   // The host sees what the room has cost; a limited participant sees how many prompts they have used.
   const spend = room.localRole === "host"
     ? (totals.costUsd !== undefined ? formatCost(totals.costUsd) : totals.tokens ? `${formatTokens(totals.tokens)} tokens` : "")
     : allowance.limited ? `${allowance.used}/${allowance.limit} prompts` : "";
-  // Budget complete fields in terminal cells. Keep the mode and room visible even
-  // when a long model name or a busy room would push the two sides together.
   const columns = width - 2;
-  const names = room.participants.map((person) => oneLine(person.name));
-  const summary = names.length ? `${names.length} in room` : "";
-  const showNames = names.length > 0 && names.length <= 3 && stringWidth(joinFields(...names, spend, room.roomCode)) <= columns;
-  const details = joinFields(spend, room.roomCode);
-  const people = showNames ? joinFields(...names) : summary;
-  const right = joinFields(people, details);
-  const remaining = columns - stringWidth(right) - (right ? 2 : 0);
-  // Per-token billing is never dropped for room and shows in colour after the rest; a plan is the first thing to go.
-  const base = joinFields(`● ${connection[1]}`, agent);
+  // Per-token billing (an API key, a cloud provider) costs the host money, so it shows, in colour, and is never dropped;
+  // a plan costs nothing per prompt and stays in /usage.
+  const base = joinFields(`● ${connection[1]}`, stopped ? undefined : agent);
   const full = state.billingMetered && state.billing ? state.billing : undefined;
   // "API key" when the whole name would crowd out the mode.
   const metered = full && /api key/i.test(full) && stringWidth(joinFields(base, mode, full)) > columns ? "API key" : full;
   const meteredWidth = metered ? stringWidth(` · ${metered}`) : 0;
+  // The least the left side shows: the connection, the agent and the mode. Names show only when they fit beside it
+  // on one line with the cost and room code; otherwise a count does.
+  const leftMinimum = stringWidth(joinFields(base, mode)) + meteredWidth + 2;
+  const names = room.participants.map((person) => oneLine(person.name));
+  const summary = names.length ? `${names.length} in room` : "";
+  const details = joinFields(spend, room.roomCode);
+  // Beside the left side if they fit there; on a line of their own when even a count would not fit beside it.
+  const fitsBeside = (people: string): boolean => leftMinimum + stringWidth(joinFields(people, details)) <= columns;
+  const showNames = names.length > 0 && names.length <= 3 && (fitsBeside(joinFields(...names)) || (!fitsBeside(summary) && stringWidth(joinFields(...names, details)) <= columns));
+  const people = showNames ? joinFields(...names) : summary;
+  const right = joinFields(people, details);
+  const remaining = columns - stringWidth(right) - (right ? 2 : 0);
   const stacked = remaining < stringWidth(joinFields(base, mode)) + meteredWidth;
   const budget = (stacked ? columns : remaining) - meteredWidth;
+  const lead = stopped ? undefined : agent;
   const info = [
-    joinFields(agent, metered ? undefined : state.billing, config?.model, effort, mode),
-    joinFields(agent, config?.model, effort, mode),
-    joinFields(agent, config?.model, mode),
-  ].find((candidate) => stringWidth(joinFields(`● ${connection[1]}`, candidate)) <= budget) ?? joinFields(agent, mode);
+    joinFields(lead, model, effort, mode),
+    joinFields(lead, model, mode),
+  ].find((candidate) => stringWidth(joinFields(`● ${connection[1]}`, candidate)) <= budget) ?? joinFields(lead, mode);
   // As in Claude Code: say nothing until the context is getting full.
   const context = contextView(room), contextLeft = context && 100 - context.percentUsed;
   // A lasting notice while the agent's sandbox is weaker than usual (the statement itself is in the transcript).

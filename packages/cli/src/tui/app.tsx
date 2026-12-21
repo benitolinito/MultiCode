@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import { agentModesOf, canRun, extractInvite, hostFeature, joinInviteEnv, maxPlanFeedbackChars, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
-import { append, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
+import { append, approvalModeLabel, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, ConversationPicker, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindPausedRoom, defaultListConversations, launcherChoices, type AcceptPlan, type CheckLogin, type FindPausedRoom, type ListConversations, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
@@ -323,7 +323,7 @@ export function InteractiveCli({
     const next = modes[(modes.indexOf(config.permissionMode) + 1) % modes.length];
     if (!next || next === config.permissionMode) return;
     send(`/mode ${next}`);
-    setNotice(`Switching to ${next} mode…`);
+    setNotice(`Switching the approval mode to ${approvalModeLabel(next)}…`);
   };
 
   const runCommand = (text: string): void => {
@@ -747,6 +747,8 @@ export function InteractiveCli({
   const placeholder = writingChanges ? `Tell ${agent} what to change in the plan…`
     : freeformAnswer ? "Type your answer…"
     : !session.room.localRole ? "Starting the room…"
+    // The queue is held until the host restarts the room; prompts would only wait.
+    : session.agentStopped && session.connection === "connected" ? (hosting ? `${agent} stopped · /quit, then multicode host --resume` : `${agent} stopped · the host can restart it`)
     : !canPrompt ? "Following the room (view only)"
     : attachments.length ? `Say what the image${attachments.length > 1 ? "s are" : " is"} for, or press enter to send…`
     : working ? "Queue another prompt…"
@@ -771,7 +773,7 @@ export function InteractiveCli({
             ))}
             <LiveTools tools={session.room.tools} outputs={session.outputs} />
             {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} changes={offerChanges} writing={writingChanges} /> : null}
-            {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} /> : null}
+            {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} agentName={agent} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} width={width - 2} thinking={thinking} /> : null}
             {working && !decisionOpen && plan ? <Box paddingLeft={2}><Result><PlanList items={plan} width={width - 8} /></Result></Box> : null}
             <QueueTray state={session} width={width - 2} />
