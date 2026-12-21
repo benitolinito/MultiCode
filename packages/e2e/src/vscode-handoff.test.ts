@@ -33,6 +33,7 @@ import {
   cliPath,
   codexRequests,
   EventLog,
+  fakeCodexRunning,
   holdersOf,
   makeMachine,
   makeRepo,
@@ -149,9 +150,7 @@ async function removeNow(directory: string): Promise<void> {
  * process may outlive the host for a moment, holding the checkout it runs in.
  */
 async function codexStopped(machine: Machine): Promise<void> {
-  const pids = [...new Set((await readCodexLog(machine.codexLog)).map((entry) => entry.pid))];
-  const running = () => pids.filter((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } });
-  await expect.poll(running, { interval: 50, timeout: 15_000 }).toEqual([]);
+  await expect.poll(() => fakeCodexRunning(machine.codexLog), { interval: 50, timeout: 15_000 }).toEqual([]);
 }
 
 // ---------------------------------------------------------------------------
