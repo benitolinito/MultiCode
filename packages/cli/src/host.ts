@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
 import type { HostCommandResult } from "@multicode/protocol";
 import { HostControlClient } from "@multicode/session-core";
-import { closeDirectHostedWorkspace } from "@multicode/workspace";
+import { closeDirectHostedWorkspace, gitProcessesExited, runningGitProcesses } from "@multicode/workspace";
 import { type AgentLaunchOptions, adapterFor, agentProvider, preflightAgentAuthentication, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
 import { err, out, printAgentEvent } from "./output.js";
 import { type HostRoomOptions, ignoreBrokenPipes, installStopHandlers, prepareHostedWorkspace, prepareRoom, promptInput } from "./room-common.js";
@@ -73,6 +73,22 @@ export async function endRoom(options: { session?: string }): Promise<void> {
   console.log(out.success(`Ended paused room ${envelope.code}`));
 }
 
+/** How long a host that is done waits for the git it started to exit before it exits anyway. */
+const gitExitWaitMs = 10_000;
+
+/**
+ * `process.exit`, once no git the host started is still running. Work the room began before it stopped (a
+ * checkpoint, a preview's status and diff) can still have git running in the checkout, which would outlive the
+ * host: on Windows a running process keeps the folder it runs in from being removed or renamed, so the checkout
+ * stayed busy for a moment after the host had exited. The last check and the exit are one synchronous step, so no
+ * git starts between them. Exported for tests, which pass their own `exit`.
+ */
+export async function exitOnceGitHasExited(code: number, exit: (code: number) => void = (status) => process.exit(status), waitMs = gitExitWaitMs): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  while (runningGitProcesses() > 0 && Date.now() < deadline) await gitProcessesExited(deadline - Date.now());
+  exit(code);
+}
+
 /**
  * Host a shared room. The room (who may do what, the queue, approvals) runs
  * here; participants reach it through the relay, or directly with `--local`.
@@ -141,13 +157,13 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
     }, async () => {
       console.error(`\n${err.info("■", `Pausing room; run ${room.status().mode === "remote" ? "multicode host --resume" : "multicode host --resume --local"} here within 10 minutes to carry it on.`)}`);
       await room.pause();
-      process.exit(0);
+      await exitOnceGitHasExited(0);
     });
     if (options.prompt) room.room.submitHostPrompt(options.prompt);
     // `end` from IPC or stdin exits once the room is ended; a lost room returns.
     const outcome = await room.done;
     // Handed off: the room carries on from the new host's machine, so this one has nothing left to do.
-    if ((outcome === "ended" && !interrupted) || outcome === "handed-off") process.exit(0);
+    if ((outcome === "ended" && !interrupted) || outcome === "handed-off") await exitOnceGitHasExited(0);
   } finally {
     input?.close();
     cleanupSignals();

@@ -214,16 +214,17 @@ describe("killProcessTree", () => {
     return { process, kills };
   };
   const taskkill = () => {
-    const calls: Array<{ file: string; args: string[] }> = [];
+    const calls: Array<{ file: string; args: string[]; cwd: string }> = [];
     const emitter = new EventEmitter();
-    return { calls, emitter, spawnTaskkill: (file: string, args: string[]) => { calls.push({ file, args }); return emitter; } };
+    return { calls, emitter, spawnTaskkill: (file: string, args: string[], cwd: string) => { calls.push({ file, args, cwd }); return emitter; } };
   };
 
   it("runs taskkill /T /F on the child's pid on Windows, and kills the child alone only if taskkill fails", () => {
     const { process, kills } = child(42);
     const fake = taskkill();
     killProcessTree(process, "SIGTERM", { platform: "win32", environment: { SystemRoot: "C:\\Windows" }, spawnTaskkill: fake.spawnTaskkill });
-    expect(fake.calls).toEqual([{ file: "C:\\Windows\\System32\\taskkill.exe", args: ["/pid", "42", "/T", "/F"] }]);
+    // In System32, not the workspace: taskkill may run on after the host exits, and would keep the checkout busy.
+    expect(fake.calls).toEqual([{ file: "C:\\Windows\\System32\\taskkill.exe", args: ["/pid", "42", "/T", "/F"], cwd: "C:\\Windows\\System32" }]);
     fake.emitter.emit("exit", 0);
     expect(kills).toEqual([]);
     fake.emitter.emit("exit", 128);

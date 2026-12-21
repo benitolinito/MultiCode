@@ -158,20 +158,27 @@ export interface KillableProcess {
   kill(signal?: NodeJS.Signals): boolean;
 }
 
-/** Starts taskkill; injectable for tests. */
-export type TaskkillSpawn = (file: string, args: string[]) => { on(event: "error", listener: (error: Error) => void): unknown; on(event: "exit", listener: (code: number | null) => void): unknown };
+/** Starts taskkill in `cwd`; injectable for tests. */
+export type TaskkillSpawn = (file: string, args: string[], cwd: string) => { on(event: "error", listener: (error: Error) => void): unknown; on(event: "exit", listener: (code: number | null) => void): unknown };
 
-const spawnTaskkill: TaskkillSpawn = (file, args) => spawn(file, args, { stdio: "ignore", windowsHide: true });
+const spawnTaskkill: TaskkillSpawn = (file, args, cwd) => spawn(file, args, { cwd, stdio: "ignore", windowsHide: true });
 
 /**
  * Stops `child` and, on Windows, everything it started (`taskkill /T /F`): there a child outlives its parent, so
  * killing only cmd.exe, a shim's node or Codex's node wrapper would leave the agent running. Falls back to killing
  * the child alone when taskkill cannot run or fails. Elsewhere, and for a child that has exited, `child.kill`.
+ *
+ * taskkill runs in System32 (or the drive's root), never in the caller's folder: nobody waits for it, so it can
+ * outlive the agent it stopped and the host that started it, and on Windows a folder that is a running process's
+ * working folder can't be removed. Started in the workspace, it left a checkout busy for a moment after its room
+ * ended or was handed off.
  */
 export function killProcessTree(child: KillableProcess, signal?: NodeJS.Signals, context: { platform?: NodeJS.Platform; environment?: NodeJS.ProcessEnv; spawnTaskkill?: TaskkillSpawn } = {}): void {
   if ((context.platform ?? process.platform) !== "win32" || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) { child.kill(signal); return; }
   const systemRoot = windowsEnvironmentValue(context.environment ?? process.env, "SystemRoot");
-  const taskkill = (context.spawnTaskkill ?? spawnTaskkill)(systemRoot ? path.win32.join(systemRoot, "System32", "taskkill.exe") : "taskkill.exe", ["/pid", String(child.pid), "/T", "/F"]);
+  const system32 = systemRoot ? path.win32.join(systemRoot, "System32") : undefined;
+  const file = system32 ? path.win32.join(system32, "taskkill.exe") : "taskkill.exe";
+  const taskkill = (context.spawnTaskkill ?? spawnTaskkill)(file, ["/pid", String(child.pid), "/T", "/F"], system32 ?? path.win32.parse(process.execPath).root);
   taskkill.on("error", () => { child.kill(signal); });
   taskkill.on("exit", (code) => { if (code !== 0) child.kill(signal); });
 }
