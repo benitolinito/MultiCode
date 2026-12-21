@@ -305,7 +305,8 @@ export class ChatModel {
       canRequestPlanChanges: can(room, "reviewer") && can(room, "prompter") && Boolean(room.hostFeatures?.includes(hostFeature.planFeedback)),
       canRewindConversation: canRewindConversation(room),
       canCompact: canCompact(room),
-      canReturnToStart: this.connection === "idle" && this.timeline.length > 0,
+      // Also after a failure, such as a room that never launched: nothing is left to stop (backToStart checks).
+      canReturnToStart: (this.connection === "idle" || this.connection === "error") && this.timeline.length > 0,
       ...(this.queuePaused ? { queuePaused: true as const } : {}),
       ...(undoable ? { undoableTurnId: undoable } : {}),
       undoneTurnIds: [...room.undoneTurnIds],

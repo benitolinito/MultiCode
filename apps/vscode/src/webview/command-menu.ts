@@ -82,6 +82,7 @@ function renderCommands() {
   commandMenu.items.forEach((item, index) => {
     const option = menuOption(commandMenu, elements.commands, 'command-', index, 'mention-option command-option', () => runCommand(item));
     option.append(icon(item.icon), node('span', 'mention-name', item.label), node('span', 'mention-dir', item.detail));
+    option.title = item.detail;
     elements.commands.append(option);
   });
   commandMenu.open = true;

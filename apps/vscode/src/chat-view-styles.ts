@@ -118,7 +118,8 @@ export const chatViewStyles = `
     #people { display: flex; align-items: center; gap: 0; min-height: 0; padding: 2px 3px 2px 4px; background: transparent; border: 0; border-radius: 14px; }
     #people:empty { display: none; }
     #people:hover, #people[aria-expanded="true"] { background: var(--hover); }
-    .people-panel, #roomActions { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 6; width: min(300px, calc(100vw - 16px)); max-height: 60vh; overflow-y: auto; padding: 8px 10px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-contrastBorder, color-mix(in srgb, var(--fg) 12%, var(--line))); border-radius: 8px; font-size: 12.5px; }
+    /* Sized by the header they hang from, not the viewport: the webview's body padding makes the header narrower. */
+    .people-panel, #roomActions { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 6; width: min(300px, calc(100% - 16px)); max-height: 60vh; overflow-y: auto; padding: 8px 10px; color: var(--vscode-quickInput-foreground, var(--fg)); background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--bg))); border: 1px solid var(--vscode-contrastBorder, color-mix(in srgb, var(--fg) 12%, var(--line))); border-radius: 8px; font-size: 12.5px; }
     .people-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
     .people-head span { color: var(--muted); font-size: 11.5px; }
     .person { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
@@ -136,7 +137,8 @@ export const chatViewStyles = `
     #copy:hover { background: var(--fill-hover); }
     #copy svg.i { width: 15px; height: 15px; }
     #more[aria-expanded="true"] { background: var(--hover); }
-    #roomActions { display: grid; gap: 2px; width: min(170px, calc(100vw - 16px)); padding: 4px; }
+    /* As wide as its longest label ("Find in conversation" outgrew a fixed width and scrolled sideways), within the header. */
+    #roomActions { display: grid; gap: 2px; width: max-content; min-width: min(170px, calc(100% - 16px)); max-width: calc(100% - 16px); padding: 4px; }
     #roomActions button { justify-content: flex-start; gap: 9px; padding: 5px 8px; color: var(--fg); }
     #roomActions #stop:hover { color: var(--vscode-errorForeground); }
 
@@ -328,8 +330,10 @@ export const chatViewStyles = `
     button.change-file:hover { background: var(--vscode-list-hoverBackground); }
     button.change-file .chev { opacity: .7; }
     button.change-file[aria-expanded="true"] .chev { transform: rotate(90deg); }
-    .change-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; }
-    .change-file-name { color: var(--fg); }
+    /* A narrow row gives up the folder before the file name: session.ts and session.test.ts must stay apart. */
+    .change-path { display: flex; min-width: 0; overflow: hidden; white-space: nowrap; direction: ltr; }
+    .change-file-dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .change-file-name { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
     .change-count { min-width: 26px; text-align: right; font: 11.5px/1 var(--mono); }
     .change-binary { grid-column: auto / span 2; color: var(--muted); font-size: 11px; }
     .diff-preview { max-height: 380px; overflow: auto; border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); background: var(--vscode-editor-background); }
@@ -589,12 +593,15 @@ export const chatViewStyles = `
     .usage-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
     .usage-limit { color: var(--muted); font-size: 11.5px; }
     .usage-rows { display: grid; gap: 1px; }
-    .usage-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 24px; }
+    /* A narrow panel moves a row's numbers under its name rather than cutting the name to "Ad…". */
+    .usage-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; min-height: 24px; }
     .usage-row.total { margin-top: 4px; padding-top: 5px; border-top: 1px solid var(--line); font-weight: 600; }
     .usage-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .usage-value { flex: none; color: var(--muted); font-size: 11.5px; }
+    .usage-value { flex: 0 1 auto; margin-left: auto; color: var(--muted); font-size: 11.5px; text-align: right; }
     .usage-row.total .usage-value { color: var(--fg); }
-    .usage-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 11px; }
+    .usage-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; margin-top: 8px; color: var(--muted); font-size: 11px; }
+    .usage-foot > span:first-child { flex: 1 1 180px; }
+    .usage-actions { display: flex; gap: 4px; margin-left: auto; }
     .usage-foot button { flex: none; min-height: 22px; padding: 1px 8px; font-size: 11.5px; }
     .picker select option { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); }
     .composerbar .spacer { flex: 1; }
@@ -647,6 +654,12 @@ export const chatViewStyles = `
     }
     @container (max-width: 340px) {
       .changes .review-label { display: none; }
+      /* "2 files +60 −6" still reads; "2 files…" does not. */
+      .changes-verb { display: none; }
+      /* Beside its name a command's description shrinks to a fragment here: only the highlighted one shows it, whole, below. */
+      .command-option { flex-wrap: wrap; row-gap: 1px; }
+      .command-option .mention-dir { display: none; }
+      .command-option[aria-selected="true"] .mention-dir { display: block; flex-basis: 100%; margin-left: 20px; padding-left: 0; text-align: left; white-space: normal; }
       .changes button.review { width: 26px; padding: 0; }
       .tools { gap: 1px; }
       #people { padding-inline: 1px; }

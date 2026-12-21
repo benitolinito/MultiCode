@@ -31,9 +31,11 @@ function renderHeader() {
   elements.dot.className = 'status ' + state.connection;
   elements.dot.setAttribute('aria-label', labels[state.connection] || state.connection);
   elements.dot.title = labels[state.connection] || state.connection;
-  elements.room.textContent = state.connection === 'idle'
-    ? 'MultiCode'
-    : (state.roomLabel || (state.mode === 'host' ? 'Starting room…' : 'Joining room…'));
+  // A room that failed before it opened has no label: say so, rather than "Starting room…" over the error.
+  const unopened = state.connection === 'error'
+    ? (state.mode === 'host' ? 'Room didn’t start' : 'Couldn’t join')
+    : (state.mode === 'host' ? 'Starting room…' : 'Joining room…');
+  elements.room.textContent = state.connection === 'idle' ? 'MultiCode' : (state.roomLabel || unopened);
   elements.room.title = state.roomId ? 'Room ' + state.roomId : '';
   elements.agentName.textContent = state.connection !== 'idle' && state.agentConfig?.displayName ? state.agentConfig.displayName : '';
   // The policy's warnings stay in the header for as long as they hold; the People panel has the statement.
@@ -122,7 +124,8 @@ registerPopover('room', closeRoomActions);
 installPanelListeners(elements.roomActions, elements.more, () => {
   closePopover('people', 'usage', 'commands', 'mentions');
   showPanel(elements.roomActions, elements.more);
-  elements.output.focus();
+  // The first item it shows: Find, when there is a conversation to search.
+  elements.roomActions.querySelector<HTMLButtonElement>('button:not([hidden])')?.focus();
 }, closeRoomActions, elements.more);
 function dismissRoomActions(event: FocusEvent) {
   const next = event.relatedTarget;

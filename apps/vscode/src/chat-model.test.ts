@@ -317,6 +317,14 @@ describe("ChatModel", () => {
     expect(model.snapshot()).toMatchObject({ connection: "idle", canReturnToStart: false, timeline: [], participants: [], queue: [] });
   });
 
+  it("offers the way back after a room fails to launch", () => {
+    const model = new ChatModel();
+    model.start("host");
+    expect(model.snapshot().canReturnToStart).toBe(false);
+    model.fail("Unable to launch MultiCode: spawn multicode ENOENT");
+    expect(model.snapshot()).toMatchObject({ connection: "error", canReturnToStart: true });
+  });
+
   it("represents duplicate transport connections as one participant", () => {
     const model = new ChatModel();
     model.start("host");
