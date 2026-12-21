@@ -119,7 +119,7 @@ export interface AgentLaunchOptions {
   claudeSandbox?: boolean;
   /** The only domains sandboxed commands may reach (--claude-sandbox-allow-domain, repeatable); none by default. Needs claudeSandbox. */
   claudeSandboxAllowDomain?: string[];
-  /** The host's MCP servers the room may use (--mcp-server, repeatable): Claude only. */
+  /** The host's MCP servers the room may use (--mcp-server, repeatable), from the agent's own configuration. */
   mcpServer?: string[];
   /** The project's commands and skills the room may run with `/name` (--claude-command, repeatable): Claude only. */
   claudeCommand?: string[];
@@ -183,7 +183,6 @@ export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "ag
   const provider = agentProvider(options.agent);
   if (provider !== "claude" && options.claudeCommand?.length) throw new Error("--claude-command requires --agent claude: Codex has no project commands MultiCode can run for the room");
   parseProjectCommandNames(options.claudeCommand ?? []);
-  if (provider !== "claude" && options.mcpServer?.length) throw new Error("--mcp-server requires --agent claude: Codex runs an MCP server's tools without asking, so the room couldn't approve each call");
   parseMcpServerNames(options.mcpServer ?? []);
   const allowDomains = options.claudeSandboxAllowDomain?.length;
   if (provider !== "claude" && (options.claudeMode || options.claudeProjectSettings || options.claudeSandbox || allowDomains)) throw new Error("--claude-mode, --claude-project-settings, --claude-sandbox and --claude-sandbox-allow-domain require --agent claude");
@@ -197,6 +196,15 @@ export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "ag
   const mode = agentMode ?? claudeMode;
   if (mode === "sandboxed" && provider !== "codex") throw new Error("Only Codex rooms have a sandboxed mode; use ask, auto-edit, or plan");
   return mode;
+}
+
+/**
+ * How Codex starts a shared MCP server behind MultiCode's resource filter: this CLI's hidden `mcp-filter` command,
+ * run by the same Node.js with the same loader flags (debugger flags left out), followed by the server's own command.
+ */
+export function mcpFilterCommand(execPath = process.execPath, execArgv = process.execArgv, entry = process.argv[1]): { command: string; args: string[] } {
+  if (!entry) throw new Error("MultiCode can't share MCP servers with a Codex room: it can't tell where its own CLI is");
+  return { command: execPath, args: [...execArgv.filter((flag) => !/^--(inspect|debug)/.test(flag)), entry, "mcp-filter", "--"] };
 }
 
 /** Where the launch reports a Claude sandbox it carried on or dropped: the host's terminal (stderr) by default. */
@@ -284,7 +292,14 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   const permissionMode = resolveAgentMode(launch);
   const policy = await agentPolicyOptions();
   if (provider !== "claude") {
-    const codex = hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(permissionMode ? { permissionMode } : {}), ...(resumeSessionId ? { codex: { resumeThreadId: resumeSessionId } } : {}) });
+    // Codex checks the names against its own configuration as the room's thread opens.
+    const mcpServers = parseMcpServerNames(launch.mcpServer ?? []);
+    if (mcpServers.length) console.log(out.muted(`MCP servers shared with the room: ${mcpServers.join(", ")}. Every call to one asks the room, it acts with your access to that service, and the room can't read its resources.`));
+    const codexOptions = {
+      ...(resumeSessionId ? { resumeThreadId: resumeSessionId } : {}),
+      ...(mcpServers.length ? { mcpServers, mcpFilter: mcpFilterCommand() } : {}),
+    };
+    const codex = hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(permissionMode ? { permissionMode } : {}), ...(Object.keys(codexOptions).length ? { codex: codexOptions } : {}) });
     adapterSandboxes.set(codex, null);
     return codex;
   }

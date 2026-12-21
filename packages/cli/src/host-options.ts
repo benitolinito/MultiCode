@@ -80,7 +80,7 @@ export const hostOptions = (command: Command) => command
   .option("--claude-sandbox", "run Claude's shell commands in Claude Code's sandbox, which cannot read MultiCode's data or your credentials and has no network; --resume keeps it")
   .option("--no-claude-sandbox", "with --resume: turn off the Claude sandbox the paused room or continued conversation was started with")
   .option("--claude-sandbox-allow-domain <domain>", "with --claude-sandbox: let sandboxed commands reach this domain, such as registry.npmjs.org or *.example.com (repeatable)", sandboxDomainArgument)
-  .option("--mcp-server <name>", "let a Claude room use this MCP server from your Claude Code configuration (`claude mcp add`); everyone sees its name and every call asks the room (repeatable)", mcpServerArgument)
+  .option("--mcp-server <name>", "let the room use this MCP server from your Claude Code or Codex configuration (`claude mcp add`, `codex mcp add`); everyone sees its name and every call asks the room (repeatable)", mcpServerArgument)
   .option("--claude-command <name>", "let a Claude room run this project command or skill (.claude/commands/<name>.md or .claude/skills/<name>/SKILL.md) as /<name>; everyone sees its name (repeatable)", claudeCommandArgument)
   .option("--resume", "carry on the room this checkout paused, or continue its previous agent conversation in a new room")
   .option("--resume-room-only", "with --resume: start nothing unless there is a paused room to carry on")

@@ -7,6 +7,7 @@ export type { AgentPolicyOptions, AgentPolicySummary, CodexSandboxCause, PolicyA
 export { createAgentAdapter } from "./factory.js";
 export { commandInvocation, expandProjectCommand, listProjectCommands, parseProjectCommandName, parseProjectCommandNames, readProjectCommands, type ProjectCommandDefinition } from "./project-commands.js";
 export { maxSharedMcpServers, parseMcpServerName, parseMcpServerNames, readClaudeMcpServers } from "./mcp-servers.js";
+export { runMcpResourceFilter } from "./mcp-filter.js";
 export type { CreateAgentAdapterOptions } from "./factory.js";
 export { redactSecrets, type AgentDiagnostic, type AgentDiagnosticSink } from "./diagnostics.js";
 export { agentVersionContracts, checkAgentVersion } from "./versions.js";

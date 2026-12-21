@@ -41,6 +41,14 @@ program.command("agent-login", { hidden: true }).description("Report how the age
   .option("--accept-plan", "remember that the host agreed to share their Claude.ai or ChatGPT plan")
   .action(agentLoginCommand);
 
+// What Codex runs for an MCP server a Codex room shares (mcpFilterCommand): the server, with its resources hidden.
+program.command("mcp-filter", { hidden: true }).description("Run an MCP server for a Codex room, hiding its resources")
+  .argument("<command>").argument("[args...]").helpOption(false)
+  .action(async (command: string, args: string[]) => {
+    const { runMcpResourceFilter } = await import("@multicode/agent-adapters");
+    runMcpResourceFilter(command, args);
+  });
+
 const room = program.command("room", { hidden: true }).description("Internal room commands");
 room
   .command("create")

@@ -24,10 +24,12 @@ import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
-import { type CodexAdapterPolicyState, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice } from "./codex-policy.js";
+import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
 import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
+import { claudeToolArguments } from "./claude-normalize.js";
+import { mcpDisplayName } from "./tools.js";
 import { type LinuxSandboxProblem, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, nestedGlobbedNames } from "./policy.js";
 import { scanWorkspaceSensitivePaths, type WorkspaceScanLimits } from "./workspace-scan.js";
@@ -80,8 +82,34 @@ type CodexTurnSteerParams = Omit<TurnSteerParams, "input"> & { input: CodexInput
 function codexInput(prompt: AgentPrompt): CodexInput[] {
   return [{ type: "text", text: prompt.text }, ...(prompt.images ?? []).map((image): CodexImageInput => ({ type: "image", url: `data:${image.mediaType};base64,${image.data}` }))];
 }
+/**
+ * The answer to an MCP elicitation, as codex-cli 0.157 to 0.179 take it (McpServerElicitationRequestResponse, which
+ * the vendored schema leaves out: no server request refers to it). Never with `_meta.persist`, which would have Codex
+ * remember the answer for the session or save it to config.toml.
+ */
+type McpElicitationResponse = { action: "accept" | "decline" | "cancel"; content: JsonObject | null; _meta: null };
 /** `scope` defaults to "turn". */
-type CodexApprovalResponse = CommandExecutionRequestApprovalResponse | FileChangeRequestApprovalResponse | Defaulted<PermissionsRequestApprovalResponse, "scope">;
+type CodexApprovalResponse = CommandExecutionRequestApprovalResponse | FileChangeRequestApprovalResponse | Defaulted<PermissionsRequestApprovalResponse, "scope"> | McpElicitationResponse;
+
+/** The server request that carries Codex's approval of an MCP tool call (with tool_call_mcp_elicitation, on by default). */
+const mcpElicitationMethod = "mcpServer/elicitation/request" satisfies ServerRequest["method"];
+
+/** An MCP tool call Codex has started and not finished, from its item/started; see mcpToolApproval. */
+interface McpCall { server: string; tool: string; arguments: unknown; turnId: string | undefined; asked: boolean }
+
+/** `value` as JSON with every object's keys sorted, to compare two copies of a tool call's arguments. */
+function canonicalJson(value: unknown): string {
+  const sorted = (entry: unknown): unknown => Array.isArray(entry) ? entry.map(sorted)
+    : object(entry) ? Object.fromEntries(Object.keys(entry as JsonObject).sort().map((key) => [key, sorted((entry as JsonObject)[key])])) : entry;
+  return JSON.stringify(sorted(value)) ?? "null";
+}
+
+/**
+ * The question ids of an MCP tool approval Codex asks as a request_user_input question instead, when
+ * tool_call_mcp_elicitation is off (as codex-cli 0.157 to 0.179 name them). The room's answers to a question aren't
+ * approvals, so these are declined; the thread config keeps the elicitation route on.
+ */
+const mcpApprovalQuestion = /^(mcp_tool_call_approval_|codex-mcp-conversation-grant-)/;
 
 interface PendingRequest {
   resolve: (result: JsonObject) => void;
@@ -144,6 +172,8 @@ class CodexProbeTimeout extends Error {}
 
 /** The response Codex expects for an approval request of each kind. */
 function approvalResponse(approval: PendingApproval, decision: ApprovalDecision): CodexApprovalResponse {
+  // An empty accepted form is a plain "Allow" for this one call.
+  if (approval.kind === mcpElicitationMethod) return { action: decision, content: decision === "accept" ? {} : null, _meta: null };
   if (approval.kind === "item/permissions/requestApproval") {
     // Accepting grants what was asked for this turn; anything else grants nothing. The request was resolved before the
     // room saw it (resolvedPermissions), so the grant is exactly what the room was shown and the policy screened.
@@ -272,6 +302,15 @@ export interface CodexAppServerAdapterOptions {
   sandboxProbeTimeoutMs?: number;
   /** Caps for the workspace walks at start and after commands (scanWorkspaceSensitivePaths' defaults otherwise). */
   workspaceScanLimits?: WorkspaceScanLimits;
+  /**
+   * The host's MCP servers the room may use, by their names in its Codex configuration (`codex mcp add`); none by
+   * default. Each must be one Codex starts (a command, not a URL) from the host's own configuration, not a
+   * project's. The thread starts only these, behind `mcpFilter`, which hides their resources; every call to one of
+   * their tools asks the room; and the room sees their names.
+   */
+  mcpServers?: readonly string[];
+  /** The command line that runs mcp-filter.ts's runMcpResourceFilter (a server's command follows it); required with `mcpServers`. */
+  mcpFilter?: CodexSharedMcpServers["filter"];
 }
 
 const defaultSandboxProbeTimeoutMs = 20_000;
@@ -382,6 +421,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private continuing: Continuation | undefined;
   /** Codex turns that continue a held room turn, to that room turn's id, which their events carry. */
   private readonly turnAlias = new Map<string, string>();
+  /** The host's MCP servers the thread was opened with (mcpServers), once it is open. */
+  private sharedMcpServers: readonly string[] = [];
+  /** MCP tool calls in progress, by Codex item id, for mcpToolApproval. Newest last, at most 64. */
+  private readonly mcpCalls = new Map<string, McpCall>();
   private config: AgentConfig = {
     provider: "codex",
     displayName: "Codex",
@@ -395,6 +438,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async start(options: AgentStartOptions): Promise<{ threadId: string }> {
     if (this.process) throw new Error("Codex adapter has already started");
+    if (this.options.mcpServers?.length && !this.options.mcpFilter) throw new Error("MultiCode can't share MCP servers with this Codex room: it has no way to start them behind its resource filter");
     try {
       await this.connect(options.cwd, await this.prepareProfile(options.cwd));
       const opened = await this.openThread(options);
@@ -867,7 +911,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const configRead = await this.request("config/read", { includeLayers: false, cwd: options.cwd } satisfies ConfigReadParams).catch((error: unknown) => {
       throw new Error(`Codex did not report its configuration (${error instanceof Error ? error.message : String(error)}), so MultiCode can't turn off the host's MCP servers for the room`);
     });
-    const roomConfig = codexRoomThreadConfig(configRead);
+    const sharing = this.options.mcpServers?.length ? this.options.mcpServers : [];
+    const roomConfig = codexRoomThreadConfig(configRead, sharing.length ? { names: sharing, filter: this.options.mcpFilter! } : undefined);
 
     // A thread started or resumed under the profile must report it; a Codex
     // that ignored `permissions` gets the thread again with the legacy policy.
@@ -931,6 +976,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.applied = { ...this.policyState(mode), collaboration: string(object(result.collaborationMode)?.mode) };
 
     this.threadId = threadId;
+    this.sharedMcpServers = [...new Set(sharing)];
     // Codex reports the thread's model and effort beside the thread; older versions put them on it.
     const selectedModel = options.model ?? string(result.model) ?? string(thread?.model) ?? models.find((model) => model.isDefault)?.model;
     const selectedDefinition = models.find((model) => model.model === selectedModel);
@@ -971,6 +1017,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // Settled by start(): the profile probe and self-test run before the thread opens.
       // Without a policy nothing screens approvals, so there is no statement to make.
       ...(this.threadId && this.policy ? { policy: agentPolicySummary("codex", this.permissionMode, this.sandbox.enforcement, this.sandbox.warnings, "unsandboxed", this.sandbox.cause, this.sandboxStatus().nestedUnblocked) } : {}),
+      ...(this.sharedMcpServers.length ? { mcpServers: [...this.sharedMcpServers] } : {}),
       models: this.config.models.map((model) => ({
         ...model,
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),
@@ -1387,6 +1434,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.withdrawInputs("Codex continued without an answer", (input) => input.rpcId === requestId);
       return;
     }
+    if (message.method === "item/started" || message.method === "item/completed") this.trackMcpCall(message);
     if (message.method === "turn/completed") {
       this.activeTurnId = undefined;
       // Backstop for Codex builds that do not send serverRequest/resolved.
@@ -1396,6 +1444,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => approval.kind !== codexPlanKind && (!approval.params.turnId || String(approval.params.turnId) === completedTurnId));
       this.withdrawInputs("Turn ended before the question was answered", (input) => !input.turnId || input.turnId === completedTurnId);
       for (const [itemId, run] of this.approvedRuns) if (!run.turnId || run.turnId === completedTurnId) this.approvedRuns.delete(itemId);
+      for (const [itemId, call] of this.mcpCalls) if (!call.turnId || call.turnId === completedTurnId) this.mcpCalls.delete(itemId);
     }
     if (message.method === "turn/started" && this.continuing) {
       // The continuation, before turn/start's reply names it: its events belong to the held room turn.
@@ -1433,6 +1482,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (message.id !== undefined && message.method && serverRequestRouteFor(message.method) === "input") {
       this.requestInput(message.id, loose<ToolRequestUserInputParams>(message.params));
       return;
+    }
+    if (message.id !== undefined && message.method === mcpElicitationMethod) {
+      // Codex asking to call a shared server's tool goes to the room; any other elicitation is declined below.
+      const approval = this.mcpToolApproval(message.id, object(message.params));
+      if (approval) {
+        this.routeApproval(approval);
+        return;
+      }
     }
     if (message.id !== undefined && message.method) {
       const resolved = this.resolvedRequest(message);
@@ -1626,6 +1683,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       try { this.write({ id: rpcId, result: { answers: {} } satisfies ToolRequestUserInputResponse }); } catch { return; }
       this.eventQueue.push(agentStatus(threadId, "warning", text, { turnId, tone: "warning" }));
     };
+    if (raw.some((question) => mcpApprovalQuestion.test(string(question.id) ?? ""))) {
+      decline("Codex asked to call an MCP tool as a question rather than an approval, so the call was declined.");
+      return;
+    }
     const secret = raw.find((question) => question.isSecret === true);
     if (secret) {
       const label = string(secret.header)?.trim() || string(secret.question)?.trim().slice(0, 60) || "a secret";
@@ -1640,6 +1701,63 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const requestId = `codex:${String(rpcId)}`.slice(0, 128);
     this.pendingInputs.set(requestId, { rpcId, turnId, questions });
     this.eventQueue.push({ type: "input.requested", requestId, toolUseId: string(params?.itemId) || requestId, questions });
+  }
+
+  /** Keeps mcpCalls up to date from an item/started or item/completed. */
+  private trackMcpCall(message: JsonRpcMessage): void {
+    const params = object(message.params);
+    const item = loose<ItemOf<"mcpToolCall">>(params?.item);
+    const itemId = string(item?.id);
+    if (item?.type !== "mcpToolCall" || !itemId) return;
+    if (message.method === "item/completed") {
+      this.mcpCalls.delete(itemId);
+      return;
+    }
+    const server = string(item.server), tool = string(item.tool);
+    if (!server || !tool || !this.sharedMcpServers.includes(server)) return;
+    this.mcpCalls.set(itemId, { server, tool, arguments: item.arguments, turnId: string(params?.turnId), asked: false });
+    for (const oldest of this.mcpCalls.keys()) {
+      if (this.mcpCalls.size <= 64) break;
+      this.mcpCalls.delete(oldest);
+    }
+  }
+
+  /**
+   * The room approval for an MCP elicitation that is Codex asking to call a shared server's tool, or undefined for
+   * any other (which is declined). It must be Codex's own approval form (`codex_approval_kind: mcp_tool_call`) for a
+   * call Codex has started (item/started comes first, in codex-cli 0.157 to 0.179) to that tool of that server (by name, or on 0.157 by its arguments), and the
+   * first for that call: an MCP server can send an elicitation of its own with the same `_meta`, and this keeps one
+   * from being shown as Codex's. The room sees the call's arguments as Codex reported them.
+   */
+  private mcpToolApproval(rpcId: string | number, params: JsonObject | undefined): Extract<AgentEvent, { type: "approval.requested" }> | undefined {
+    const server = string(params?.serverName);
+    const meta = object(params?._meta);
+    // Codex 0.178 and later name the tool; 0.157 names none, so there the call's arguments must match.
+    const tool = string(meta?.tool_name);
+    const toolParams = meta && Object.hasOwn(meta, "tool_params") ? canonicalJson(meta.tool_params) : undefined;
+    if (!server || (!tool && toolParams === undefined) || params?.mode !== "form" || meta?.codex_approval_kind !== "mcp_tool_call" || !this.sharedMcpServers.includes(server)) return undefined;
+    const turnId = string(params?.turnId);
+    const entry = [...this.mcpCalls].find(([, call]) => !call.asked && call.server === server && (!turnId || !call.turnId || call.turnId === turnId)
+      && (tool ? call.tool === tool : canonicalJson(call.arguments ?? null) === toolParams));
+    if (!entry) return undefined;
+    const [itemId, call] = entry;
+    call.asked = true;
+    const toolName = `mcp__${server}__${call.tool}`;
+    const displayName = mcpDisplayName(server, call.tool);
+    const input = object(call.arguments) ?? {};
+    const shown = claudeToolArguments(input);
+    const reason = `It's a tool of the host's MCP server ${server}, which acts with the host's own access to that service. MultiCode asks the room before every call.`;
+    return {
+      type: "approval.requested",
+      requestId: rpcId,
+      approvalKind: mcpElicitationMethod,
+      details: {
+        threadId: string(params?.threadId) ?? this.threadId ?? "", ...(turnId ?? call.turnId ? { turnId: turnId ?? call.turnId } : {}), itemId,
+        toolName, displayName, title: `Allow Codex to use ${displayName}?`, reason, input, summary: displayName,
+      },
+      request: { kind: "tool", title: `Allow Codex to use ${displayName}?`, toolName, reason, arguments: shown.text },
+      ...(shown.cut ? { truncated: true as const, ...(shown.omittedBytes ? { omittedBytes: shown.omittedBytes } : {}) } : {}),
+    };
   }
 
   /** What the paths in a request's permissions resolve against (CodexPathContext). */

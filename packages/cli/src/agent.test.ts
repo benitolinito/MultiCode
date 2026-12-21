@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, RoomParticipant, SessionStatusEvent } from "@multicode/protocol";
 import { createAgentAdapter } from "@multicode/agent-adapters";
-import { type AgentLaunchOptions, type LaunchNotices, adapterFor, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { type AgentLaunchOptions, type LaunchNotices, adapterFor, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, mcpFilterCommand, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { type LastAgentSession, readLastAgentConversation } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
@@ -177,10 +177,17 @@ describe("resolveAgentMode", () => {
     expect(resolveAgentMode({ agent: "codex" })).toBeUndefined();
   });
 
-  it("shares MCP servers only in Claude rooms, by plain names", () => {
+  it("shares MCP servers in Claude and Codex rooms, by plain names", () => {
     expect(resolveAgentMode({ agent: "claude", mcpServer: ["docs"] })).toBeUndefined();
-    expect(() => resolveAgentMode({ agent: "codex", mcpServer: ["docs"] })).toThrow(/--mcp-server requires --agent claude/);
+    expect(resolveAgentMode({ agent: "codex", mcpServer: ["docs"] })).toBeUndefined();
     expect(() => resolveAgentMode({ agent: "claude", mcpServer: ["not a name"] })).toThrow(/isn't an MCP server name/);
+    expect(() => resolveAgentMode({ agent: "codex", mcpServer: ["not a name"] })).toThrow(/isn't an MCP server name/);
+  });
+
+  it("starts a Codex room's shared MCP servers through this CLI's mcp-filter command", () => {
+    expect(mcpFilterCommand("/usr/bin/node", ["--import", "tsx", "--inspect-brk=9229", "--enable-source-maps"], "/opt/multicode/cli.mjs"))
+      .toEqual({ command: "/usr/bin/node", args: ["--import", "tsx", "--enable-source-maps", "/opt/multicode/cli.mjs", "mcp-filter", "--"] });
+    expect(() => mcpFilterCommand("/usr/bin/node", [], "")).toThrow(/can't tell where its own CLI is/);
   });
 
   it("lets only Claude rooms run project commands, by plain names", () => {

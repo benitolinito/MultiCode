@@ -34,7 +34,10 @@ export function claudeSandboxArguments(sandbox: boolean | undefined, allowedDoma
   return ["--claude-sandbox", ...domains.flatMap((domain) => ["--claude-sandbox-allow-domain", domain.trim()])];
 }
 
-/** `multicode host` flags for multicode.claudeMcpServers; the CLI checks each name against the host's Claude Code configuration. */
+/**
+ * `multicode host` flags for multicode.claudeMcpServers or multicode.codexMcpServers; the CLI checks each name against
+ * the host's Claude Code or Codex configuration.
+ */
 export function mcpServerArguments(servers: unknown): string[] {
   const names = Array.isArray(servers) ? servers.filter((name): name is string => typeof name === "string" && name.trim() !== "") : [];
   return [...new Set(names.map((name) => name.trim()))].flatMap((name) => ["--mcp-server", name]);

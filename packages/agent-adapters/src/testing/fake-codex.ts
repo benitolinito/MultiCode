@@ -121,6 +121,7 @@ export async function startScripted(
   fake: ScriptedCodex,
   options: Omit<CodexAppServerAdapterOptions, "spawnProcess"> = {},
   startOptions: AgentStartOptions = { cwd: process.cwd() },
+  configRead: Record<string, unknown> = scriptedCodexConfig,
 ): Promise<CodexAppServerAdapter> {
   const adapter = new CodexAppServerAdapter({ ...options, spawnProcess: fake.spawn });
   const started = adapter.start(startOptions);
@@ -133,7 +134,7 @@ export async function startScripted(
   const initialized = await fake.nextWrite();
   if (initialized.method !== "initialized") throw new Error(`Expected initialized, got ${initialized.method ?? "a reply"}`);
   await answer("model/list", { data: scriptedCodexModels });
-  await answer("config/read", scriptedCodexConfig);
+  await answer("config/read", configRead);
   await answer("thread/start", { thread: { id: "thr_1" }, model: "gpt-test" });
   await started;
   return adapter;
