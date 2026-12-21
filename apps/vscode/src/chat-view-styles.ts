@@ -664,6 +664,12 @@ export const chatViewStyles = `
       .picker.mode { justify-content: center; width: 26px; }
       .picker.mode .picker-icon { margin: 0; }
       .picker.mode select { position: absolute; inset: 0; width: 100%; max-width: none; padding: 0; opacity: 0; }
+      /* With a cost chip too, the / button gives its room to the model name: typing / in the prompt opens the same menu,
+         as typing @ does for the mention button. Someone watching has no prompt box, so theirs stays. */
+      .composer:not(.watching) .composerbar:has(#usageChip:not([hidden])) #commandsButton { display: none; }
+      /* The model is the setting people check, so it keeps its name and effort folds to its chevron (its tooltip and
+         menu still give the level). */
+      .composerbar:has(#usageChip:not([hidden])) .model-group .picker:first-child { flex-shrink: 0; max-width: 96px; }
     }
     @container (max-width: 360px) {
       .context-chip span { display: none; }
