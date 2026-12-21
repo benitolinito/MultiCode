@@ -99,6 +99,7 @@ multicode conversations                             # list this workspace's rece
 multicode host --agent claude --resume-conversation <id>   # continue an earlier one in a new room
 multicode host --agent claude --claude-sandbox --claude-sandbox-allow-domain registry.npmjs.org   # sandboxed shell commands that can reach only npm
 multicode host --agent claude --mcp-server docs   # let the room use your Claude Code MCP server "docs"; each call asks the room
+multicode host --agent codex --mcp-server docs    # the same for a Codex room, with "docs" from your Codex configuration
 multicode host --agent claude --claude-command review --claude-command release   # let the room run the project's /review command and /release skill
 ```
 

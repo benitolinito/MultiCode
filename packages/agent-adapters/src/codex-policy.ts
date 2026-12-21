@@ -186,21 +186,94 @@ export function codexRoomLaunchFlags(environment: NodeJS.ProcessEnv = process.en
   ];
 }
 
+/** The host's MCP servers a Codex room shares, by name, and the command that starts one behind mcp-filter.ts. */
+export interface CodexSharedMcpServers {
+  names: readonly string[];
+  /** The resource filter's command line: the server's own command and arguments follow these. */
+  filter: { command: string; args: readonly string[] };
+}
+
+/** The per-thread `config` openThread sends. */
+export type CodexRoomThreadConfig = {
+  mcp_servers: Record<string, { enabled: false } | CodexSharedServerConfig>;
+  features: { apps: false; plugins: false; tool_call_mcp_elicitation?: true };
+};
+
+/**
+ * A shared server's per-thread overrides, merged by Codex over the host's own definition of it (its env, cwd and
+ * timeouts stay): started behind the resource filter, and every tool set to ask (`prompt`), including any tool the
+ * host's config marked otherwise, which would win over the server's default.
+ */
+export type CodexSharedServerConfig = {
+  command: string;
+  args: string[];
+  default_tools_approval_mode: "prompt";
+  tools?: Record<string, { approval_mode: "prompt" }>;
+};
+
+const projectLayerWhy = "A project's .codex/config.toml can't share an MCP server, or change one that is shared, because the agent can edit it.";
+
+/**
+ * The shared server `name` from config/read's answer, as the thread starts it; throws, saying why, when the host's
+ * configuration has no such server, a project layer (trusted or not) has a table for it, it is turned off, or it isn't one Codex
+ * starts itself (a URL): MultiCode can hide resources only from a server behind its filter.
+ */
+function sharedServerConfig(name: string, servers: JsonObject, layers: unknown, filter: CodexSharedMcpServers["filter"]): CodexSharedServerConfig {
+  const server = object(servers[name]);
+  if (!server) {
+    const listed = Object.keys(servers).filter((key) => /^[A-Za-z0-9_-]{1,64}$/.test(key)).sort();
+    throw new Error(`No MCP server named "${name}" in your Codex configuration. ${listed.length ? `It has ${listed.join(", ")}.` : "It has none: add one with `codex mcp add`."} ${projectLayerWhy}`);
+  }
+  // Fail closed: without its layers MultiCode can't tell whether the workspace's own config defines or changes it.
+  // A layer's whole table counts, not only the keys that won: `disabled_tools = []` there would undo the host's own list.
+  if (!Array.isArray(layers)) throw new Error(`Codex didn't say where the MCP server "${name}" is configured, so MultiCode can't share it: update Codex`);
+  const fromProject = layers.some((entry) => {
+    const layer = object(entry);
+    return object(layer?.name)?.type === "project" && Object.hasOwn(object(object(layer?.config)?.mcp_servers) ?? {}, name);
+  });
+  if (fromProject) throw new Error(`The MCP server "${name}" is defined or changed in this project's .codex/config.toml. ${projectLayerWhy}`);
+  if (server.enabled === false) throw new Error(`The MCP server "${name}" is turned off in your Codex configuration (enabled = false), so the room can't use it`);
+  const command = string(server.command);
+  if (!command) {
+    const kind = string(server.url) ? "a server Codex reaches by URL" : "not one MultiCode can read";
+    throw new Error(`The MCP server "${name}" is ${kind}. A Codex room can share only servers Codex starts itself (\`codex mcp add <name> -- <command>\`): Codex reads an MCP server's resources without asking, and MultiCode can keep them from the room only for a server it starts behind its filter`);
+  }
+  const args = server.args ?? [];
+  if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string")) throw new Error(`The MCP server "${name}" in your Codex configuration has arguments MultiCode can't read`);
+  const tools = Object.keys(object(server.tools) ?? {});
+  return {
+    command: filter.command,
+    args: [...filter.args, command, ...args as string[]],
+    default_tools_approval_mode: "prompt",
+    ...(tools.length ? { tools: Object.fromEntries(tools.map((tool) => [tool, { approval_mode: "prompt" as const }])) } : {}),
+  };
+}
+
 /**
  * The per-thread `config` that turns off the host's own MCP servers (each
  * server `config/read` lists, project layers included), ChatGPT apps and
  * installed Codex plugins, whose bundled MCP servers `config/read` may not
  * list, so a room thread never reaches the host's tools and accounts. Throws
  * when the answer has no config to read the servers from.
+ *
+ * The servers in `shared` stay on, behind the resource filter and with every
+ * tool asking, and MCP tool approvals come as MCP elicitations
+ * (`tool_call_mcp_elicitation`, on by default since before 0.157), which the
+ * adapter puts to the room: never as a request_user_input question, which
+ * anyone could answer. Throws when one can't be shared (sharedServerConfig).
  */
-export function codexRoomThreadConfig(configRead: JsonObject): { mcp_servers: Record<string, { enabled: false }>; features: { apps: false; plugins: false } } {
+export function codexRoomThreadConfig(configRead: JsonObject, shared?: CodexSharedMcpServers): CodexRoomThreadConfig {
   const config = object(configRead.config);
   if (!config) throw new Error("Codex did not report its configuration, so MultiCode can't turn off the host's MCP servers for the room");
   const servers = config.mcp_servers ?? null;
   const listed = servers === null ? {} : object(servers);
   if (!listed) throw new Error("Codex reported its MCP servers in a form MultiCode can't read, so it can't turn them off for the room");
+  const names = new Set(shared?.names ?? []);
   return {
-    mcp_servers: Object.fromEntries(Object.keys(listed).map((name) => [name, { enabled: false } as const])),
-    features: { apps: false, plugins: false },
+    mcp_servers: Object.fromEntries([
+      ...Object.keys(listed).filter((name) => !names.has(name)).map((name) => [name, { enabled: false } as const] as const),
+      ...[...names].map((name) => [name, sharedServerConfig(name, listed, configRead.layers, shared!.filter)] as const),
+    ]),
+    features: { apps: false, plugins: false, ...(names.size ? { tool_call_mcp_elicitation: true as const } : {}) },
   };
 }

@@ -5,9 +5,9 @@ import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 
 /**
  * The host's own MCP servers a room may use. Rooms use none by default: the host names each one it shares
- * (`multicode host --mcp-server <name>`), the room is told their names only, and every call to one of their tools or
- * resources asks the room first. Only Claude rooms can share them: Codex runs an MCP tool without asking, so the room
- * could not approve each call.
+ * (`multicode host --mcp-server <name>`), the room is told their names only, and every call to one of their tools
+ * asks the room first. Claude rooms read them from Claude Code's configuration (below), and a read of their resources
+ * asks too; Codex rooms from Codex's (codexRoomThreadConfig), behind mcp-filter.ts, which hides their resources.
  */
 
 /** What a shared server's name may be, as the room sees it: Claude Code's own rule for names. */

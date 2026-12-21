@@ -149,6 +149,7 @@ describe("mcpServerArguments", () => {
     expect(mcpServerArguments([" docs ", "docs", "", 7, "db"])).toEqual(["--mcp-server", "docs", "--mcp-server", "db"]);
     const manifest = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")) as { contributes: { configuration: { properties: Record<string, { default?: unknown; scope?: string }> } } };
     expect(manifest.contributes.configuration.properties["multicode.claudeMcpServers"]).toMatchObject({ scope: "machine", default: [] });
+    expect(manifest.contributes.configuration.properties["multicode.codexMcpServers"]).toMatchObject({ scope: "machine", default: [] });
   });
 });
 

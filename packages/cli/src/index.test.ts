@@ -37,6 +37,23 @@ describe("public join command", () => {
     expect(host.stdout).not.toContain("--viewer");
   });
 
+  it("runs an MCP server behind the resource filter for a Codex room (mcp-filter)", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-filter-cli-"));
+    const server = path.join(directory, "server.mjs");
+    await writeFile(server, `import { createInterface } from "node:readline";\ncreateInterface({ input: process.stdin }).on("line", (line) => { const { id } = JSON.parse(line); process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { capabilities: { tools: {}, resources: {} }, args: process.argv.slice(2) } }) + "\\n"); });\n`);
+    const child = execFile(process.execPath, [cli, "mcp-filter", "--", process.execPath, server, "--stdio", "-x"]);
+    child.stdin?.end('{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":1,"method":"resources/list"}\n');
+    let stdout = "";
+    child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+    const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    expect(code).toBe(0);
+    expect(stdout.trim().split("\n").map((line) => JSON.parse(line) as unknown)).toEqual(expect.arrayContaining([
+      { jsonrpc: "2.0", id: 0, result: { capabilities: { tools: {} }, args: ["--stdio", "-x"] } },
+      { jsonrpc: "2.0", id: 1, error: { code: -32601, message: "MultiCode doesn't share this MCP server's resources with the room" } },
+    ]));
+    await rm(directory, { recursive: true, force: true });
+  });
+
   it("exposes host approval resolution for the VS Code extension", async () => {
     const { stdout } = await execFileAsync(process.execPath, [cli, "approve", "--help"]);
     expect(stdout).toContain("<request-id>");

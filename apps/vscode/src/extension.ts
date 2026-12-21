@@ -262,6 +262,8 @@ export class MultiCodeController implements vscode.Disposable {
     }
     // Only a mode other than the default is passed, so a custom multicode.executable from before Codex had modes still starts.
     if (provider === "codex" && !handedOver) args.push(...codexModeArguments(config.get<string>("codexMode"), config.inspect<string>("codexMode")?.defaultValue));
+    // Machine-scoped, as claudeMcpServers. An older CLI refuses --mcp-server for Codex and says so.
+    if (provider === "codex") args.push(...mcpServerArguments(config.get<unknown>("codexMcpServers", [])));
     const providerExecutable = agentExecutable(provider);
     if (providerExecutable) args.push("--agent-executable", providerExecutable);
     if (handedOver) return args;

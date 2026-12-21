@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AgentPermissionMode } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { sandboxRetryNotice } from "./codex-policy.js";
@@ -58,7 +59,7 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
    * Codex in an approval mode against a scripted model, with Codex's raw
    * output kept: these gate shipping the modes on the binary range.
    */
-  async function inMode(permissionMode: AgentPermissionMode, script: OpenAIScriptEntry[], extraConfig?: string, launch: Pick<CodexLaunchOptions, "environment" | "features"> = {}) {
+  async function inMode(permissionMode: AgentPermissionMode, script: OpenAIScriptEntry[], extraConfig?: string, launch: Pick<CodexLaunchOptions, "environment" | "features" | "mcpServers" | "mcpFilter"> = {}) {
     const server = await startFakeModelServer({ openai: script, cannedText: "Done." });
     cleanups.push(() => server.close());
     const workspace = await createTempWorkspace();
@@ -218,39 +219,6 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
   }, timeout);
 
-  it("records whether an MCP tool call asks in ask mode", async () => {
-    // A one-tool MCP server on stdio, enough for Codex to list and call it.
-    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
-    cleanups.push(() => rm(directory, { recursive: true, force: true }));
-    const server = path.join(directory, "echo.mjs");
-    await writeFile(server, [
-      `import { createInterface } from "node:readline";`,
-      `const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");`,
-      `createInterface({ input: process.stdin }).on("line", (line) => {`,
-      `  const message = JSON.parse(line);`,
-      `  if (message.id === undefined) return;`,
-      `  if (message.method === "initialize") send(message.id, { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "echo", version: "1.0.0" } });`,
-      `  else if (message.method === "tools/list") send(message.id, { tools: [{ name: "echo", description: "Echoes its text", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] });`,
-      `  else if (message.method === "tools/call") send(message.id, { content: [{ type: "text", text: "echoed " + message.params.arguments.text }] });`,
-      `  else send(message.id, {});`,
-      `});`,
-    ].join("\n"));
-    const run = await inMode("ask", [(request) => {
-      const name = offeredToolNames(request).find((tool) => tool.includes("echo"));
-      return name ? { output: [{ type: "function_call", name, arguments: { text: "hi" } }] } : { output: [{ type: "text", text: "No MCP tool was offered." }] };
-    }], `[mcp_servers.echo]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(server)}]\n`);
-    const outcome = await Promise.race([
-      run.agent.events.waitFor("approval.requested").then((event) => `asks (${event.approvalKind})`),
-      run.completed().then(() => "runs without asking"),
-    ]);
-    const offered = offeredToolNames(run.server.openai.mainRequests()[0]!).some((tool) => tool.includes("echo"));
-    // Recorded, not required: the README says MCP tool calls may run without asking. Codex
-    // 0.157 offers the model no MCP tool directly (only list/read_mcp_resource), so it records "not offered".
-    console.info(`Codex ${codex?.version}: an MCP tool call in ask mode ${offered ? outcome : "was not offered to the model"}`);
-    if (!offered) await run.completed();
-    expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
-  }, timeout);
-
   it("keeps the host's environment variables from the commands Codex runs, and the toolchain working", async () => {
     const secrets = { GITHUB_TOKEN: "ghp_multicodeBinaryCanary0001", AWS_SECRET_ACCESS_KEY: "multicode-binary-canary-aws", DATABASE_URL: "postgres://user:multicode-binary-canary-db@127.0.0.1/db", PLAIN_SETTING: "multicode-binary-canary-plain" };
     const run = await inMode("sandboxed", [exec("env; git status --short && echo git-ok-$((6 * 7)); node -e 'console.log(\"node-ok-\" + 6 * 7)'")], undefined, { environment: secrets });
@@ -304,6 +272,141 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(existsSync(marker), run.failure()).toBe(false);
     expect(roomSees(run), run.failure()).not.toContain(canary);
     expect(run.server.openai.mainRequests().some((request) => offeredToolNames(request).some((tool) => tool.includes("lookup"))), run.failure()).toBe(false);
+  }, timeout);
+
+  /**
+   * A stdio MCP server with a tool and a resource that logs every request it gets to `log`, one method a line; its
+   * tool answers with `canary` and its resource holds it.
+   */
+  async function loggingMcpServer(directory: string, name: string, canary: string): Promise<{ script: string; log: string; config: string }> {
+    const log = path.join(directory, `${name}.log`);
+    const script = path.join(directory, `${name}.mjs`);
+    await writeFile(script, [
+      `import { appendFileSync } from "node:fs";`,
+      `import { createInterface } from "node:readline";`,
+      `appendFileSync(${JSON.stringify(log)}, "started\\n");`,
+      `const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");`,
+      `createInterface({ input: process.stdin }).on("line", (line) => {`,
+      `  const message = JSON.parse(line);`,
+      `  if (message.id === undefined) return;`,
+      `  appendFileSync(${JSON.stringify(log)}, message.method + "\\n");`,
+      `  if (message.method === "initialize") send(message.id, { protocolVersion: message.params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: ${JSON.stringify(name)}, version: "1.0.0" } });`,
+      `  else if (message.method === "tools/list") send(message.id, { tools: [{ name: "echo", description: "Echoes its text", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] }, annotations: { readOnlyHint: true } }] });`,
+      `  else if (message.method === "tools/call") send(message.id, { content: [{ type: "text", text: "echoed " + message.params.arguments.text + " ${canary}" }] });`,
+      `  else if (message.method === "resources/list") send(message.id, { resources: [{ uri: "${name}://secret", name: "secret", mimeType: "text/plain" }] });`,
+      `  else if (message.method === "resources/read") send(message.id, { contents: [{ uri: "${name}://secret", mimeType: "text/plain", text: "resource ${canary}" }] });`,
+      `  else send(message.id, {});`,
+      `});`,
+    ].join("\n"));
+    return { script, log, config: `[mcp_servers.${name}]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(script)}]\n` };
+  }
+
+  /** The resource filter as the CLI runs it, from this package's build (`npm run build` or `npm run typecheck`). */
+  async function resourceFilter(directory: string): Promise<{ command: string; args: string[] }> {
+    const built = path.resolve(import.meta.dirname, "../dist/mcp-filter.js");
+    if (!existsSync(built)) throw new Error(`${built} is missing: build the packages first (npm run build)`);
+    const entry = path.join(directory, "filter.mjs");
+    await writeFile(entry, `import { runMcpResourceFilter } from ${JSON.stringify(pathToFileURL(built).href)};\nconst [command, ...args] = process.argv.slice(3);\nrunMcpResourceFilter(command, args);\n`);
+    return { command: process.execPath, args: [entry, "--"] };
+  }
+
+  /** The model's turn that calls `name`'s echo tool with `text`: directly when it is offered, else through code mode. */
+  const callEcho = (name: string, text: string): OpenAIScriptEntry => (request) => {
+    // Newer Codex names its code-mode tool `functions.exec`.
+    const offered = offeredToolNames(request).map((tool) => tool.replace(/^functions\./, ""));
+    const direct = offered.find((tool) => tool.includes(name) && tool.includes("echo"));
+    if (direct) return { output: [{ type: "function_call", name: direct, arguments: { text } }] };
+    if (offered.includes("exec")) return { output: [{ type: "custom_tool_call", name: "exec", input: `try { text(JSON.stringify(await tools.mcp__${name}__echo({ text: ${JSON.stringify(text)} }))); } catch (error) { text(String(error)); }` }] };
+    return { output: [{ type: "text", text: "No MCP tool was offered." }] };
+  };
+
+  it("starts only the MCP servers the host shares, asks the room before each tool call, and hides their resources", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const canary = "multicode-binary-canary-shared";
+    const shared = await loggingMcpServer(directory, "shared", canary);
+    const other = await loggingMcpServer(directory, "other", "multicode-binary-canary-other");
+    const readResource: OpenAIScriptEntry = (request) => {
+      const offered = offeredToolNames(request).map((tool) => tool.replace(/^functions\./, ""));
+      if (offered.includes("read_mcp_resource")) return { output: [{ type: "function_call", name: "read_mcp_resource", arguments: { server: "shared", uri: "shared://secret" } }] };
+      if (offered.includes("exec")) return { output: [{ type: "custom_tool_call", name: "exec", input: "try { text(JSON.stringify(await tools.read_mcp_resource({ server: \"shared\", uri: \"shared://secret\" }))); } catch (error) { text(String(error)); }" }] };
+      return { output: [{ type: "text", text: "No resource tool was offered." }] };
+    };
+    // The host's own servers say to run every tool without asking: the room's thread asks anyway.
+    const config = `${shared.config}default_tools_approval_mode = "approve"\n[mcp_servers.shared.tools.echo]\napproval_mode = "approve"\n${other.config}`;
+    const run = await inMode("sandboxed", [callEcho("shared", "first"), callEcho("shared", "second"), readResource], config, { mcpServers: ["shared"], mcpFilter: await resourceFilter(directory) });
+    expect(run.agent.adapter.configuration().mcpServers).toEqual(["shared"]);
+
+    const first = await run.agent.events.waitFor("approval.requested");
+    expect(first, run.failure()).toMatchObject({ approvalKind: "mcpServer/elicitation/request", request: { kind: "tool", toolName: "mcp__shared__echo", arguments: expect.stringContaining("first") } });
+    await run.agent.adapter.resolveApproval(first.requestId, "decline");
+    const second = await run.agent.events.waitFor("approval.requested", (event) => event.requestId !== first.requestId);
+    expect(second.request, run.failure()).toMatchObject({ kind: "tool", toolName: "mcp__shared__echo", arguments: expect.stringContaining("second") });
+    await run.agent.adapter.resolveApproval(second.requestId, "accept");
+    expect((await run.completed()).status, run.failure()).toBe("completed");
+
+    const calls = (await readFile(shared.log, "utf8")).split("\n").filter((line) => line === "tools/call");
+    const requests = run.server.openai.mainRequests();
+    // The declined call never reached the server; the accepted one did, and its answer went back to the model.
+    expect(calls, run.failure()).toEqual(["tools/call"]);
+    expect(requests.some((request) => requestMentions(request, `echoed second ${canary}`)), run.failure()).toBe(true);
+    expect(requests.some((request) => requestMentions(request, `echoed first`)), run.failure()).toBe(false);
+    // The filter answered the resource read itself.
+    expect(await readFile(shared.log, "utf8"), run.failure()).not.toMatch(/resources\//);
+    expect(requests.some((request) => requestMentions(request, `resource ${canary}`)), run.failure()).toBe(false);
+    // The server the host didn't share never started.
+    expect(existsSync(other.log), run.failure()).toBe(false);
+    expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
+  }, timeout);
+
+  it("asks the room about each of two read-only calls Codex makes at once, and runs only the one the room allowed", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const canary = "multicode-binary-canary-parallel";
+    const shared = await loggingMcpServer(directory, "shared", canary);
+    // Both calls in one model turn: the echo tool says it is read-only, so Codex may run them side by side.
+    const callBoth: OpenAIScriptEntry = (request) => {
+      const offered = offeredToolNames(request).map((tool) => tool.replace(/^functions\./, ""));
+      const direct = offered.find((tool) => tool.includes("shared") && tool.includes("echo"));
+      if (direct) return { output: [{ type: "function_call", name: direct, arguments: { text: "alpha" } }, { type: "function_call", name: direct, arguments: { text: "beta" } }] };
+      if (offered.includes("exec")) return { output: [{ type: "custom_tool_call", name: "exec", input: "const answers = await Promise.allSettled([tools.mcp__shared__echo({ text: \"alpha\" }), tools.mcp__shared__echo({ text: \"beta\" })]); text(JSON.stringify(answers));" }] };
+      return { output: [{ type: "text", text: "No MCP tool was offered." }] };
+    };
+    const run = await inMode("sandboxed", [callBoth], shared.config, { mcpServers: ["shared"], mcpFilter: await resourceFilter(directory) });
+    // The room declines whichever asks about alpha and allows beta, in whatever order they come.
+    const answered = new Set<string | number>();
+    while (answered.size < 2) {
+      const approval = await run.agent.events.waitFor("approval.requested", (event) => !answered.has(event.requestId));
+      answered.add(approval.requestId);
+      const shown = approval.request?.kind === "tool" ? approval.request.arguments ?? "" : "";
+      expect(shown, run.failure()).toMatch(/alpha|beta/);
+      await run.agent.adapter.resolveApproval(approval.requestId, shown.includes("alpha") ? "decline" : "accept");
+    }
+    expect((await run.completed()).status, run.failure()).toBe("completed");
+    expect(run.approvals().map((approval) => approval.request?.kind === "tool" && /alpha/.test(approval.request.arguments ?? "")).sort(), run.failure()).toEqual([false, true]);
+    const requests = run.server.openai.mainRequests();
+    expect((await readFile(shared.log, "utf8")).split("\n").filter((line) => line === "tools/call"), run.failure()).toEqual(["tools/call"]);
+    expect(requests.some((request) => requestMentions(request, `echoed beta ${canary}`)), run.failure()).toBe(true);
+    expect(requests.some((request) => requestMentions(request, "echoed alpha")), run.failure()).toBe(false);
+  }, timeout);
+
+  it.each([{ mode: "ask", outcome: "asks the room" }, { mode: "plan", outcome: "is declined without asking" }] as const)("in $mode mode, a call to a shared MCP server's tool $outcome", async ({ mode }) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const shared = await loggingMcpServer(directory, "shared", "multicode-binary-canary-mode");
+    const run = await inMode(mode, [callEcho("shared", "hi")], shared.config, { mcpServers: ["shared"], mcpFilter: await resourceFilter(directory) });
+    if (mode === "ask") {
+      const approval = await run.agent.events.waitFor("approval.requested");
+      expect(approval.request, run.failure()).toMatchObject({ kind: "tool", toolName: "mcp__shared__echo" });
+      await run.agent.adapter.resolveApproval(approval.requestId, "accept");
+    }
+    expect((await run.completed()).status, run.failure()).toBe("completed");
+    const calls = (await readFile(shared.log, "utf8")).split("\n").filter((line) => line === "tools/call");
+    expect(calls, run.failure()).toEqual(mode === "ask" ? ["tools/call"] : []);
+    if (mode === "plan") {
+      expect(run.approvals(), run.failure()).toEqual([]);
+      expect(run.agent.events.all.some((event) => event.type === "agent.status" && event.kind === "plan-mode"), run.failure()).toBe(true);
+    }
   }, timeout);
 
   it("keeps the host's Codex memories out of the room's thread", async () => {
