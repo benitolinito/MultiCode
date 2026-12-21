@@ -671,7 +671,7 @@ describe("normalizeCodexMessage", () => {
     const older = adapter.rewindConversation("turn_1");
     const refused = await fake.nextWrite();
     fake.send({ id: refused.id as number, error: { code: -32600, message: "Invalid request: unknown variant `thread/revert`" } });
-    await expect(older).resolves.toEqual({ rewound: false, reason: "this Codex can't rewind its conversation (it needs Codex 0.178 or newer)" });
+    await expect(older).resolves.toEqual({ rewound: false, reason: "this Codex can't rewind its conversation" });
     await adapter.stop();
   });
 
