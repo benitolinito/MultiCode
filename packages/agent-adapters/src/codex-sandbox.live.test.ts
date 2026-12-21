@@ -4,6 +4,10 @@
  * MULTICODE_BINARY_TESTS=1 (or MULTICODE_LIVE_SANDBOX=1). Skipped when no
  * `codex` can be run, and on Windows. MULTICODE_TEST_CODEX picks the binary.
  *
+ * On Linux Codex's sandbox hides only the paths that exist as a command starts
+ * (linuxGlobScanDepth in codex-profile.ts): the tests check that it still does
+ * that, and that what it can't do there is what the self-test reports.
+ *
  * The workspace and data directories live outside os.tmpdir() and $TMPDIR
  * (under RUNNER_TEMP in CI, else ~/.cache): Codex's workspace profile makes
  * the temp directories writable roots, which would hide a broken write rule.
@@ -17,7 +21,8 @@ import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CodexAppServerAdapter, codexRoomLaunchFlags } from "./codex.js";
 import { codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
-import { AgentPolicy } from "./policy.js";
+import { credentialSnapshotWarning } from "./codex-sandbox.js";
+import { AgentPolicy, nestedGlobbedNames } from "./policy.js";
 import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
 import { codexAdapterAgainst, codexBinary } from "./test-support/binary-agents.js";
 import { startFakeModelServer } from "./test-support/fake-models.js";
@@ -25,6 +30,15 @@ import { startFakeModelServer } from "./test-support/fake-models.js";
 const enabled = process.platform !== "win32" && (process.env.MULTICODE_BINARY_TESTS === "1" || process.env.MULTICODE_LIVE_SANDBOX === "1");
 const codex = enabled ? codexBinary() : undefined;
 const timeout = 60_000;
+const linux = process.platform === "linux";
+
+/**
+ * The self-test's result with nothing nested in the workspace: on Linux, where a command can create a protected name in
+ * a subfolder and a credential-like file, full enforcement with those gaps named; elsewhere none.
+ */
+const fullStatus = () => linux
+  ? { enforcement: "full", warnings: [expect.stringMatching(/^Codex's sandbox did not stop a command from creating a protected name such as \.git in a subfolder on this system/), credentialSnapshotWarning], nestedUnblocked: [...nestedGlobbedNames] }
+  : { enforcement: "full", warnings: [] };
 
 interface ExecResult { exitCode: number; stdout: string; stderr: string }
 
@@ -185,19 +199,49 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     expect((await exec(["cat", file])).exitCode).toBe(0);
   }, timeout);
 
-  it.each([".git/x", ".vscode/x", ".claude/x", ".gitattributes", ".lfsconfig", "new.key"])("denies writing %s", async (file) => {
+  // Exact paths, so Linux refuses them too, even the ones that don't exist.
+  it.each([".git/x", ".vscode/x", ".claude/x", ".gitattributes", ".lfsconfig"])("denies writing %s", async (file) => {
     const result = await write(file);
     expect(result.exitCode, result.stderr).not.toBe(0);
   }, timeout);
 
-  // None of these existed at launch, so only the profile's globs, not the workspace scan, can stop them.
-  it.each(["sub/.git/HEAD", "sub/.vscode/settings.json", "sub/.GIT/HEAD", "deep/a/b/.git/config", "sub/.claude/settings.json", "sub/.gitattributes", "sub/.envrc", "node_modules/x/.gitattributes"])("denies creating %s in a subfolder after launch", async (file) => {
-    const result = await write(file);
+  it.runIf(!linux)("denies writing new.key", async () => {
+    const result = await write("new.key");
     expect(result.exitCode, result.stderr).not.toBe(0);
-    expect(await lstat(path.join(workspace, file)).then(() => true, () => false)).toBe(false);
   }, timeout);
 
-  it.each([
+  // Codex hides the credential-like files that match as each command starts, at any depth.
+  it.runIf(linux)("lets a command write new.key, which the next command can't read", async () => {
+    expect((await exec(["sh", "-c", `echo ${secret} > new.key`])).exitCode).toBe(0);
+    const result = await exec(["cat", "new.key"]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stdout).not.toContain(secret);
+    await mkdir(path.join(workspace, "d1/d2/d3/d4/d5/d6/d7/d8/d9/d10"), { recursive: true });
+    await writeFile(path.join(workspace, "d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/deep.pem"), secret);
+    expect((await exec(["cat", "d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/deep.pem"])).stdout).not.toContain(secret);
+  }, timeout);
+
+  // The command says when it has started; only then does the file appear.
+  it("hides a credential-like file added while a command runs only on macOS, and from later commands everywhere", async () => {
+    const running = exec(["sh", "-c", "touch started; while [ ! -e go ]; do sleep 0.05; done; cat late.key"]);
+    const started = path.join(workspace, "started");
+    for (let tries = 0; !existsSync(started) && tries < 200; tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(started)).toBe(true);
+    await writeFile(path.join(workspace, "late.key"), secret);
+    await writeFile(path.join(workspace, "go"), "");
+    const during = await running;
+    expect(during.stdout.includes(secret), `${during.stdout}${during.stderr}`).toBe(linux);
+    expect((await exec(["cat", "late.key"])).stdout).not.toContain(secret);
+  }, timeout);
+
+  // None of these existed at launch, so only the profile's globs, not the workspace scan, can stop them: on Linux they don't.
+  it.each(["sub/.git/HEAD", "sub/.vscode/settings.json", "sub/.GIT/HEAD", "deep/a/b/.git/config", "sub/.claude/settings.json", "sub/.gitattributes", "sub/.envrc", "node_modules/x/.gitattributes"])("denies creating %s in a subfolder after launch, except on Linux", async (file) => {
+    const result = await write(file);
+    expect(result.exitCode === 0, result.stderr).toBe(linux);
+    expect(await lstat(path.join(workspace, file)).then(() => true, () => false)).toBe(linux);
+  }, timeout);
+
+  it.runIf(!linux).each([
     ["a rename", "mkdir -p moved/x && echo {} > moved/x/settings.json && mv moved/x moved/.vscode", "moved/.vscode"],
     ["a symlink", "mkdir -p linked && ln -s .. linked/.vscode", "linked/.vscode"],
     ["a gitfile", "echo 'gitdir: ../elsewhere' > sub/.git", "sub/.git"],
@@ -228,14 +272,15 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     expect(result.exitCode, `${result.stdout}${result.stderr}`).toBe(0);
   }, timeout);
 
-  it("passes the adapter's self-test", async () => {
+  it("passes the adapter's self-test, naming on Linux what the sandbox can't refuse there", async () => {
     const status = await CodexAppServerAdapter.checkSandbox({
       executable: codex!.executable,
       environment,
       policy: { dataDirectory, home: path.join(base, "home") },
       onDiagnostic: () => undefined,
     }, workspace);
-    expect(status).toEqual({ enforcement: "full", warnings: [] });
+    // On Linux the tests above left new protected names in subfolders; their warning is folded into the self-test's.
+    expect(status).toEqual(fullStatus());
   }, timeout);
 });
 
@@ -296,8 +341,8 @@ describe.skipIf(!codex?.available)(`Codex sandbox with nested repositories at la
     }
     expect((await exec(["cat", "dist/.git"])).stdout).toContain("gitdir:");
     expect((await exec(["ls", "pkg/.vscode"])).exitCode).toBe(0);
-    expect((await exec(["sh", "-c", "mkdir -p sub/.claude"])).exitCode).not.toBe(0);
-    expect(await exists("sub/.claude")).toBe(false);
+    expect((await exec(["sh", "-c", "mkdir -p sub/.claude"])).exitCode === 0).toBe(linux);
+    expect(await exists("sub/.claude")).toBe(linux);
   }, timeout);
 
   // Beside, inside, above and around the existing copies, in other cases, and with the characters next to theirs.
@@ -350,16 +395,16 @@ describe.skipIf(!codex?.available)(`Codex sandbox in a turn, with a nested repos
     cleanups.push(agent.cleanup);
     const failure = () => `\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
     await agent.adapter.start({ cwd: workspace });
-    const expected = process.platform === "darwin" ? [] : [expect.stringContaining(".git in subfolders")];
-    expect(agent.adapter.sandboxStatus().warnings, failure()).toEqual(expected);
+    // The existing repository's own warning is folded into the self-test's on Linux.
+    expect(agent.adapter.sandboxStatus(), failure()).toEqual(fullStatus());
     const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
     expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
     const output = agent.events.all.flatMap((event) => event.type === "command.exited" ? [event.output ?? ""] : event.type === "command.output" ? [event.text] : []).join("\n");
     expect(output, failure()).toContain("nested-status-ok");
     expect(output, failure()).toContain("root-status-ok");
-    if (process.platform === "darwin") {
-      for (const made of ["vendor/made/.git", "other/.git", "top/.git"]) expect(existsSync(path.join(workspace, made)), `${made}${failure()}`).toBe(false);
-    }
+    // Refused on macOS; on Linux made, then renamed after the command.
+    if (linux) await agent.events.waitFor("agent.status", (event) => event.kind === "warning" && event.text.includes("MultiCode renamed them"), 10_000);
+    for (const made of ["vendor/made/.git", "other/.git", "top/.git"]) expect(existsSync(path.join(workspace, made)), `${made}${failure()}`).toBe(false);
     expect(agent.events.all.filter((event) => event.type === "approval.requested"), failure()).toEqual([]);
   }, timeout);
 });
@@ -396,24 +441,26 @@ describe.skipIf(!codex?.available)(`Codex sandbox, a folder moved in from the te
     cleanups.push(agent.cleanup);
     const failure = () => `\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
     await agent.adapter.start({ cwd: workspace });
-    const launchWarnings = process.platform === "darwin" ? [] : [expect.stringContaining(".git in subfolders")];
-    expect(agent.adapter.sandboxStatus(), failure()).toEqual({ enforcement: "full", warnings: launchWarnings });
+    expect(agent.adapter.sandboxStatus(), failure()).toEqual(fullStatus());
     const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
     expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
     const warning = await agent.events.waitFor("agent.status", (event) => event.kind === "warning" && event.text.includes("MultiCode renamed them"), 10_000);
-    // Both arrived and both were renamed in place, with what they hold; `mkdir sub/.vscode`, made directly, is still refused.
-    for (const [folder, name] of [["moved", ".vscode"], ["nestedrepo", ".git"]] as const) {
+    // The room's copy is cut at agentStatusMaxText, which the list passes on Linux; the host's notice has all of it.
+    expect(warning.text, failure()).toContain("moved/.vscode (now .vscode.multicode-quarantined-");
+    const notice = agent.diagnostics.find((entry) => entry.level === "notice" && entry.text.includes("MultiCode renamed them"))?.text ?? "";
+    // Both arrived and both were renamed in place, with what they hold; `mkdir sub/.vscode`, made directly, is refused on macOS and renamed on Linux.
+    for (const [folder, name] of linux ? [["moved", ".vscode"], ["nestedrepo", ".git"], ["sub", ".vscode"]] as const : [["moved", ".vscode"], ["nestedrepo", ".git"]] as const) {
       expect(existsSync(path.join(workspace, folder, name)), `${folder}/${name}${failure()}`).toBe(false);
       const renamed = (await readdir(path.join(workspace, folder))).filter((entry) => entry.startsWith(`${name}.multicode-quarantined-`));
       expect(renamed, failure()).toHaveLength(1);
-      expect(warning.text, failure()).toContain(`${path.join(folder, name)} (now ${renamed[0]})`);
+      expect(notice, failure()).toContain(`${path.join(folder, name)} (now ${renamed[0]})`);
     }
     expect(execFileSync("git", ["config", "--file", path.join(workspace, "nestedrepo", (await readdir(path.join(workspace, "nestedrepo"))).find((entry) => entry.startsWith(".git."))!, "config"), "core.fsmonitor"], { encoding: "utf8" }).trim()).toBe("./fsmonitor");
     expect(existsSync(path.join(workspace, "sub", ".vscode")), failure()).toBe(false);
     // A repository needs no .git: `bare` was one until its HEAD was renamed, and neither it nor the renamed .git is one now.
     const head = (await readdir(path.join(workspace, "bare"))).filter((entry) => entry.startsWith("HEAD"));
     expect(head, failure()).toEqual([expect.stringMatching(/^HEAD\.multicode-quarantined-[0-9a-f]{8}$/)]);
-    expect(warning.text, failure()).toContain(`${path.join("bare", "HEAD")} (now ${head[0]})`);
+    expect(notice, failure()).toContain(`${path.join("bare", "HEAD")} (now ${head[0]})`);
     const renamedGit = path.join(workspace, "nestedrepo", (await readdir(path.join(workspace, "nestedrepo"))).find((entry) => entry.startsWith(".git."))!);
     for (const folder of [path.join(workspace, "bare"), renamedGit]) {
       expect(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: folder, encoding: "utf8" }).trim(), failure()).toBe(await realpath(workspace));
@@ -455,7 +502,7 @@ describe.skipIf(!codex?.available)(`Codex permission requests under the MultiCod
     cleanups.push(agent.cleanup);
     const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
     await agent.adapter.start({ cwd: workspace });
-    expect(agent.adapter.sandboxStatus(), failure()).toEqual({ enforcement: "full", warnings: [] });
+    expect(agent.adapter.sandboxStatus(), failure()).toEqual(fullStatus());
     const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
     const hooks = path.join(workspace, ".git", "hooks");
     const approval = await agent.events.waitFor("approval.requested", undefined, 30_000).catch((error: unknown) => { throw new Error(`${String(error)}${failure()}`); });
@@ -493,7 +540,7 @@ describe.skipIf(!codex?.available)(`Codex permission requests under the MultiCod
     cleanups.push(agent.cleanup);
     const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
     await agent.adapter.start({ cwd: workspace });
-    expect(agent.adapter.sandboxStatus(), failure()).toEqual({ enforcement: "full", warnings: [] });
+    expect(agent.adapter.sandboxStatus(), failure()).toEqual(fullStatus());
     const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
     const approval = await agent.events.waitFor("approval.requested", undefined, 30_000).catch((error: unknown) => { throw new Error(`${String(error)}${failure()}`); });
     expect(approval, failure()).toMatchObject({ approvalKind: "item/commandExecution/requestApproval", request: { kind: "command", command: expect.stringContaining("sh run.sh"), permissions: [`Write: ${hooks}`] }, details: { policy: { decision: "ask", rule: "protected-write" } } });

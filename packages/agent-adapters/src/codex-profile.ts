@@ -1,27 +1,9 @@
 import path from "node:path";
 import { normalizePolicySegment } from "@multicode/protocol";
-import { type AgentPolicy, codexProtectedPaths, resolveRealTarget } from "./policy.js";
+import { type AgentPolicy, codexProtectedPaths, nestedGlobbedNames, resolveRealTarget } from "./policy.js";
 
 /** The id of the Codex permission profile MultiCode defines for a room. */
 export const codexRoomProfileId = "multicode-room";
-
-/** The names protected at any depth, not only at the workspace root: existing copies below it are read-only. */
-export const nestedProtectedNames: readonly string[] = codexProtectedPaths.filter((name) => !name.includes("/"));
-
-/**
- * Protected names that matter only at a project's root, and that packages often ship: a glob refusing them in
- * subfolders would break offline installs and archive extraction.
- */
-const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".devcontainer", ".mcp.json", ".multicode"]);
-
-/**
- * The nested names a sandboxed command also cannot create directly (nestedProtectedGlob): the ones a copy in a subfolder
- * changes something for the host through. A nested `.git` is a repository the host's git and VS Code open, with its
- * own config and hooks; git applies a nested `.gitattributes` to the files below it; direnv loads a nested `.envrc`;
- * VS Code, Claude Code and Codex read `.vscode`, `.claude`, `.codex` and `.agents` when started in that subfolder.
- * A name protocol adds later is globbed unless it is listed in readAtRootOnly.
- */
-const nestedGlobbedNames: readonly string[] = nestedProtectedNames.filter((name) => !readAtRootOnly.has(name));
 
 /**
  * The `:project_roots` glob that keeps a sandboxed command from creating a
@@ -33,7 +15,10 @@ const nestedGlobbedNames: readonly string[] = nestedProtectedNames.filter((name)
  * does not win over the glob. So a name with copies below the root at launch
  * gets nestedExceptGlobs instead. A folder moved in whole can still bring
  * one, since only the rename's own paths are checked; the Codex adapter
- * looks for those after each command.
+ * looks for those after each command. All of this is Seatbelt's, on macOS:
+ * on Linux Codex can only hide paths that exist as a command starts
+ * (linuxGlobScanDepth), so there the glob stops nothing, and the adapter's
+ * self-test finds that and says so.
  */
 const nestedProtectedGlob = (name: string) => `*/**/${name}`;
 
@@ -137,7 +122,8 @@ export function nestedExceptGlobs(name: string, parents: readonly string[], budg
 /**
  * Credential-like names that are never templates, denied under every project
  * root. Codex cannot carve an exact file out of a glob deny, so `.env.*` is
- * not here: it would take `.env.example` with it.
+ * not here: it would take `.env.example` with it. On macOS Seatbelt matches
+ * them as a command opens a path; on Linux see linuxGlobScanDepth.
  */
 const codexSensitiveGlobs: readonly string[] = [
   "**/.env", "**/.env.local", "**/.env.*.local", "**/.env.production", "**/.env.prod", "**/.env.development", "**/.env.dev", "**/.env.staging", "**/.env.test",
@@ -201,6 +187,16 @@ export interface CodexRoomProfile {
   flags: string[];
 }
 
+/**
+ * The `glob_scan_max_depth` the profile gives Codex on Linux. Bubblewrap can only hide paths that exist, so there
+ * Codex (0.157 through 0.180 at least) turns each `none` glob into the regular files that match it when a command
+ * starts, by walking the project root: a file added while the command runs, or a folder (such as a new `sub/.git`),
+ * is not covered, which the adapter's self-test measures. Without a depth Codex walks the whole tree, as MultiCode
+ * wants, but warns about every `**` glob at each start; no path a command can open by name (PATH_MAX, 4096 bytes)
+ * has this many parts, so this depth walks the whole tree too and keeps Codex quiet.
+ */
+export const linuxGlobScanDepth = 4096;
+
 async function realAndConfigured(target: string): Promise<string[]> {
   const configured = path.resolve(target);
   const real = await resolveRealTarget(configured).catch(() => configured);
@@ -258,6 +254,7 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     }
   }
   const table = [
+    ...policy.platform === "linux" ? [`glob_scan_max_depth = ${linuxGlobScanDepth}`] : [],
     ...filesystem.map(([target, access]) => `${tomlString(target)} = ${tomlString(access)}`),
     `${tomlString(":project_roots")} = { ${globs.map((glob) => `${tomlString(glob)} = "none"`).join(", ")} }`,
   ].join(", ");

@@ -2,7 +2,7 @@ import type { Dirent } from "node:fs";
 import { readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isSensitiveWorkspacePath, normalizePolicySegment } from "@multicode/protocol";
-import { nestedProtectedNames } from "./codex-profile.js";
+import { nestedProtectedNames } from "./policy.js";
 
 interface WorkspaceSensitiveScan {
   /** Absolute credential-like files and directories (templates excluded). */

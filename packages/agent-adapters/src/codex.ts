@@ -26,10 +26,10 @@ import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestio
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
-import { type CodexSandboxStatus, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { type LinuxSandboxProblem, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
-import { AgentPolicy, type AgentPolicyOptions, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, nestedGlobbedNames } from "./policy.js";
 import { scanWorkspaceSensitivePaths, type WorkspaceScanLimits } from "./workspace-scan.js";
 import { WindowsCommandLineTooLong, killProcessTree, windowsLaunch } from "./windows-spawn.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
@@ -321,6 +321,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
    */
   private nestedCheck: { again: boolean; last: boolean; done: Promise<void> } | undefined;
   private sandbox: CodexSandboxStatus = { enforcement: "partial", cause: "not-configured", reason: sandboxReasons["not-configured"], warnings: [] };
+  /** The protected names sandboxed commands can create in subfolders here (CodexSandboxStatus.nestedUnblocked). */
+  private nestedUnblocked: string[] = [];
+  /** The nestedUnguardedWarning in sandbox.warnings, which a failed subfolder check replaces with a wider one. */
+  private unguardedWarning: string | undefined;
   /** Recent redacted Codex output, newest last. */
   private readonly outputTail: string[] = [];
   private stopping = false;
@@ -430,7 +434,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** How much of MultiCode's policy this Codex process enforces. Host-local apart from `enforcement`. */
   sandboxStatus(): CodexSandboxStatus {
-    return { ...this.sandbox, warnings: [...this.sandbox.warnings] };
+    const unblocked = this.sandbox.enforcement === "full" ? this.nestedUnblocked : [];
+    return { ...this.sandbox, warnings: [...this.sandbox.warnings], ...(unblocked.length ? { nestedUnblocked: [...unblocked] } : {}) };
   }
 
   /** The profile for this workspace, or undefined when the adapter has no policy (tests and replays). */
@@ -470,6 +475,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (profile.nestedUnguarded.length) {
       const warning = nestedUnguardedWarning(profile.nestedUnguarded, !truncated);
       this.sandbox.warnings.push(warning);
+      this.unguardedWarning = warning;
+      this.nestedUnblocked = [...profile.nestedUnguarded];
       this.diagnose({ level: "notice", text: `${warning}.` });
     }
     // A walk that stopped early has no complete list to compare later walks with; scanTruncatedWarning says so.
@@ -688,9 +695,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /**
    * Checks in a real sandboxed command that the profile works on this system:
-   * a canary in MultiCode's data directory must be unreadable, `.git` must
-   * refuse a new file, and a subfolder must refuse a new protected name. The
-   * canary and any probe file are always removed.
+   * a canary in MultiCode's data directory must be unreadable and `.git` must
+   * refuse a new file, or enforcement is partial. Then, in a throwaway folder
+   * (throwawayChecks), what only narrows the statement: whether a subfolder
+   * refuses a new protected name, and whether credential-like files are hidden
+   * as commands open them or only as they start. The canary and any probe
+   * file are always removed.
    */
   private async selfTest(cwd: string, profile: CodexRoomProfile): Promise<void> {
     if (this.options.sandboxSelfTest === false) return;
@@ -732,38 +742,73 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.degrade("self-test", this.linuxProblem ? `${failures.join("; ")}; bubblewrap can't run on this host` : failures.join("; "));
       return;
     }
-    const nested = await this.nestedProtectionFailure(profile);
-    // Reads and the root's protected paths are enforced, so this is a gap of the kind nestedUnguardedWarning names, not partial enforcement.
-    if (nested) {
-      const warning = nestedUncheckedWarning(nested, this.nestedWatch !== undefined);
-      this.sandbox.warnings.push(warning);
-      this.diagnose({ level: "notice", text: `${warning}.` });
+    // Reads and the root's protected paths are enforced, so these are gaps of the kind nestedUnguardedWarning names, not partial enforcement.
+    const gaps = await this.throwawayChecks(profile);
+    if (gaps.nested) {
+      // No name is blocked then, so the statement names them all, and this warning covers the unguarded one's.
+      const names = new Set([...profile.nestedGuarded, ...profile.nestedUnguarded]);
+      this.nestedUnblocked = nestedGlobbedNames.filter((name) => names.has(name));
+      this.sandbox.warnings = this.sandbox.warnings.filter((warning) => warning !== this.unguardedWarning);
+      this.warn(nestedUncheckedWarning(gaps.nested, this.nestedWatch !== undefined));
     }
+    if (gaps.credentialRead) this.warn(credentialReadWarning(gaps.credentialRead));
+    else if (gaps.credentialSnapshot) this.warn(credentialSnapshotWarning);
+  }
+
+  /** Adds a warning to the statement and tells the host. */
+  private warn(warning: string): void {
+    this.sandbox.warnings.push(warning);
+    this.diagnose({ level: "notice", text: `${warning}.` });
   }
 
   /**
-   * Whether a sandboxed command can create a protected name, such as `.git`,
-   * in a new subfolder. Codex applies the profile's globs below the command's
-   * working directory, so the check runs in a throwaway directory of its own
-   * rather than the workspace.
+   * Checks in a throwaway directory of its own, since Codex applies the profile's globs below the command's working
+   * directory rather than the workspace's: whether a sandboxed command can create a protected name, such as `.git`,
+   * in a new subfolder (`nested`, why it could); whether it can read a credential-like file there before it starts
+   * (`credentialRead`); and whether it can create one (`credentialSnapshot`). A sandbox that matches the globs as a
+   * command opens a path, as Seatbelt does, refuses that; one that can only hide the files that match as a command
+   * starts, as Codex's bubblewrap sandbox on Linux, lets it, and then a file added while a command runs is readable.
    */
-  private async nestedProtectionFailure(profile: CodexRoomProfile): Promise<string | undefined> {
-    const name = profile.nestedGuarded[0];
-    if (!name) return undefined;
+  private async throwawayChecks(profile: CodexRoomProfile): Promise<{ nested?: string; credentialRead?: string; credentialSnapshot?: boolean }> {
     let directory: string | undefined;
+    const gaps: { nested?: string; credentialRead?: string; credentialSnapshot?: boolean } = {};
     try {
       directory = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-sandbox-probe-")));
-      // Not a folder the workspace could have a copy in already, which the profile's globs leave out (nestedExceptGlobs).
-      const target = path.join(directory, `multicode-probe-${randomBytes(6).toString("hex")}`, name);
-      await mkdir(path.dirname(target));
-      const created = await this.exec(["mkdir", target], directory);
-      const exists = await lstat(target).then(() => true, () => false);
-      return created.exitCode === 0 || exists ? `a sandboxed command created ${name} in a subfolder` : undefined;
     } catch (error) {
-      return `the subfolder check could not run: ${error instanceof Error ? error.message : String(error)}`;
-    } finally {
-      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      const detail = `the throwaway folder could not be made: ${error instanceof Error ? error.message : String(error)}`;
+      return { ...profile.nestedGuarded.length ? { nested: detail } : {}, credentialRead: detail };
     }
+    try {
+      const name = profile.nestedGuarded[0];
+      if (name) {
+        try {
+          // Not a folder the workspace could have a copy in already, which the profile's globs leave out (nestedExceptGlobs).
+          const target = path.join(directory, `multicode-probe-${randomBytes(6).toString("hex")}`, name);
+          await mkdir(path.dirname(target));
+          const created = await this.exec(["mkdir", target], directory);
+          const exists = await lstat(target).then(() => true, () => false);
+          if (created.exitCode === 0 || exists) gaps.nested = `a sandboxed command created ${name} in a subfolder`;
+        } catch (error) {
+          gaps.nested = `the subfolder check could not run: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+      const tag = randomBytes(6).toString("hex");
+      // Names `**/*.key` (codexSensitiveGlobs) covers.
+      const held = path.join(directory, `multicode-probe-${tag}-held.key`);
+      const made = path.join(directory, `multicode-probe-${tag}-made.key`);
+      const secret = randomBytes(16).toString("hex");
+      try {
+        await writeFile(held, secret, { mode: 0o600, flag: "wx" });
+        const result = await this.exec(["sh", "-c", "cat \"$1\"; echo x > \"$2\"", "sh", held, made], directory);
+        if (result.output.includes(secret)) gaps.credentialRead = "a sandboxed command read a .key file";
+        if (await lstat(made).then(() => true, () => false)) gaps.credentialSnapshot = true;
+      } catch (error) {
+        gaps.credentialRead = `the credential check could not run: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
+    return gaps;
   }
 
   private async gitDirectoryToProbe(): Promise<string | undefined> {
@@ -925,7 +970,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       permissionModes: [...codexPermissionModes],
       // Settled by start(): the profile probe and self-test run before the thread opens.
       // Without a policy nothing screens approvals, so there is no statement to make.
-      ...(this.threadId && this.policy ? { policy: agentPolicySummary("codex", this.permissionMode, this.sandbox.enforcement, this.sandbox.warnings, "unsandboxed", this.sandbox.cause) } : {}),
+      ...(this.threadId && this.policy ? { policy: agentPolicySummary("codex", this.permissionMode, this.sandbox.enforcement, this.sandbox.warnings, "unsandboxed", this.sandbox.cause, this.sandboxStatus().nestedUnblocked) } : {}),
       models: this.config.models.map((model) => ({
         ...model,
         supportedReasoningEfforts: model.supportedReasoningEfforts.map((option) => ({ ...option })),
