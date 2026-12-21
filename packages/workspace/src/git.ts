@@ -148,6 +148,39 @@ async function killProcessTree(child: ChildProcess): Promise<void> {
   }
 }
 
+/** Git processes started here that have not exited yet, and who waits for the next of them to exit. */
+const runningGit = new Set<ChildProcess>();
+const gitExitWaiters = new Set<() => void>();
+
+function tracked<T extends ChildProcess>(child: T): T {
+  if (child.pid === undefined) return child;
+  runningGit.add(child);
+  const forget = () => { if (runningGit.delete(child)) for (const waiter of [...gitExitWaiters]) waiter(); };
+  child.once("exit", forget);
+  child.once("error", forget);
+  return child;
+}
+
+/**
+ * Resolves once no git process this module started is running, or once `timeoutMs` has passed. A process that exits
+ * with git work under way leaves its git running, and on Windows a running git keeps the folder it runs in from
+ * being removed or renamed until it ends. A caller that exits should check `runningGitProcesses()` again in the same
+ * synchronous step as `process.exit`, since a git may start between this resolving and the caller going on.
+ */
+export async function gitProcessesExited(timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (runningGit.size && Date.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      const done = () => { gitExitWaiters.delete(done); clearTimeout(timer); resolve(); };
+      const timer = setTimeout(done, deadline - Date.now());
+      gitExitWaiters.add(done);
+    });
+  }
+}
+
+/** How many git processes this module started are still running. */
+export function runningGitProcesses(): number { return runningGit.size; }
+
 async function runGit(cwd: string, args: string[], options: GitOptions & { guarded: boolean; retry: boolean }): Promise<string> {
   if (options.guarded) await assertConfigUnchanged(cwd);
   const { timeoutMs } = options;
@@ -162,6 +195,7 @@ async function runGit(cwd: string, args: string[], options: GitOptions & { guard
         encoding: "utf8",
         maxBuffer: options.maxBuffer ?? 10 * 1024 * 1024,
       });
+      tracked(run.child);
       if (timeoutMs !== undefined) {
         timer = setTimeout(() => {
           timedOut = true;
@@ -204,7 +238,7 @@ export function gitRawUnguarded(cwd: string, args: string[]): Promise<string> {
 export async function gitStream(cwd: string, args: string[], onData: (chunk: Buffer) => void): Promise<void> {
   await assertConfigUnchanged(cwd);
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(programPath("git"), [...hardenedGitArgs, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = tracked(spawn(programPath("git"), [...hardenedGitArgs, ...args], { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }));
     let settled = false;
     let stderr = "";
     const settle = (error?: unknown) => {
