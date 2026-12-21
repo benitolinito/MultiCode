@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import { normalizePolicySegment } from "@multicode/protocol";
 import { type AgentPolicy, codexProtectedPaths, nestedGlobbedNames, resolveRealTarget } from "./policy.js";
@@ -197,6 +198,27 @@ export interface CodexRoomProfile {
  */
 export const linuxGlobScanDepth = 4096;
 
+/**
+ * `target`, or the first of its parent folders that is missing or not a folder. On Linux Codex keeps a command from
+ * creating a read-only path that doesn't exist by mounting a placeholder on its first missing component, made in the
+ * real folder for as long as the command runs: an empty file unless it is named `.git`, `.codex` or `.agents`. Each
+ * sandbox Codex builds meanwhile (another command, or one of its own file reads, such as the AGENTS.md lookup a new
+ * thread makes) checks every read-only path, and a path below that file fails it with "error building bubblewrap
+ * command: Not a directory": with no `.github`, `.github/workflows` did that. Naming the component instead leaves
+ * the same placeholder and nothing below it. Only on Linux: Seatbelt matches the path itself, so on macOS a missing
+ * `.github` named whole would keep commands from creating any `.github` folder, not just its workflows.
+ */
+async function linuxMountablePath(target: string): Promise<string> {
+  const { root } = path.parse(target);
+  const parts = path.relative(root, target).split(path.sep).filter(Boolean);
+  let current = root;
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
+    if (!await stat(current).then((entry) => entry.isDirectory(), () => false)) return current;
+  }
+  return target;
+}
+
 async function realAndConfigured(target: string): Promise<string[]> {
   const configured = path.resolve(target);
   const real = await resolveRealTarget(configured).catch(() => configured);
@@ -232,7 +254,13 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     ...policy.extraProtectedFiles().map((file) => path.resolve(workspace, file)),
     ...(input.nestedProtected ?? []).map((file) => path.resolve(workspace, file)),
   ];
-  for (const target of protectedPaths) for (const resolved of await realAndConfigured(target)) add(resolved, "read");
+  for (const target of protectedPaths) {
+    for (const resolved of await realAndConfigured(target)) {
+      const mountable = policy.platform === "linux" ? await linuxMountablePath(resolved) : resolved;
+      // A missing workspace would otherwise make a folder holding it read-only.
+      add(policy.isWithin(mountable, workspace) ? resolved : mountable, "read");
+    }
+  }
 
   const id = codexRoomProfileId;
   const parent = input.mode === "ask" || input.mode === "plan" ? ":read-only" : ":workspace";

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -470,6 +470,7 @@ describe("codexRoomProfile", () => {
 
   it("denies host paths and credentials and protects workspace paths, all absolute", async () => {
     const paths = await fixture();
+    await mkdir(path.join(paths.workspace, "pkg", ".vscode"), { recursive: true });
     // Not macOS, where an existing copy is excepted from its name's glob instead (nestedExceptGlobs).
     const policy = await policyFor(paths, { extraProtected: [".githooks"], platform: "linux" });
     const profile = await codexRoomProfile({
@@ -517,7 +518,8 @@ describe("codexRoomProfile", () => {
       ["workspace/.mcp.json", "read"],
       ["workspace/.gitattributes", "read"],
       ["workspace/.lfsconfig", "read"],
-      ["workspace/.github/workflows", "read"],
+      // The fixture has no .github: on Linux the missing folder itself (see the next test).
+      ["workspace/.github", "read"],
       ["workspace/.githooks", "read"],
       ["workspace/pkg/.vscode", "read"],
     ]);
@@ -541,6 +543,26 @@ describe("codexRoomProfile", () => {
     expect(filesystem).toContain(`"*/**/.git" = "none"`);
     // Only globs are project-relative, and they only deny.
     expect(filesystem).not.toMatch(/":project_roots" = \{[^}]*"read"/);
+  });
+
+  // Codex's bubblewrap sandbox puts a placeholder file on a missing read-only path's first missing component while a
+  // command runs; another sandbox built meanwhile failed on a path below it ("Not a directory"), so none is named.
+  it("names a missing read-only path's first missing folder on Linux, and the path itself elsewhere", async () => {
+    const paths = await fixture();
+    const read = async (platform: NodeJS.Platform) => (await codexRoomProfile({ policy: await policyFor(paths, { extraProtected: ["tools/hooks/pre-commit", ".githooks"], platform }) })).filesystem
+      .filter(([, access]) => access === "read").map(([target]) => path.relative(paths.workspace, target).split(path.sep).join("/"));
+    expect(await read("linux")).toEqual(expect.arrayContaining([".github", "tools", ".githooks"]));
+    expect((await read("linux")).filter((target) => target.includes("/"))).toEqual([]);
+    for (const platform of ["darwin", "win32"] as const) expect(await read(platform), platform).toEqual(expect.arrayContaining([".github/workflows", "tools/hooks/pre-commit"]));
+    // Existing folders are kept, down to the first missing one.
+    await mkdir(path.join(paths.workspace, ".github"));
+    await mkdir(path.join(paths.workspace, "tools"));
+    expect(await read("linux")).toEqual(expect.arrayContaining([".github/workflows", "tools/hooks"]));
+    // A file where a folder would be (another room's placeholder, say) is named itself: nothing below it can be checked.
+    await rm(path.join(paths.workspace, ".github"), { recursive: true });
+    await writeFile(path.join(paths.workspace, ".github"), "");
+    expect(await read("linux")).toContain(".github");
+    expect(await read("linux")).not.toContain(".github/workflows");
   });
 
   it("has Codex walk the whole tree for its deny globs on Linux, without warning about each one", async () => {

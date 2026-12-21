@@ -234,6 +234,25 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     expect((await exec(["cat", "late.key"])).stdout).not.toContain(secret);
   }, timeout);
 
+  // On Linux Codex keeps a command from creating a missing read-only path with a placeholder in the real folder while it
+  // runs; with no .github, a sandbox built meanwhile (a second command, or a new thread's AGENTS.md lookup) failed on
+  // .github/workflows with "error building bubblewrap command: Not a directory" until the profile named .github itself.
+  it("runs a command while another one runs, in a workspace with no .github", async () => {
+    expect(existsSync(path.join(workspace, ".github"))).toBe(false);
+    const started = path.join(workspace, "started-first"), go = path.join(workspace, "go-first");
+    const running = exec(["sh", "-c", "touch started-first; while [ ! -e go-first ]; do sleep 0.05; done; echo first"]);
+    try {
+      for (let tries = 0; !existsSync(started) && tries < 200; tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(existsSync(started)).toBe(true);
+      const second = await exec(["echo", "second"]);
+      expect(second, `${second.stdout}${second.stderr}`).toMatchObject({ exitCode: 0, stdout: "second\n" });
+    } finally {
+      await writeFile(go, "");
+    }
+    expect(await running).toMatchObject({ exitCode: 0, stdout: "first\n" });
+    expect(existsSync(path.join(workspace, ".github"))).toBe(false);
+  }, timeout);
+
   // None of these existed at launch, so only the profile's globs, not the workspace scan, can stop them: on Linux they don't.
   it.each(["sub/.git/HEAD", "sub/.vscode/settings.json", "sub/.GIT/HEAD", "deep/a/b/.git/config", "sub/.claude/settings.json", "sub/.gitattributes", "sub/.envrc", "node_modules/x/.gitattributes"])("denies creating %s in a subfolder after launch, except on Linux", async (file) => {
     const result = await write(file);
