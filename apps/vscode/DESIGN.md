@@ -284,7 +284,7 @@ A borrowed palette: semantic aliases over VS Code theme variables, so the view r
 ### Tertiary
 - **Diff Green and Red** (`{colors.add}`, `{colors.del}`): git decoration colors for +/− counts, diff markers, the 2px left edge on changed lines, and a 14% tint behind them when the theme has no diff-editor background.
 - **Error** (`{colors.error}` on `{colors.error-bg}`): error notices, failed step labels and failed activity glyphs.
-- **Link** (`{colors.link}`): markdown links and the Steer action in the queue.
+- **Link** (`{colors.link}`): markdown links.
 - **Status Dot** (`{colors.status-idle}`, `{colors.status-connected}`, `{colors.status-working}`, `{colors.error}`): the 8px connection dot on the MultiCode mark. It pulses during connection changes.
 
 ### Neutral
@@ -315,7 +315,7 @@ A borrowed palette: semantic aliases over VS Code theme variables, so the view r
 ### Hierarchy
 - **Headline** (600, 16px): the start screen's title only.
 - **Markdown H1 / H2** (600, 16px and 14px, 1.3): headings inside agent prose; H3–H6 stay at 13px. The pending decision title and the room guide's heading also use 14px.
-- **Title** (600, 13px, 1.35): agent name in the header, pending decision titles, names in bylines, "Up next", changes title.
+- **Title** (600, 13px, 1.35): agent name in the header, names in bylines, changes title. A settled decision's title drops to 12px, weight 500, muted.
 - Body text uses the editor UI font at 13px with 1.5 line height for both prompts and agent replies.
 - **Body Small** (400, 12px): activity summaries, changes rows, decision bodies, queue text, bylines, buttons.
 - **Label** (400, 11px): system lines, decision state, queue head, pickers, durations, step and review buttons, diff file headings.
@@ -371,7 +371,7 @@ Native VS Code buttons, compact and quiet.
 - **Focus:** the border turns `{colors.focus}`; no outline is drawn on fields.
 
 ### Composer
-The input uses a 12px radius and grows up to 200px. Give each editable model and reasoning selector its own chevron. Keep the 26px Send button, a 6px-radius square, at the right edge. The composer has a 19% foreground hairline at rest; on focus the edge takes the approval mode's colour (focus by default, orange in Auto-edit, blue in Plan). Keep mentions, room commands, model, effort, approval mode and Send compact, on one row. The toolbar carries at most one money chip, and only when it needs saying: a room billed per token (its cost so far, or "API key" before the first prompt; orange) or a prompt limit or spending cap four-fifths used (warning). A room on a plan shows none; its billing and everyone's usage are in the Usage panel (/ menu or People). Someone who can only watch gets no box: one muted line, "Watching · Ada decides who can prompt", beside the / button. While the agent runs, an empty composer offers Stop to eligible participants. With text it shows Queue. Keep the draft in memory until a successful local send, with no automatic resend on reconnect. Clear on room exit.
+The input uses a 12px radius and grows up to 200px. Give each editable model and reasoning selector its own chevron. Keep the 26px Send button, a 6px-radius square, at the right edge. The composer has a 19% foreground hairline at rest; on focus the edge takes the approval mode's colour (focus by default, orange in Auto-edit, blue in Plan). Keep mentions, room commands, model, effort, approval mode and Send compact, on one row. The toolbar carries at most one money chip, and only when it needs saying: a room billed per token (its cost so far, "$0.00" before the first prompt; an orange tint), or a prompt limit or spending cap four-fifths used (warning-tone text, semibold, in a 1px ring, over the tint when both apply, and the chip says how close: "≈$4.10 of $5.00"). A host whose billing couldn't be read sees the room's cost, untinted, as it may be per token. A room on a plan shows none; its billing and everyone's usage are in the Usage panel (/ menu or People). Someone who can't prompt gets no box, once the room has said who they are: one muted line beside the / button, "Watching · ask Ada to prompt", or "Reviewing · …" for a reviewer, who still answers decisions. The / menu then leaves out what needs a box (Mention a file), and focus comes back to the / button. While the agent runs, an empty composer offers Stop to eligible participants. With text it shows Queue. Keep the draft in memory until a successful local send, with no automatic resend on reconnect. Clear on room exit.
 
 ### Prompt box and agent reply
 A prompt is a full-width box: `{colors.prompt-fill}`, no border (the contrast border in high contrast) and a 12px radius. Its byline is an 18px initials disc, the semibold name, a muted 11px “You” or “Host”, and a right-aligned time that shows on hover or focus. For a confirmed steer, place the bent arrow and “Steered Codex” or “Steered Claude” next to the author. The agent's reply follows unboxed, with no avatar or name row; its name stays in a screen-reader-only label.
@@ -401,7 +401,7 @@ Use a single focus-colored border around pending approvals and questions, on a r
 Show 24px initials discs with 2px rings in the sidebar background. Overlap the outer rings by 7px, or 9px below 341px. Collapse additional names into a count. The people button opens the complete list with roles.
 
 ### Up Next Queue
-A muted "Up next N" label over one-line rows: a 16px disc, the author's name muted, then the prompt cut to one line (the full text and settings on hover). No box around the list. The row actions (Steer while a turn runs, then Edit and Remove) are quiet muted text and icons that appear on hover or keyboard focus, as in Source Control, and always on touch screens. Steer's tooltip explains that it sends the prompt into the current turn. Steering isn't offered between turns or when the agent doesn't support it. Keep the queue scrollable on short screens.
+A muted "Up next N" label over one-line rows, starting at the same left edge as the rows' discs and the Tasks chevron: a 16px disc, the author's name muted, then the prompt cut to one line (the full text and settings on hover). No box around the list. The row actions (Steer while a turn runs, then Edit and Remove) are quiet muted text and icons that appear on hover or keyboard focus, as in Source Control. While a turn runs, the first row keeps its muted Steer in view so the room can find it; a touch screen shows every action. Actions in view take their own column, so a prompt's text ends before them. Steer's tooltip explains that it sends the prompt into the current turn. Steering isn't offered between turns or when the agent doesn't support it. Keep the queue scrollable on short screens.
 
 ### Pending Pill
 When a pending decision is scrolled out of view, a full-width 26px row appears where the status row was (it steps aside while a decision is pending), above the Tasks line and queue: `{colors.surface}` with a 1px `{colors.focus}` border, a focus-colored icon and "1 decision waiting for you". Clicking it scrolls to the decision and fires the flash. For someone who can't decide, the pill is muted with a hairline border.
@@ -413,7 +413,7 @@ The agent's checklist is one unboxed line above the queue ("Tasks 1/3 · Running
 When a room stops or fails before opening, its last line is followed by one centred secondary button, Back to start. A failure replaces "Starting a shared agent room…" rather than sitting under it.
 
 ### Notices
-System events ("Aiko joined") are centered muted 11.5px text between two hairline rules. Errors are 6px blocks in the error colors with an alert icon and fg message text.
+System events ("Aiko joined") are centered muted label text (11px) between two hairline rules. Errors are 6px blocks in the error colors with an alert icon and fg message text.
 
 ### Motion
 New items, steps and queue rows rise 5px and fade in over 200ms. Hovers and chevrons move in 120ms. Three dots breathe beside the status row's label. Respect reduced motion by turning off animations and transitions while keeping status text visible.
