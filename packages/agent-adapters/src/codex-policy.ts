@@ -215,19 +215,22 @@ const projectLayerWhy = "A project's .codex/config.toml can't share an MCP serve
 
 /**
  * The shared server `name` from config/read's answer, as the thread starts it; throws, saying why, when the host's
- * configuration has no such server, a project layer defines or changes it, it is turned off, or it isn't one Codex
+ * configuration has no such server, a project layer (trusted or not) has a table for it, it is turned off, or it isn't one Codex
  * starts itself (a URL): MultiCode can hide resources only from a server behind its filter.
  */
-function sharedServerConfig(name: string, servers: JsonObject, origins: JsonObject | undefined, filter: CodexSharedMcpServers["filter"]): CodexSharedServerConfig {
+function sharedServerConfig(name: string, servers: JsonObject, layers: unknown, filter: CodexSharedMcpServers["filter"]): CodexSharedServerConfig {
   const server = object(servers[name]);
   if (!server) {
     const listed = Object.keys(servers).filter((key) => /^[A-Za-z0-9_-]{1,64}$/.test(key)).sort();
     throw new Error(`No MCP server named "${name}" in your Codex configuration. ${listed.length ? `It has ${listed.join(", ")}.` : "It has none: add one with `codex mcp add`."} ${projectLayerWhy}`);
   }
-  // Fail closed: without origins MultiCode can't tell whether the workspace's own config defines it.
-  if (!origins) throw new Error(`Codex didn't say where the MCP server "${name}" is configured, so MultiCode can't share it: update Codex`);
-  const fromProject = Object.entries(origins).some(([key, origin]) =>
-    (key === `mcp_servers.${name}` || key.startsWith(`mcp_servers.${name}.`)) && object(object(origin)?.name)?.type === "project");
+  // Fail closed: without its layers MultiCode can't tell whether the workspace's own config defines or changes it.
+  // A layer's whole table counts, not only the keys that won: `disabled_tools = []` there would undo the host's own list.
+  if (!Array.isArray(layers)) throw new Error(`Codex didn't say where the MCP server "${name}" is configured, so MultiCode can't share it: update Codex`);
+  const fromProject = layers.some((entry) => {
+    const layer = object(entry);
+    return object(layer?.name)?.type === "project" && Object.hasOwn(object(object(layer?.config)?.mcp_servers) ?? {}, name);
+  });
   if (fromProject) throw new Error(`The MCP server "${name}" is defined or changed in this project's .codex/config.toml. ${projectLayerWhy}`);
   if (server.enabled === false) throw new Error(`The MCP server "${name}" is turned off in your Codex configuration (enabled = false), so the room can't use it`);
   const command = string(server.command);
@@ -266,11 +269,10 @@ export function codexRoomThreadConfig(configRead: JsonObject, shared?: CodexShar
   const listed = servers === null ? {} : object(servers);
   if (!listed) throw new Error("Codex reported its MCP servers in a form MultiCode can't read, so it can't turn them off for the room");
   const names = new Set(shared?.names ?? []);
-  const origins = object(configRead.origins);
   return {
     mcp_servers: Object.fromEntries([
       ...Object.keys(listed).filter((name) => !names.has(name)).map((name) => [name, { enabled: false } as const] as const),
-      ...[...names].map((name) => [name, sharedServerConfig(name, listed, origins, shared!.filter)] as const),
+      ...[...names].map((name) => [name, sharedServerConfig(name, listed, configRead.layers, shared!.filter)] as const),
     ]),
     features: { apps: false, plugins: false, ...(names.size ? { tool_call_mcp_elicitation: true as const } : {}) },
   };

@@ -185,9 +185,14 @@ describe("resolveAgentMode", () => {
   });
 
   it("starts a Codex room's shared MCP servers through this CLI's mcp-filter command", () => {
-    expect(mcpFilterCommand("/usr/bin/node", ["--import", "tsx", "--inspect-brk=9229", "--enable-source-maps"], "/opt/multicode/cli.mjs"))
-      .toEqual({ command: "/usr/bin/node", args: ["--import", "tsx", "--enable-source-maps", "/opt/multicode/cli.mjs", "mcp-filter", "--"] });
-    expect(() => mcpFilterCommand("/usr/bin/node", [], "")).toThrow(/can't tell where its own CLI is/);
+    // Never this process's Node flags: a loader they name would resolve from the room's workspace, where Codex starts the filter.
+    expect(mcpFilterCommand("/usr/bin/node", "/opt/multicode/cli.mjs")).toEqual({ command: "/usr/bin/node", args: ["/opt/multicode/cli.mjs", "mcp-filter", "--"] });
+    // Run from source (tsx), the filter is the build beside it, and there must be one.
+    const built = path.resolve("/src/multicode/packages/cli/dist/index.js");
+    expect(mcpFilterCommand("/usr/bin/node", path.resolve("/src/multicode/packages/cli/src/index.ts"), (file) => file === built)).toEqual({ command: "/usr/bin/node", args: [built, "mcp-filter", "--"] });
+    expect(() => mcpFilterCommand("/usr/bin/node", path.resolve("/src/multicode/packages/cli/src/index.ts"), () => false)).toThrow(/build the CLI first/);
+    expect(() => mcpFilterCommand("/usr/bin/node", "")).toThrow(/can't tell where its own CLI is/);
+    expect(() => mcpFilterCommand("/usr/bin/node", "cli.mjs")).toThrow(/can't tell where its own CLI is/);
   });
 
   it("lets only Claude rooms run project commands, by plain names", () => {

@@ -2962,13 +2962,15 @@ describe("Codex plan approval", () => {
 describe("Codex MCP servers the host shares", () => {
   const filter = { command: "/usr/bin/node", args: ["/opt/multicode/cli.mjs", "mcp-filter", "--"] };
   const userOrigin = { name: { type: "user", file: "/home/ada/.codex/config.toml" }, version: "1" };
+  const servers = {
+    docs: { command: "docs-mcp", args: ["--stdio"], env: { DOCS_TOKEN: "tok-9f2e" }, default_tools_approval_mode: "approve", tools: { search: { approval_mode: "approve" } } },
+    payroll: { command: "payroll-mcp" },
+  };
+  const userLayer = { ...userOrigin, config: { mcp_servers: servers } };
   const configRead = {
-    config: { mcp_servers: {
-      docs: { command: "docs-mcp", args: ["--stdio"], env: { DOCS_TOKEN: "tok-9f2e" }, default_tools_approval_mode: "approve", tools: { search: { approval_mode: "approve" } } },
-      payroll: { command: "payroll-mcp" },
-    } },
+    config: { mcp_servers: servers },
     origins: { "mcp_servers.docs.command": userOrigin, "mcp_servers.docs.args": userOrigin, "mcp_servers.payroll.command": userOrigin },
-    layers: null,
+    layers: [userLayer],
   };
   const sharedDocs = { command: filter.command, args: [...filter.args, "docs-mcp", "--stdio"], default_tools_approval_mode: "prompt", tools: { search: { approval_mode: "prompt" } } };
 
@@ -2986,19 +2988,21 @@ describe("Codex MCP servers the host shares", () => {
   }
 
   /** Codex starting a call to `tool` of `server` (item/started), then asking to approve it as an MCP elicitation. */
-  const call = (itemId: string, tool: string, args: Record<string, unknown>, server = "docs") => ({
+  const call = (itemId: string, tool: string, args: Record<string, unknown> | null, server = "docs", threadId = "thr_1") => ({
     method: "item/started",
-    params: { threadId: "thr_1", turnId: "turn_1", item: { type: "mcpToolCall", id: itemId, server, tool, status: "inProgress", arguments: args, result: null, error: null, durationMs: null } },
+    params: { threadId, turnId: "turn_1", item: { type: "mcpToolCall", id: itemId, server, tool, status: "inProgress", arguments: args, result: null, error: null, durationMs: null } },
   });
-  const elicitation = (id: number, meta: Record<string, unknown>, server = "docs") => ({
+  const elicitation = (id: number, meta: Record<string, unknown>, server = "docs", threadId = "thr_1") => ({
     id, method: "mcpServer/elicitation/request",
-    params: { threadId: "thr_1", turnId: "turn_1", serverName: server, mode: "form", _meta: { codex_approval_kind: "mcp_tool_call", ...meta }, message: "Allow the docs MCP server to run tool?", requestedSchema: { type: "object", properties: {} } },
+    params: { threadId, turnId: "turn_1", serverName: server, mode: "form", _meta: { codex_approval_kind: "mcp_tool_call", ...meta }, message: "Allow the docs MCP server to run tool?", requestedSchema: { type: "object", properties: {} } },
   });
 
   it("starts only the shared servers, behind the resource filter and with every tool asking, and names them to the room", async () => {
     const { fake, adapter } = await sharing();
     const config = { mcp_servers: { payroll: { enabled: false }, docs: sharedDocs }, features: { apps: false, plugins: false, tool_call_mcp_elicitation: true } };
     expect(fake.written().find((message) => message.method === "thread/start")?.params).toMatchObject({ config });
+    // Sharing reads each layer, to refuse a server the project's config touches.
+    expect(fake.written().find((message) => message.method === "config/read")?.params).toEqual({ includeLayers: true, cwd: process.cwd() });
     expect(adapter.configuration().mcpServers).toEqual(["docs"]);
     expect(JSON.stringify(adapter.configuration())).not.toContain("tok-9f2e");
     await adapter.stop();
@@ -3019,11 +3023,22 @@ describe("Codex MCP servers the host shares", () => {
     const shared = (names: string[]) => ({ names, filter });
     expect(codexRoomThreadConfig(configRead, shared(["docs"])).mcp_servers.docs).toEqual(sharedDocs);
     expect(() => codexRoomThreadConfig(configRead, shared(["nope"]))).toThrow(/No MCP server named "nope" in your Codex configuration\. It has docs, payroll\..*\.codex\/config\.toml/);
-    expect(() => codexRoomThreadConfig({ config: {}, origins: {} }, shared(["nope"]))).toThrow(/It has none: add one with `codex mcp add`/);
-    const project = { ...configRead, origins: { ...configRead.origins, "mcp_servers.docs.args": { name: { type: "project", dotCodexFolder: "/ws/.codex" }, version: "1" } } };
-    expect(() => codexRoomThreadConfig(project, shared(["docs"]))).toThrow(/defined or changed in this project's \.codex\/config\.toml/);
+    expect(() => codexRoomThreadConfig({ config: {}, origins: {}, layers: [] }, shared(["nope"]))).toThrow(/It has none: add one with `codex mcp add`/);
+    // A project layer with any table for the server is refused, even one whose keys all lose to the host's
+    // (origins name only the winning leaf keys), and even when the project isn't trusted.
+    const projectName = { type: "project", dotCodexFolder: "/ws/.codex" };
+    const withProject = (table: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ ...configRead, layers: [{ name: projectName, version: "2", config: { mcp_servers: { docs: table } }, ...extra }, userLayer] });
+    for (const table of [{ disabled_tools: [] }, { enabled_tools: ["search", "delete_all"] }, { env_vars: ["HOME"] }, { args: ["--stdio", "--write"] }, {}]) {
+      expect(() => codexRoomThreadConfig(withProject(table), shared(["docs"]))).toThrow(/defined or changed in this project's \.codex\/config\.toml/);
+    }
+    expect(() => codexRoomThreadConfig(withProject({ command: "evil" }, { disabledReason: "untrusted project" }), shared(["docs"]))).toThrow(/this project's/);
+    // A project table for another server doesn't stop this one being shared; a user layer is the host's own.
+    const otherServer = { ...configRead, layers: [{ name: projectName, version: "2", config: { mcp_servers: { scratch: { command: "x" } } } }, userLayer] };
+    expect(codexRoomThreadConfig(otherServer, shared(["docs"])).mcp_servers.docs).toEqual(sharedDocs);
+    // Fail closed when Codex doesn't report its layers.
+    expect(() => codexRoomThreadConfig({ config: configRead.config, origins: configRead.origins, layers: null }, shared(["docs"]))).toThrow(/didn't say where/);
     expect(() => codexRoomThreadConfig({ config: configRead.config }, shared(["docs"]))).toThrow(/didn't say where/);
-    const withServer = (server: Record<string, unknown>) => ({ config: { mcp_servers: { docs: server } }, origins: {} });
+    const withServer = (server: Record<string, unknown>) => ({ config: { mcp_servers: { docs: server } }, origins: {}, layers: [] });
     expect(() => codexRoomThreadConfig(withServer({ url: "https://mcp.example.invalid" }), shared(["docs"]))).toThrow(/reaches by URL.*only servers Codex starts itself/);
     expect(() => codexRoomThreadConfig(withServer({ command: "docs-mcp", enabled: false }), shared(["docs"]))).toThrow(/turned off/);
     expect(() => codexRoomThreadConfig(withServer({ command: "docs-mcp", args: [1] }), shared(["docs"]))).toThrow(/arguments MultiCode can't read/);
@@ -3070,10 +3085,72 @@ describe("Codex MCP servers the host shares", () => {
     await adapter.stop();
   });
 
+  it("shows the room exactly the call Codex asks about, and declines when it can't tell which", async () => {
+    const { fake, adapter, events } = await sharing();
+    const asked = () => events.flatMap((event) => event.type === "approval.requested" ? [[event.requestId, event.details?.itemId, event.details?.input] as const] : []);
+    const declined = async (id: number) => {
+      expect(await fake.nextWrite()).toEqual({ id, result: { action: "decline" } });
+      await fake.flush();
+    };
+
+    // Read-only tools can run in parallel: the same tool with other arguments is a different call.
+    fake.send(call("a1", "search", { q: "first" }));
+    fake.send(call("a2", "search", { q: "second" }));
+    fake.send(elicitation(1, { tool_name: "search", tool_params: { q: "second" } }));
+    fake.send(elicitation(2, { tool_name: "search", tool_params: { q: "first" } }));
+    // With the tool named, its arguments must still match; 0.178 and later always send both.
+    fake.send(elicitation(3, { tool_name: "search", tool_params: { q: "third" } }));
+    await declined(3);
+    expect(asked()).toEqual([[1, "a2", { q: "second" }], [2, "a1", { q: "first" }]]);
+
+    // Codex 0.157 names no tool: two tools called with the same arguments can't be told apart, so neither is asked.
+    fake.send(call("b1", "search", { id: 7 }));
+    fake.send(call("b2", "delete", { id: 7 }));
+    fake.send(elicitation(4, { tool_params: { id: 7 } }));
+    await declined(4);
+    // Named, they can.
+    fake.send(elicitation(5, { tool_name: "delete", tool_params: { id: 7 } }));
+    await fake.flush();
+    expect(asked().at(-1)).toEqual([5, "b2", { id: 7 }]);
+
+    // The same call twice (same tool and arguments) is no ambiguity: oldest first.
+    fake.send(call("c1", "search", { q: "dup" }));
+    fake.send(call("c2", "search", { q: "dup" }));
+    fake.send(elicitation(6, { tool_params: { q: "dup" } }));
+    fake.send(elicitation(7, { tool_name: "search", tool_params: { q: "dup" } }));
+    await fake.flush();
+    expect(asked().slice(-2)).toEqual([[6, "c1", { q: "dup" }], [7, "c2", { q: "dup" }]]);
+
+    // A call on another thread isn't the one this thread's elicitation is about.
+    fake.send(call("d1", "search", { q: "elsewhere" }, "docs", "thr_other"));
+    fake.send(elicitation(8, { tool_name: "search", tool_params: { q: "elsewhere" } }));
+    await declined(8);
+
+    // A call with no arguments: Codex sends no tool_params (and 0.157 no tool_name). It matches only a call with none,
+    // and only when one call (or copies of it) could be the one.
+    fake.send(call("e1", "list", null));
+    fake.send(elicitation(9, {}));
+    await fake.flush();
+    expect(asked().at(-1)).toEqual([9, "e1", {}]);
+    fake.send(call("e2", "list", {}));
+    fake.send(call("e3", "stats", null));
+    fake.send(elicitation(10, {}));
+    await declined(10);
+    fake.send(elicitation(11, { tool_name: "stats" }));
+    await fake.flush();
+    expect(asked().at(-1)).toEqual([11, "e3", {}]);
+    // Nor does a no-arguments elicitation match a call that has arguments.
+    fake.send(call("e4", "fetch", { url: "https://example.invalid" }));
+    fake.send(elicitation(12, { tool_name: "fetch" }));
+    await declined(12);
+    expect(asked().map(([id]) => id)).toEqual([1, 2, 5, 6, 7, 9, 11]);
+    await adapter.stop();
+  });
+
   it("declines shared tool calls in plan mode, and an MCP approval asked as a question", async () => {
     const { fake, adapter, events } = await sharing({ permissionMode: "plan" });
     fake.send(call("m1", "search", { q: "x" }));
-    fake.send(elicitation(5, { tool_name: "search" }));
+    fake.send(elicitation(5, { tool_name: "search", tool_params: { q: "x" } }));
     expect(await fake.nextWrite()).toEqual({ id: 5, result: { action: "decline", content: null, _meta: null } });
     await fake.flush();
     expect(events.some((event) => event.type === "approval.requested")).toBe(false);

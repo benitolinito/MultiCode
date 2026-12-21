@@ -95,13 +95,18 @@ type CodexApprovalResponse = CommandExecutionRequestApprovalResponse | FileChang
 const mcpElicitationMethod = "mcpServer/elicitation/request" satisfies ServerRequest["method"];
 
 /** An MCP tool call Codex has started and not finished, from its item/started; see mcpToolApproval. */
-interface McpCall { server: string; tool: string; arguments: unknown; turnId: string | undefined; asked: boolean }
+interface McpCall { threadId: string; turnId: string | undefined; server: string; tool: string; arguments: unknown; asked: boolean }
 
 /** `value` as JSON with every object's keys sorted, to compare two copies of a tool call's arguments. */
 function canonicalJson(value: unknown): string {
   const sorted = (entry: unknown): unknown => Array.isArray(entry) ? entry.map(sorted)
     : object(entry) ? Object.fromEntries(Object.keys(entry as JsonObject).sort().map((key) => [key, sorted((entry as JsonObject)[key])])) : entry;
   return JSON.stringify(sorted(value)) ?? "null";
+}
+
+/** Whether an MCP tool call has no arguments: Codex leaves `tool_params` out of its approval for one. */
+function noArguments(value: unknown): boolean {
+  return value === undefined || value === null || (object(value) !== undefined && Object.keys(value as JsonObject).length === 0);
 }
 
 /**
@@ -908,10 +913,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!models.length) models = await cachedCodexModels(this.options.environment);
 
     // Fail closed: a room whose thread could still reach the host's MCP servers must not open.
-    const configRead = await this.request("config/read", { includeLayers: false, cwd: options.cwd } satisfies ConfigReadParams).catch((error: unknown) => {
+    // Sharing a server needs each layer's own tables, to refuse one a project's config defines or changes (codexRoomThreadConfig).
+    const sharing = this.options.mcpServers?.length ? this.options.mcpServers : [];
+    const configRead = await this.request("config/read", { includeLayers: sharing.length > 0, cwd: options.cwd } satisfies ConfigReadParams).catch((error: unknown) => {
       throw new Error(`Codex did not report its configuration (${error instanceof Error ? error.message : String(error)}), so MultiCode can't turn off the host's MCP servers for the room`);
     });
-    const sharing = this.options.mcpServers?.length ? this.options.mcpServers : [];
     const roomConfig = codexRoomThreadConfig(configRead, sharing.length ? { names: sharing, filter: this.options.mcpFilter! } : undefined);
 
     // A thread started or resumed under the profile must report it; a Codex
@@ -1715,7 +1721,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     const server = string(item.server), tool = string(item.tool);
     if (!server || !tool || !this.sharedMcpServers.includes(server)) return;
-    this.mcpCalls.set(itemId, { server, tool, arguments: item.arguments, turnId: string(params?.turnId), asked: false });
+    const threadId = string(params?.threadId);
+    if (!threadId) return;
+    this.mcpCalls.set(itemId, { threadId, turnId: string(params?.turnId), server, tool, arguments: item.arguments, asked: false });
     for (const oldest of this.mcpCalls.keys()) {
       if (this.mcpCalls.size <= 64) break;
       this.mcpCalls.delete(oldest);
@@ -1725,21 +1733,27 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /**
    * The room approval for an MCP elicitation that is Codex asking to call a shared server's tool, or undefined for
    * any other (which is declined). It must be Codex's own approval form (`codex_approval_kind: mcp_tool_call`) for a
-   * call Codex has started (item/started comes first, in codex-cli 0.157 to 0.179) to that tool of that server (by name, or on 0.157 by its arguments), and the
-   * first for that call: an MCP server can send an elicitation of its own with the same `_meta`, and this keeps one
-   * from being shown as Codex's. The room sees the call's arguments as Codex reported them.
+   * call Codex has started (item/started comes first, in codex-cli 0.157 to 0.179) on the same thread and turn, to that
+   * server, to the tool it names (0.178 and later; 0.157 names none) and with exactly the arguments it carries
+   * (`tool_params`, which Codex leaves out when the call has none), and the first for that call: an MCP server can send
+   * an elicitation of its own with the same `_meta`, and this keeps one from being shown as Codex's. Codex can run
+   * read-only tools in parallel, so when calls that differ in what they'd do all match (two tools with the same
+   * arguments, on 0.157, which names no tool), it is declined rather than risk showing the room the wrong one; matching
+   * calls that are the same call take the oldest. The room sees the call's arguments as Codex reported them.
    */
   private mcpToolApproval(rpcId: string | number, params: JsonObject | undefined): Extract<AgentEvent, { type: "approval.requested" }> | undefined {
     const server = string(params?.serverName);
+    const threadId = string(params?.threadId);
     const meta = object(params?._meta);
-    // Codex 0.178 and later name the tool; 0.157 names none, so there the call's arguments must match.
-    const tool = string(meta?.tool_name);
-    const toolParams = meta && Object.hasOwn(meta, "tool_params") ? canonicalJson(meta.tool_params) : undefined;
-    if (!server || (!tool && toolParams === undefined) || params?.mode !== "form" || meta?.codex_approval_kind !== "mcp_tool_call" || !this.sharedMcpServers.includes(server)) return undefined;
+    if (!server || !threadId || params?.mode !== "form" || meta?.codex_approval_kind !== "mcp_tool_call" || !this.sharedMcpServers.includes(server)) return undefined;
+    const tool = string(meta.tool_name);
+    const toolParams = Object.hasOwn(meta, "tool_params") ? canonicalJson(meta.tool_params) : undefined;
     const turnId = string(params?.turnId);
-    const entry = [...this.mcpCalls].find(([, call]) => !call.asked && call.server === server && (!turnId || !call.turnId || call.turnId === turnId)
-      && (tool ? call.tool === tool : canonicalJson(call.arguments ?? null) === toolParams));
-    if (!entry) return undefined;
+    const matches = [...this.mcpCalls].filter(([, call]) => !call.asked && call.threadId === threadId && call.server === server
+      && (!turnId || !call.turnId || call.turnId === turnId) && (!tool || call.tool === tool)
+      && (toolParams === undefined ? noArguments(call.arguments) : canonicalJson(call.arguments ?? null) === toolParams));
+    const entry = matches[0];
+    if (!entry || new Set(matches.map(([, call]) => canonicalJson([call.tool, noArguments(call.arguments) ? null : call.arguments]))).size > 1) return undefined;
     const [itemId, call] = entry;
     call.asked = true;
     const toolName = `mcp__${server}__${call.tool}`;
@@ -1752,7 +1766,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       requestId: rpcId,
       approvalKind: mcpElicitationMethod,
       details: {
-        threadId: string(params?.threadId) ?? this.threadId ?? "", ...(turnId ?? call.turnId ? { turnId: turnId ?? call.turnId } : {}), itemId,
+        threadId, ...(turnId ?? call.turnId ? { turnId: turnId ?? call.turnId } : {}), itemId,
         toolName, displayName, title: `Allow Codex to use ${displayName}?`, reason, input, summary: displayName,
       },
       request: { kind: "tool", title: `Allow Codex to use ${displayName}?`, toolName, reason, arguments: shown.text },

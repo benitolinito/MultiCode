@@ -544,7 +544,7 @@
           },
           "uniqueItems": true,
           "maxItems": 16,
-          "markdownDescription": "MCP servers from your Codex configuration (added with `codex mcp add <name> -- <command>`) that a Codex room you host may use. Empty (the default) shares none. Everyone in the room sees their names, every call to one of their tools asks the room first, the room can't read their resources, and each acts with your own access to that service. Only servers Codex starts from a command can be shared, not ones it reaches by URL, and not ones from a project's `.codex/config.toml`. Requires a MultiCode CLI that can share MCP servers with Codex rooms."
+          "markdownDescription": "MCP servers from your Codex configuration (added with `codex mcp add <name> -- <command>`) that a Codex room you host may use. Empty (the default) shares none. Everyone in the room sees their names, every call to one of their tools asks the room first (unless a `PermissionRequest` hook you trusted in Codex allows it), the room can't read their resources, and each acts with your own access to that service. Only servers Codex starts from a command can be shared, not ones it reaches by URL, and not ones from a project's `.codex/config.toml`. Requires a MultiCode CLI that can share MCP servers with Codex rooms."
         },
         "multicode.claudeCommands": {
           "type": "array",

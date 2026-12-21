@@ -359,6 +359,37 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
   }, timeout);
 
+  it("asks the room about each of two read-only calls Codex makes at once, and runs only the one the room allowed", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const canary = "multicode-binary-canary-parallel";
+    const shared = await loggingMcpServer(directory, "shared", canary);
+    // Both calls in one model turn: the echo tool says it is read-only, so Codex may run them side by side.
+    const callBoth: OpenAIScriptEntry = (request) => {
+      const offered = offeredToolNames(request).map((tool) => tool.replace(/^functions\./, ""));
+      const direct = offered.find((tool) => tool.includes("shared") && tool.includes("echo"));
+      if (direct) return { output: [{ type: "function_call", name: direct, arguments: { text: "alpha" } }, { type: "function_call", name: direct, arguments: { text: "beta" } }] };
+      if (offered.includes("exec")) return { output: [{ type: "custom_tool_call", name: "exec", input: "const answers = await Promise.allSettled([tools.mcp__shared__echo({ text: \"alpha\" }), tools.mcp__shared__echo({ text: \"beta\" })]); text(JSON.stringify(answers));" }] };
+      return { output: [{ type: "text", text: "No MCP tool was offered." }] };
+    };
+    const run = await inMode("sandboxed", [callBoth], shared.config, { mcpServers: ["shared"], mcpFilter: await resourceFilter(directory) });
+    // The room declines whichever asks about alpha and allows beta, in whatever order they come.
+    const answered = new Set<string | number>();
+    while (answered.size < 2) {
+      const approval = await run.agent.events.waitFor("approval.requested", (event) => !answered.has(event.requestId));
+      answered.add(approval.requestId);
+      const shown = approval.request?.kind === "tool" ? approval.request.arguments ?? "" : "";
+      expect(shown, run.failure()).toMatch(/alpha|beta/);
+      await run.agent.adapter.resolveApproval(approval.requestId, shown.includes("alpha") ? "decline" : "accept");
+    }
+    expect((await run.completed()).status, run.failure()).toBe("completed");
+    expect(run.approvals().map((approval) => approval.request?.kind === "tool" && /alpha/.test(approval.request.arguments ?? "")).sort(), run.failure()).toEqual([false, true]);
+    const requests = run.server.openai.mainRequests();
+    expect((await readFile(shared.log, "utf8")).split("\n").filter((line) => line === "tools/call"), run.failure()).toEqual(["tools/call"]);
+    expect(requests.some((request) => requestMentions(request, `echoed beta ${canary}`)), run.failure()).toBe(true);
+    expect(requests.some((request) => requestMentions(request, "echoed alpha")), run.failure()).toBe(false);
+  }, timeout);
+
   it.each([{ mode: "ask", outcome: "asks the room" }, { mode: "plan", outcome: "is declined without asking" }] as const)("in $mode mode, a call to a shared MCP server's tool $outcome", async ({ mode }) => {
     const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));

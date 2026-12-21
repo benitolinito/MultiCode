@@ -15,7 +15,7 @@ import {
   hostControlPathsVariable,
   parseAgentPermissionMode,
 } from "@multicode/protocol";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -199,12 +199,20 @@ export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "ag
 }
 
 /**
- * How Codex starts a shared MCP server behind MultiCode's resource filter: this CLI's hidden `mcp-filter` command,
- * run by the same Node.js with the same loader flags (debugger flags left out), followed by the server's own command.
+ * How Codex starts a shared MCP server behind MultiCode's resource filter: this CLI's hidden `mcp-filter` command, as
+ * built JavaScript run by the same Node.js, followed by the server's own command. None of this process's Node flags
+ * are passed on: Codex starts the filter in the room's workspace, where a loader named by a flag (`--import tsx` when
+ * the CLI runs from source) would resolve from a `node_modules` the agent can write. Run from source, the filter is
+ * the package's build next to it, which must exist.
  */
-export function mcpFilterCommand(execPath = process.execPath, execArgv = process.execArgv, entry = process.argv[1]): { command: string; args: string[] } {
-  if (!entry) throw new Error("MultiCode can't share MCP servers with a Codex room: it can't tell where its own CLI is");
-  return { command: execPath, args: [...execArgv.filter((flag) => !/^--(inspect|debug)/.test(flag)), entry, "mcp-filter", "--"] };
+export function mcpFilterCommand(execPath = process.execPath, entry = process.argv[1], exists: (file: string) => boolean = existsSync): { command: string; args: string[] } {
+  if (!entry || !path.isAbsolute(entry)) throw new Error("MultiCode can't share MCP servers with a Codex room: it can't tell where its own CLI is");
+  let cli = entry;
+  if (/\.[cm]?tsx?$/.test(entry)) {
+    cli = path.resolve(path.dirname(entry), "..", "dist", "index.js");
+    if (!exists(cli)) throw new Error(`MultiCode can't share MCP servers with a Codex room from its source: build the CLI first (npm run build), so the room's MCP servers start behind ${cli}`);
+  }
+  return { command: execPath, args: [cli, "mcp-filter", "--"] };
 }
 
 /** Where the launch reports a Claude sandbox it carried on or dropped: the host's terminal (stderr) by default. */
@@ -294,7 +302,7 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
   if (provider !== "claude") {
     // Codex checks the names against its own configuration as the room's thread opens.
     const mcpServers = parseMcpServerNames(launch.mcpServer ?? []);
-    if (mcpServers.length) console.log(out.muted(`MCP servers shared with the room: ${mcpServers.join(", ")}. Every call to one asks the room, it acts with your access to that service, and the room can't read its resources.`));
+    if (mcpServers.length) console.log(out.muted(`MCP servers shared with the room: ${mcpServers.join(", ")}. Every call to one asks the room unless a PermissionRequest hook you trusted in Codex allows it, it acts with your access to that service, and the room can't read its resources.`));
     const codexOptions = {
       ...(resumeSessionId ? { resumeThreadId: resumeSessionId } : {}),
       ...(mcpServers.length ? { mcpServers, mcpFilter: mcpFilterCommand() } : {}),
