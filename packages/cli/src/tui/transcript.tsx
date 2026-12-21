@@ -23,7 +23,8 @@ export function AgentReply({ text, width }: { text: string; width: number }): Re
 
 /** The welcome box's keys: what the host and a participant most need first, on one line. */
 const tips: Record<"host" | "join", Tip[]> = {
-  host: [["/", "commands"], ["shift+tab", "mode"], ["esc", "stop"], ["/invite", "to share"]],
+  // The invite prints right under the box, so the host's line has no /invite: it fits 44 columns whole.
+  host: [["/", "commands"], ["shift+tab", "mode"], ["esc", "stop"]],
   join: [["/", "commands"], ["esc", "stop"], ["ctrl+c twice", "leave"]],
 };
 
@@ -47,7 +48,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
       // so either can be copied whole.
       return (
         <Box flexDirection="column" marginTop={1}>
-          <Box><Gutter symbol="·" dim /><Box flexGrow={1}><Text>Invite teammates<Text dimColor> · run this, then paste the invite:</Text></Text></Box></Box>
+          <Box><Gutter symbol="·" dim /><Box flexGrow={1}><Text>Invite teammates<Text dimColor>: run this, then paste the invite</Text></Text></Box></Box>
           <Box flexDirection="column" paddingLeft={2}>
           <Text color={accent}>{item.command}</Text>
           <Text><Text bold>{item.invite}</Text><Text dimColor>  (keep it private)</Text></Text>
@@ -113,7 +114,8 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
       return (
         <Box marginTop={1}>
           {quiet ? <Gutter symbol={expired ? "○" : "–"} dim /> : <Gutter symbol={good ? "✓" : "✗"} color={good ? "green" : "yellow"} />}
-          <Text><Text bold={!quiet} dimColor={quiet}>{label}</Text> <Text dimColor>{truncate(item.text, width - label.length - 4)}</Text></Text>
+          {/* "Skipped · Storage · Ada", beside "Answered Storage: Environment variable · Ada": the question, not a skipped storage. */}
+          <Text><Text bold={!quiet} dimColor={quiet}>{label}</Text><Text dimColor>{item.outcome === "skipped" ? " · " : " "}{truncate(item.text, width - label.length - 6)}</Text></Text>
         </Box>
       );
     }

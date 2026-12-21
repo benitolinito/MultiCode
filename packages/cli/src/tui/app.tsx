@@ -25,7 +25,9 @@ const decisionSettleMs = 300;
 const decisionNotice = "Keys don't decide while you're typing: pause for a moment, then choose.";
 const allowNotice = "Allowing takes a pause before the key: the highlight is back on Deny.";
 /** What a key that can't decide is told once the request is armed: `count` options of an approval, or a question's. */
-const choiceHint = (count?: number): string => count ? `That key doesn't decide: press 1–${count}, or ↑↓ then enter · esc to deny.` : "That key doesn't answer: use ↑↓ then enter · esc to skip.";
+const choiceHint = (count: number): string => `That key doesn't decide: press 1–${count}, or ↑↓ then enter · esc to deny.`;
+/** A question's: a number answers a pick-one question, as on an approval; picking several takes space, then enter. */
+const answerHint = (count: number, multiSelect: boolean): string => multiSelect ? "That key doesn't answer: ↑↓ and space to pick, then enter · esc to skip." : `That key doesn't answer: press 1–${count}, or ↑↓ then enter · esc to skip.`;
 /** Pastes an image, as in Claude Code: Windows terminals keep Ctrl+V for pasting text. */
 const pasteKey = process.platform === "win32" ? "Alt+V" : "Ctrl+V";
 /** How long a first Ctrl+C, or a host's first /quit with others in the room, waits for the second. */
@@ -646,7 +648,7 @@ export function InteractiveCli({
           engaged.current ||= ready;
           return;
         }
-        if (!submission) { swallow(choiceHint()); return; }
+        if (!submission) { swallow(answerHint(currentQuestion.options.length, Boolean(currentQuestion.multiSelect))); return; }
         engaged.current = false;
         answerQuestion(pendingQuestion, { ...question.answers, [currentQuestion.id]: submission.answer });
         return;
@@ -747,8 +749,10 @@ export function InteractiveCli({
   const placeholder = writingChanges ? `Tell ${agent} what to change in the plan…`
     : freeformAnswer ? "Type your answer…"
     : !session.room.localRole ? "Starting the room…"
-    // The queue is held until the host restarts the room; prompts would only wait.
-    : session.agentStopped && session.connection === "connected" ? (hosting ? `${agent} stopped · /quit, then multicode host --resume` : `${agent} stopped · the host can restart it`)
+    // The queue is held until the host restarts the room; prompts would only wait. The status line says the agent stopped,
+    // so this says what to do. From the terminal that is ending the room (/quit ends it for everyone) and hosting again:
+    // `multicode` offers the checkout's earlier conversations when hosting.
+    : session.agentStopped && session.connection === "connected" ? (hosting ? "/quit ends the room · run multicode again to continue" : "Waiting for the host")
     : !canPrompt ? "Following the room (view only)"
     : attachments.length ? `Say what the image${attachments.length > 1 ? "s are" : " is"} for, or press enter to send…`
     : working ? "Queue another prompt…"

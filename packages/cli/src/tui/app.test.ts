@@ -92,12 +92,14 @@ describe("InteractiveCli", () => {
     // The command holds no secret; the token is on its own line, for the command's hidden prompt.
     const rows = frame.split("\n");
     const command = rows.findIndex((row) => row.includes("npx @benitolinito/multicode join"));
-    expect(rows[command - 1]).toContain("Invite teammates · run this, then paste the invite:");
+    expect(rows[command - 1]).toContain("Invite teammates: run this, then paste the invite");
     expect(rows[command]?.trim()).toBe("npx @benitolinito/multicode join");
     expect(rows[command + 1]?.trim()).toBe("TEST1-ROOM2.secret  (keep it private)");
-    expect(frame).toContain("/invite to share");
+    // The welcome's keys fit one line; the invite under it is how to share.
+    expect(frame).toContain("/ commands · shift+tab mode · esc stop");
+    expect(frame).not.toContain("/invite to share");
     expect(frame).not.toContain("https://multicode.party/join/");
-    expect(frame).toContain("Claude · opus · Ask first · Anthropic API key");
+    expect(frame).toContain("Claude · opus · Ask first · Anthropic\u00a0API\u00a0key");
     expect(frame).toContain("TEST1-ROOM2");
 
     instance.stdin.write("/invite");
@@ -162,7 +164,7 @@ describe("InteractiveCli", () => {
     expect(footer().every((line) => stringWidth(line) <= 52)).toBe(true);
     expect(instance.lastFrame()).toMatch(/Working · 路易 .*esc to stop/);
     resize(instance, 80);
-    await waitFor(() => expect(footer()[1]).toMatch(/● connected · Claude .*Ask first · Anthropic API key {2,}Ben · 路易 · TEST1-ROOM2/));
+    await waitFor(() => expect(footer()[1]).toMatch(/● connected · Claude .*Ask first · Anthropic\u00a0API\u00a0key {2,}Ben · 路易 · TEST1-ROOM2/));
     expect(instance.lastFrame()).toContain("Claude is working on 路易's prompt");
     instance.cleanup();
   });
@@ -226,6 +228,25 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("tells a guest the agent stopped and leaves the next step to the host", async () => {
+    const child = new FakeSessionProcess();
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or token"));
+    instance.stdin.write("ABCDE-FGHIJ.secret");
+    await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
+    instance.stdin.write("\r");
+    const me = { id: "me", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter"] as Array<"viewer" | "prompter" | "reviewer"> };
+    child.emitUi({ kind: "room", message: { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host, me], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], agentConfig } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ask Claude…"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "agent.exited", exitCode: 1, signal: null } } });
+    await waitFor(() => expect(instance.lastFrame()?.split("\n").slice(-1)[0]).toContain("● Claude stopped"));
+    // Only the host can end the room and host it again, so a guest isn't told to.
+    expect(instance.lastFrame()).toContain("Waiting for the host");
+    expect(instance.lastFrame()).not.toContain("/quit ends the room");
+    instance.cleanup();
+  });
+
   it("ends the session once when the room process reports an error and then exits, and survives a failed write", async () => {
     const exits: number[] = [];
     const { child } = await startHost({ onExit: (code) => exits.push(code) });
@@ -250,7 +271,7 @@ describe("InteractiveCli", () => {
     const footer = instance.lastFrame()?.split("\n").slice(-1)[0] ?? "";
     expect(footer).toContain("● Claude stopped");
     expect(footer).not.toContain("connected");
-    expect(instance.lastFrame()).toContain("Claude stopped · /quit, then multicode host --resume");
+    expect(instance.lastFrame()).toContain("/quit ends the room · run multicode again to continue");
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "agent.started", threadId: "t" } } });
     await waitFor(() => expect(instance.lastFrame()?.split("\n").slice(-1)[0]).toContain("● connected"));
     expect(instance.lastFrame()).toContain("Ask Claude…");
@@ -668,6 +689,8 @@ describe("InteractiveCli", () => {
     expect(instance.lastFrame()).toContain("❯ 1. Red");
     // Titled as the sidebar titles it, with the agent's short header as a tag.
     expect(instance.lastFrame()).toContain("Claude has a question · Color");
+    // A number answers a pick-one question, as on an approval, and the hint says so.
+    expect(instance.lastFrame()).toContain("↑↓ or 1–3 to choose");
     clock.advance();
     instance.stdin.write("\u001B[B\u001B[B");
     await waitFor(() => expect(instance.lastFrame()).toContain("❯ 3. Blue"));

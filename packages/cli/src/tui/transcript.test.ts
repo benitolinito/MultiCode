@@ -13,7 +13,7 @@ const frame = (item: TranscriptItem, width = 64): string => {
 
 describe("TranscriptEntry", () => {
   it("marks a skipped question with a quiet dash, not a failure's ✗", () => {
-    expect(frame({ id: 1, kind: "decision", outcome: "skipped", text: "Storage · Ada" })).toContain("– Skipped Storage · Ada");
+    expect(frame({ id: 1, kind: "decision", outcome: "skipped", text: "Storage · Ada" })).toContain("– Skipped · Storage · Ada");
     expect(frame({ id: 2, kind: "decision", outcome: "denied", text: "npm test · Ada" })).toContain("✗ Denied");
   });
 

@@ -158,7 +158,7 @@ export function QuestionPrompt({ pending, progress, actionable, agentName = "The
             );
           }) : <Text dimColor>Type your answer below and press enter.</Text>}
       </Box>
-      {actionable ? <Hints text={`${question.options.length ? `↑↓ to choose${question.multiSelect ? " · space to pick" : ""} · enter to confirm · ` : ""}esc to skip`} /> : null}
+      {actionable ? <Hints text={`${question.options.length ? `${question.multiSelect ? "↑↓ to choose · space to pick" : `↑↓ or 1–${question.options.length} to choose`} · enter to confirm · ` : ""}esc to skip`} /> : null}
     </Box>
   );
 }

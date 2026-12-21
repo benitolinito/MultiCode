@@ -359,7 +359,7 @@ export class RoomHost {
    */
   resumeQueue(byName = this.host.name): { resumed: boolean; reason?: string } {
     if (!this.queueHold) return { resumed: false, reason: "The queue isn't paused." };
-    if (this.queueHold.reason === "agent-exited") return { resumed: false, reason: "The agent has stopped, so the queue stays paused. Restart the room to carry on: reload the VS Code window, or stop the host and run multicode host --resume." };
+    if (this.queueHold.reason === "agent-exited") return { resumed: false, reason: "The agent has stopped, so the queue stays paused. To carry on, the host restarts the room: reloading the VS Code window keeps this room; from the terminal, the host ends it and hosts the conversation again in a new one." };
     if (this.queueHold.reason === "spend-limit") return { resumed: false, reason: `The room has spent its cap of ${formatSpendLimit(this.usage.spendLimitUsd ?? 0)}, so the queue stays paused. Raise or remove the spending cap to carry on.` };
     this.releaseQueue(`${byName} resumed the queue.`);
     return { resumed: true };
@@ -548,7 +548,7 @@ export class RoomHost {
     this.queueHold = { ...hold, ...(timer ? { timer } : {}) };
     const waiting = this.queue.length === 0 ? "New prompts wait in the queue" : `${this.queue.length === 1 ? "The queued prompt waits" : `The ${this.queue.length} queued prompts wait`}`;
     const text = hold.reason === "agent-exited"
-      ? `The agent stopped. ${waiting}; nothing more runs until the host restarts the room (reload the VS Code window, or stop the host and run multicode host --resume).`
+      ? `The agent stopped. ${waiting}; nothing more runs until the host restarts the room (reloading their VS Code window keeps this room; a host in the terminal ends it and hosts the conversation again in a new one).`
       : hold.reason === "spend-limit"
       ? `The room has spent its cap (${describeSpend(this.usage.spentUsd(), this.usage.spendLimitUsd ?? 0)}), so the queue is paused. ${waiting}. The host can raise or remove the spending cap to carry on.`
       : `The host's usage limit was reached, so the queue is paused. ${waiting}. ${resets ? `The queue starts again ${resetPhrase((until as number) - Date.now())}` : `MultiCode tries the queue again ${resetPhrase(retryMs)} in case the limit has lifted`}, or sooner if the host resumes it.`;
