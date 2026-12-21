@@ -427,7 +427,12 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return append(state, { kind: "decision", outcome: "answered", text: `${text}${byActor(fact.event.actorName)}` });
     }
     case "questionCancelled":
-      if (!fact.event.withdrawn) return append(state, { kind: "decision", outcome: "skipped", text: `${fact.reason ?? "Question skipped"}${byActor(fact.event.actorName)}` });
+      if (!fact.event.withdrawn) {
+        // Named like an answered one ("Skipped Color · Ben"); the adapters' own reasons ("Skipped", "Cancelled by user") only repeat the label.
+        const reason = fact.reason?.trim();
+        const detail = reason && !/^(skipped|cancelled)( by user)?$/i.test(reason) ? ` · ${reason}` : "";
+        return append(state, { kind: "decision", outcome: "skipped", text: `${questionSubject(fact.question)}${detail}${byActor(fact.event.actorName)}` });
+      }
       return append(state, { kind: "decision", outcome: "expired", text: `${questionSubject(fact.question)} · ${fact.reason?.trim() || "Withdrawn"}` });
     case "promptLimit":
       return append(state, { kind: "event", tone: "muted", text: fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit) });

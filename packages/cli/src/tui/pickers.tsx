@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { oneLine, type ChangedTurn, type HunkChoice } from "../session-model.js";
-import { truncate } from "./text.js";
+import { truncate, truncatePath } from "./text.js";
 import { accent } from "./theme.js";
 
 /**
@@ -52,7 +52,7 @@ export function hunkLabel(hunk: HunkChoice, width: number): string {
 export function pickerOptions(step: PickerStep, width: number): string[] {
   switch (step.kind) {
     case "rewind": return step.turns.map((turn, index) => turnLabel(turn, index === 0, width));
-    case "discard-file": return step.files.map((file) => `${truncate(file.path, Math.max(12, width - 24))} · ${plural(file.hunks.length, "change")}`);
+    case "discard-file": return step.files.map((file) => `${truncatePath(file.path, Math.max(12, width - 24))} · ${plural(file.hunks.length, "change")}`);
     case "discard-hunk": return step.hunks.map((hunk) => hunkLabel(hunk, width));
     case "rewind-confirm": return [...rewindActions(step).map((action) => action === "conversation" ? (step.turn.files || step.later ? "Rewind the conversation and files" : "Rewind the conversation") : step.conversation ? "Rewind only the files" : "Rewind the files"), "Cancel"];
     case "discard-confirm": return ["Discard this change", "Cancel"];

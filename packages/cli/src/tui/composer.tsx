@@ -238,7 +238,7 @@ export function QueueTray({ state, width }: { state: SessionState; width: number
       <Text dimColor>Up next</Text>
       {queue.slice(0, 3).map((prompt, index) => (
         <Box key={prompt.promptId}>
-          <Text dimColor>  {index + 1}. </Text>
+          <Box flexShrink={0}><Text dimColor>  {index + 1}. </Text></Box>
           <Box width={Math.min(Math.floor(width / 3), stringWidth(prompt.participantId === state.room.selfId ? "You" : prompt.participantName))} flexShrink={0}>
             <Text color={colorFor(prompt.participantName)} wrap="truncate-end">{prompt.participantId === state.room.selfId ? "You" : oneLine(prompt.participantName)}</Text>
           </Box>

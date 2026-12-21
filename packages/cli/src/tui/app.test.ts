@@ -8,7 +8,7 @@ import type { AgentLogin, RoomAlert } from "@multicode/protocol";
 import type { UiEvent } from "../ui-events.js";
 import { InteractiveCli } from "./app.js";
 import { lineReader } from "./session-process.js";
-import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput, wrapText } from "./text.js";
+import { colorFor, formatDuration, maskRoomToken, nextCursor, outputPreview, previousCursor, sanitizeTerminalOutput, truncatePath, wrapText } from "./text.js";
 
 // These waits cover git and render work that can exceed vi.waitFor's 1 s default on a busy machine or CI runner.
 const waitFor = <T>(callback: () => T | Promise<T>): Promise<T> => vi.waitFor(callback, { timeout: 10_000 });
@@ -1283,5 +1283,21 @@ describe("terminal UI helpers", () => {
     expect(wrapText("aaaa bbbb cccc dddd", 9)).toBe("aaaa bbbb\ncccc \ndddd");
     expect(wrapText("\u001b[1maaaa bbbb cccc\u001b[22m", 9).replace(/\u001b\[[0-9;]*m/g, "")).toBe("aaaa bbbb\ncccc");
     expect(wrapText("  • kept indent", 40)).toBe("  • kept indent");
+    // Continuations hang under the text: a code or quote rail repeats, a list item's text lines up after its marker.
+    expect(wrapText("│ aaaa bbbb cccc", 11)).toBe("│ aaaa bbbb\n│ cccc");
+    expect(wrapText("│ │ aaaa bbbb", 10)).toBe("│ │ aaaa \n│ │ bbbb");
+    expect(wrapText("• aaaa bbbb cccc", 11)).toBe("• aaaa bbbb\n  cccc");
+    expect(wrapText("  12. aaaa bbbb", 12)).toBe("  12. aaaa \n      bbbb");
+    expect(wrapText("\u001b[2m│\u001b[22m \u001b[90maaaa bbbb\u001b[39m", 8).replace(/\u001b\[[0-9;]*m/g, "")).toBe("│ aaaa \n│ bbbb");
+    // A prefix wider than half the line wraps as plain text.
+    expect(wrapText("• aaaa", 3)).toBe("• a\naaa");
+  });
+
+  it("cuts a path in its folders and keeps the file name", () => {
+    expect(truncatePath("src/auth/session.test.ts", 40)).toBe("src/auth/session.test.ts");
+    expect(truncatePath("src/auth/session.test.ts", 21)).toBe("src/…/session.test.ts");
+    expect(truncatePath("src/auth/session.test.ts", 17)).toBe("…/session.test.ts");
+    // A file name too long to keep whole is cut like any text.
+    expect(truncatePath("src/a-very-long-file-name.ts", 12)).toBe("src/a-very-…");
   });
 });

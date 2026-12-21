@@ -1,3 +1,5 @@
+import chalk from "chalk";
+import stringWidth from "string-width";
 import stripAnsi from "strip-ansi";
 import wrapAnsi from "wrap-ansi";
 import { extractInvite, type RoomAlert } from "@multicode/protocol";
@@ -10,14 +12,45 @@ export const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "
 /**
  * Wraps text to `columns` before Ink sees it. Ink wraps without trimming, so
  * when a word ends exactly at the edge the space after it starts the next line;
- * here that space is dropped. Lines the text already breaks keep their indent.
+ * here that space is dropped. Lines the text already breaks keep their indent,
+ * and a line's continuations hang under its text: a code block's or quote's
+ * `│` rail repeats, and a list item's text lines up after its bullet.
  */
 export function wrapText(text: string, columns: number): string {
   if (columns < 1) return text;
-  return text.split("\n").map((line) => wrapAnsi(line, columns, { trim: false, hard: true })
+  return text.split("\n").map((line) => wrapHanging(line, columns)).join("\n");
+}
+
+/** Leading spaces, then a code or quote rail (`│ `, nested ones repeated) or a list marker. */
+const hangingPrefix = /^( *)(?:((?:│ )+)|((?:[•◦▪]|\d+\.) ))?/;
+
+function wrapHanging(line: string, columns: number): string {
+  const [prefix = "", indent = "", rail] = hangingPrefix.exec(stripAnsi(line)) ?? [];
+  const width = stringWidth(prefix);
+  // A prefix that leaves too little room would stack one word per line: wrap the whole line as it is instead.
+  if (!width || width > columns / 2) return wrapPlain(line, columns);
+  const split = rawIndexAfter(line, prefix.length);
+  // The rail always ends in a space; only its bars are dimmed, as the Markdown renderer draws them.
+  const continuation = rail ? `${indent}${chalk.dim(rail.trimEnd())} ` : " ".repeat(width);
+  return wrapPlain(line.slice(split), columns - width).split("\n").map((part, index) => (index ? continuation : line.slice(0, split)) + part).join("\n");
+}
+
+function wrapPlain(line: string, columns: number): string {
+  return wrapAnsi(line, columns, { trim: false, hard: true })
     .split("\n")
     .map((part, index) => index ? part.replace(/^((?:\u001B\[[0-9;]*m)*) /, "$1") : part)
-    .join("\n")).join("\n");
+    .join("\n");
+}
+
+/** Where, in `line` with its ANSI codes, the first `visible` printed characters end. */
+function rawIndexAfter(line: string, visible: number): number {
+  let seen = 0, index = 0;
+  while (index < line.length && seen < visible) {
+    const escape = /^\u001B\[[0-9;]*m/.exec(line.slice(index));
+    if (escape) { index += escape[0].length; continue; }
+    index += 1; seen += 1;
+  }
+  return index;
 }
 
 /**
@@ -78,6 +111,13 @@ export function formatDuration(ms: number): string {
 
 export function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, Math.max(1, max - 1))}…` : value;
+}
+
+/** A path cut to `max` in its folders, not its file name: `src/a…/session.test.ts`, never `src/auth/session.te…`. */
+export function truncatePath(path: string, max: number): string {
+  const slash = path.lastIndexOf("/"), name = path.slice(slash + 1);
+  if (path.length <= max || slash < 0 || name.length + 2 > max) return truncate(path, max);
+  return `${path.slice(0, max - name.length - 2)}…/${name}`;
 }
 
 /** The first or last few lines of tool output, with a count of what was left out. */
