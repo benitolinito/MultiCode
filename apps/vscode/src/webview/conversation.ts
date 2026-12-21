@@ -279,17 +279,22 @@ function roomGuide() {
   guide.dataset.timelineKey = 'guide';
   signElement(guide, [host, alone, state.canManageQueue, agentName()]);
   const title = host && alone ? 'Invite a teammate' : 'Your shared session';
-  const hint = host && alone ? 'Let a teammate steer ' + agentName() + ' or watch from a browser.'
+  // Invite stays in the header (the one place it lives), so the guide points there rather than repeating it.
+  const hint = host && alone ? 'Use Invite, above, to let a teammate steer ' + agentName() + ' or watch from a browser.'
     : state.canManageQueue ? 'Send the first prompt. Everyone here can follow ' + agentName() + ' as it works.'
     : 'You can follow the conversation and inspect files as they change.';
   guide.append(icon('people'), node('h2', '', title), node('p', '', hint));
-  if (host && alone) {
-    const copy = node('button', 'secondary', 'Choose invite');
-    copy.prepend(icon('link'));
-    copy.addEventListener('click', () => post('copyInvite'));
-    guide.append(copy);
-  }
   return guide;
+}
+// After a room stops or fails: the way back to Host and Join, where the conversation ends.
+function roomEnd() {
+  const end = node('div', 'room-end');
+  end.dataset.timelineKey = 'end';
+  signElement(end, []);
+  const back = node('button', 'secondary', 'Back to start');
+  back.addEventListener('click', () => elements.back.click());
+  end.append(back);
+  return end;
 }
 // The status row pinned above the composer, as in Claude Code: whose turn is running ("Working on Ada’s prompt…"),
 // or the agent's status (a retry, a usage limit) with a live countdown. Times live in the timeline rows, not here.
@@ -379,6 +384,7 @@ export function renderConversation() {
     });
     if (state.connection === 'connected' && !active.size && !state.queue.length &&
         timeline.every(item => item.kind === 'system' && (!item.status || item.status === 'connected'))) desiredChildren.push(roomGuide());
+    if (state.canReturnToStart) desiredChildren.push(roomEnd());
     // A pending decision has its own focus ring and pill, so the status row steps aside until it is settled.
     const pendingDecision = timeline.some(item => (item.kind === 'approval' || item.kind === 'input') && item.status === 'pending');
     if (state.connection === 'connected' && active.size && !pendingDecision) {

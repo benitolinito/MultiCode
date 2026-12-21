@@ -302,6 +302,11 @@ export function renderInput(item: WebviewTimelineItem) {
   const request = item.input;
   const pending = item.status === 'pending';
   const { wrap, body } = decisionShell(item, 'question', pending ? agentName() + ' has a question' : 'Question', pending);
+  // One question with one answer to pick reads like an approval: numbered rows, and choosing one answers it.
+  const only = request?.questions.length === 1 ? request.questions[0] : undefined;
+  if (pending && state.canApprove && request && only && !only.multiSelect && only.options?.length) {
+    return renderChoice(wrap, body, request.requestId, only);
+  }
   const controls: QuestionGroup[] = [];
   for (const question of request?.questions || []) {
     const section = node('div', 'question');
@@ -361,12 +366,60 @@ export function renderInput(item: WebviewTimelineItem) {
       }
       post('input', { requestId: request.requestId, answers });
     });
-    const skip = node('button', 'ghost', 'Skip');
-    skip.title = 'Dismiss without answering';
-    skip.addEventListener('click', () => post('input', { requestId: request.requestId, answers: null }));
-    actions.append(submit, node('span', 'spacer'), skip);
+    actions.append(submit, node('span', 'spacer'), skipButton(request.requestId));
     wrap.append(actions);
   } else if (pending) wrap.append(node('div', 'decision-waiting', 'Waiting for the host or a reviewer to answer.'));
+  return wrap;
+}
+function skipButton(requestId: string) {
+  const skip = node('button', 'ghost', 'Skip');
+  skip.title = 'Dismiss without answering';
+  skip.addEventListener('click', () => post('input', { requestId, answers: null }));
+  return skip;
+}
+/**
+ * A single pick-one question: its options are numbered rows, as on an approval, and a click or the number key sends that
+ * answer (the terminal and Claude Code answer the same way). A box for a different answer has its own Send, and Skip
+ * sits quietly under the rows, where an approval keeps Stop turn.
+ */
+function renderChoice(wrap: HTMLElement, body: HTMLElement, requestId: string, question: QuestionGroup['question']) {
+  const section = node('div', 'question');
+  section.append(node('strong', '', question.question));
+  body.append(section);
+  const answer = (value: string) => post('input', { requestId, answers: { [question.id]: value } });
+  const actions = node('div', 'decision-actions numbered');
+  question.options.forEach((option, index) => {
+    const row = node('button', 'choice');
+    const copy = node('span', 'choice-copy', option.label);
+    if (option.description) copy.append(node('small', '', option.description));
+    row.append(copy);
+    row.dataset.key = String(index + 1);
+    if (index < 9) row.setAttribute('aria-keyshortcuts', String(index + 1));
+    row.addEventListener('click', () => answer(option.label));
+    actions.append(row);
+  });
+  if (question.allowFreeform) {
+    const own = node('div', 'decision-own');
+    const freeform = node('textarea', 'freeform');
+    freeform.rows = 1;
+    freeform.placeholder = 'Or write your own answer';
+    freeform.setAttribute('aria-label', 'Your own answer to: ' + question.question);
+    const send = node('button', 'secondary', 'Send');
+    const update = () => { send.disabled = !freeform.value.trim(); };
+    const submit = () => { const value = freeform.value.trim(); if (value) answer(value); };
+    freeform.addEventListener('input', update);
+    freeform.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
+    });
+    send.addEventListener('click', submit);
+    update();
+    own.append(freeform, send);
+    actions.append(own);
+  }
+  const hints = node('div', 'decision-hints');
+  hints.append(skipButton(requestId));
+  actions.append(hints);
+  wrap.append(actions);
   return wrap;
 }
 

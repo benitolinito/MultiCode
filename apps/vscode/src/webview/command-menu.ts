@@ -40,7 +40,7 @@ function roomCommands(): RoomCommand[] {
     allowed('invite', 'host') && { id: 'invite', label: 'Invite', detail: 'Collaborate or watch in a browser', icon: 'link', run: () => post('copyInvite') },
     allowed('resume-queue', 'host') && state.queuePaused && { id: 'resume-queue', label: 'Resume queue', detail: 'Start queued prompts again', icon: 'play', run: () => post('resumeQueue') },
     allowed('revoke-grants', 'host') && { id: 'revoke-grants', label: 'Revoke session approvals', detail: 'Commands allowed for the session ask again', icon: 'shield', run: () => post('revokeGrants') },
-    { id: 'logs', label: 'Show logs', detail: 'MultiCode output', icon: 'logs', run: () => post('openOutput') },
+    { id: 'logs', label: 'Open logs', detail: 'MultiCode output', icon: 'logs', run: () => post('openOutput') },
     ...projectCommands(),
   ].filter((item): item is RoomCommand => Boolean(item));
 }
@@ -113,4 +113,6 @@ registerPopover('commands', closeCommands);
 export function installCommandMenuListeners() {
   elements.commandsButton.addEventListener('mousedown', event => event.preventDefault());
   elements.commandsButton.addEventListener('click', () => { if (commandMenu.open) closeCommands(); else { elements.prompt.focus(); openCommands(false); } });
+  // Someone watching has no prompt box to type in, so focus stays on the button: the arrow keys and Enter work from there.
+  elements.commandsButton.addEventListener('keydown', event => { if (elements.prompt.disabled) commandKeydown(event); });
 }

@@ -323,6 +323,8 @@ describe("ChatModel", () => {
     expect(model.snapshot().canReturnToStart).toBe(false);
     model.fail("Unable to launch MultiCode: spawn multicode ENOENT");
     expect(model.snapshot()).toMatchObject({ connection: "error", canReturnToStart: true });
+    // "Starting a shared agent room…" no longer reads as under way above the failure.
+    expect(model.snapshot().timeline.map((item) => item.text)).toEqual(["Unable to launch MultiCode: spawn multicode ENOENT"]);
   });
 
   it("represents duplicate transport connections as one participant", () => {

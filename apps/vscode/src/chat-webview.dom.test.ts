@@ -425,9 +425,12 @@ describe("start screen", () => {
     expect(m.actions.join).not.toHaveBeenCalled();
   });
 
-  it("offers an invite to a solo host until the first prompt", async () => {
+  it("points a solo host to Invite until the first prompt", async () => {
     const m = await mountRoom();
-    await click(buttonByText("Choose invite"));
+    expect(text($(".room-guide p"))).toBe("Use Invite, above, to let a teammate steer Claude or watch from a browser.");
+    // One Invite: the header's, not a second button in the guide.
+    expect($$(".room-guide button")).toHaveLength(0);
+    await click(byId("copy"));
     expect(m.actions.copyInvite).toHaveBeenCalledTimes(1);
     await m.room(promptStarted(queuedPrompt("one", "Start")));
     expect($$(".room-guide")).toHaveLength(0);
@@ -583,6 +586,15 @@ describe("composer", () => {
     await key(prompt, "Enter");
     expect(m.actions.submit).toHaveBeenCalledTimes(1);
     expect(prompt.value).toBe("");
+  });
+
+  it("ends a stopped room with the way back to start", async () => {
+    const m = await mountRoom();
+    expect($$(".room-end")).toHaveLength(0);
+    m.view.stopped();
+    await settle();
+    await click(buttonByText("Back to start", $(".room-end")));
+    expect(m.actions.back).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a rejected submission and forgets private drafts on leaving", async () => {
@@ -1082,6 +1094,39 @@ describe("decisions", () => {
     expect(m.actions.answer).toHaveBeenCalledWith("req-1", { q1: "b.ts", q2: ["lint", "types"], q3: "Keep it short" });
   });
 
+  it("answers a single pick-one question from its numbered rows, or in words", async () => {
+    const ask = async (requestId: string) => {
+      const m = await mountRoom();
+      await m.room(turnStarted("t1"), inputRequested(requestId, [question("q1", "Which store?", ["Redis", "Postgres"], { allowFreeform: true })]));
+      return { m, card: $('[data-decision="pending"]') };
+    };
+    const clicked = await ask("req-3");
+    // Like an approval: numbered rows and no Send answer; choosing a row answers, and Skip sits where Stop turn does.
+    expect($$<HTMLButtonElement>(".decision-actions button[data-key]", clicked.card).map((button) => [button.dataset.key, text(button)])).toEqual([["1", "Redis"], ["2", "Postgres"]]);
+    expect($$("input[type=radio]", clicked.card)).toHaveLength(0);
+    expect($$("button", clicked.card).some((button) => text(button) === "Send answer")).toBe(false);
+    expect(buttonByText("Skip", $(".decision-hints", clicked.card))).toBeTruthy();
+    await click(buttonByText("Postgres", clicked.card));
+    expect(clicked.m.actions.answer).toHaveBeenCalledWith("req-3", { q1: "Postgres" });
+    unmount();
+
+    // The number key answers too, while focus is in the card.
+    const keyed = await ask("req-4");
+    const first = buttonByText("Redis", keyed.card);
+    first.focus();
+    await key(first, "1");
+    expect(keyed.m.actions.answer).toHaveBeenCalledWith("req-4", { q1: "Redis" });
+    unmount();
+
+    // Another answer, in words, has its own Send.
+    const written = await ask("req-5");
+    const send = buttonByText("Send", written.card);
+    expect(send.disabled).toBe(true);
+    await type("SQLite for now", $<HTMLTextAreaElement>("textarea.freeform", written.card));
+    await click(send);
+    expect(written.m.actions.answer).toHaveBeenCalledWith("req-5", { q1: "SQLite for now" });
+  });
+
   it("skips a question, then shows it cancelled", async () => {
     const m = await mountRoom();
     await m.room(turnStarted("t1"), inputRequested("req-2", [question("q1", "Proceed?", ["Yes", "No"])]));
@@ -1269,7 +1314,7 @@ describe("slash menu", () => {
     const m = await mountRoom();
     await type("/");
     expect(byId("commands").hidden).toBe(false);
-    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Spending cap", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Save transcript", "Hand off room", "Invite", "Revoke session approvals", "Show logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People and roles", "Limit prompts", "Spending cap", "Open pull request", "Review changes", "Compact conversation", "Mention a file", "Save transcript", "Hand off room", "Invite", "Revoke session approvals", "Open logs"]);
     await type("/pr");
     expect(menuLabels("commands")[0]).toBe("Open pull request");
     await key(byId("prompt"), "Escape");
@@ -1308,7 +1353,7 @@ describe("slash menu", () => {
   it("shows a viewer no host commands", async () => {
     await mountRoom({ self: viewerPerson });
     await click(byId("commandsButton"));
-    expect(menuLabels("commands")).toEqual(["Usage", "People", "Review changes", "Mention a file", "Show logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People", "Review changes", "Mention a file", "Open logs"]);
   });
 
   it("offers Undo turn to a reviewer but not to a prompter", async () => {
@@ -1425,41 +1470,48 @@ describe("mentions", () => {
 });
 
 describe("usage and context", () => {
-  it("shows the host who pays for the room, and makes per-token billing stand out", async () => {
+  it("keeps billing out of the composer unless the room is billed per token", async () => {
     const host = async (billing: { label: string; metered: boolean }) => {
       const m = await mount();
       m.view.start("host", undefined, billing);
       await m.room(welcome({ selfId: hostPerson.id, participants: [hostPerson] }));
-      return byId("billingChip");
+      return m;
     };
-    const plan = await host({ label: "Claude Enterprise plan", metered: false });
-    expect(plan.hidden).toBe(false);
-    expect(text(byId("billingText"))).toBe("Enterprise plan");
-    expect(plan.classList.contains("metered")).toBe(false);
-    expect(plan.title).toBe("This room runs on your Claude Enterprise plan: prompts count against its usage limits, not billed per token.");
+    // A plan's room: no chip; the Usage panel says what it runs on.
+    await host({ label: "Claude Enterprise plan", metered: false });
+    expect(byId("usageChip").hidden).toBe(true);
+    await type("/usage");
+    await key(byId("prompt"), "Enter");
+    expect(text($(".usage-foot", byId("usagePanel")))).toContain("This room runs on your Claude Enterprise plan: prompts count against its usage limits, not billed per token.");
     unmount();
 
-    const key = await host({ label: "Anthropic API key (ANTHROPIC_API_KEY)", metered: true });
-    expect(text(byId("billingText"))).toBe("API key");
-    expect(key.classList.contains("metered")).toBe(true);
-    expect(key.title).toContain("billed per token to your Anthropic API key (ANTHROPIC_API_KEY)");
+    // Per token: one chip, naming what pays before the first prompt and showing the cost after.
+    const m = await host({ label: "Anthropic API key (ANTHROPIC_API_KEY)", metered: true });
+    const chip = byId("usageChip");
+    expect(chip.hidden).toBe(false);
+    expect(text(byId("usageText"))).toBe("API key");
+    expect(chip.classList.contains("metered")).toBe(true);
+    expect(chip.title).toContain("billed per token to your Anthropic API key (ANTHROPIC_API_KEY)");
+    await m.room(roomUsage([{ name: "Ada", prompts: 2, tokens: 1500, costUsd: 0.25 }]));
+    expect(text(byId("usageText"))).toBe("≈$0.25");
+    await click(chip);
+    expect(byId("usagePanel").hidden).toBe(false);
     unmount();
 
     // Someone who joined isn't paying: no chip.
-    const m = await mount();
-    m.view.start("join", undefined, { label: "Anthropic API key", metered: true });
-    await m.room(welcome({ selfId: prompterPerson.id, participants: [hostPerson, prompterPerson] }));
-    expect(byId("billingChip").hidden).toBe(true);
+    const guest = await mount();
+    guest.view.start("join", undefined, { label: "Anthropic API key", metered: true });
+    await guest.room(welcome({ selfId: prompterPerson.id, participants: [hostPerson, prompterPerson] }));
+    expect(byId("usageChip").hidden).toBe(true);
   });
 
-  it("shows the usage chip and opens the usage panel", async () => {
+  it("shows the usage chip only as a limit nears, and opens the usage panel", async () => {
     const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
-    expect(byId("usageChip").hidden).toBe(true);
     await m.room(roomUsage([{ name: "Ada", prompts: 2, tokens: 1500, costUsd: 0.25 }, { name: "Grace", prompts: 1, tokens: 500 }]));
-    const chip = byId("usageChip");
-    expect(chip.hidden).toBe(false);
-    expect(text(byId("usageText"))).toBe("≈$0.25");
-    await click(chip);
+    // What the room has cost is in the panel, not the composer.
+    expect(byId("usageChip").hidden).toBe(true);
+    await type("/usage");
+    await key(byId("prompt"), "Enter");
     const panel = byId("usagePanel");
     expect(panel.hidden).toBe(false);
     expect($$(".usage-row:not(.total) .usage-name", panel).map(text)).toEqual(["Ada (you)", "Grace"]);
@@ -1467,7 +1519,14 @@ describe("usage and context", () => {
     await click(buttonByText("Set a limit", panel));
     expect(m.actions.setPromptLimit).toHaveBeenCalledTimes(1);
     expect(panel.hidden).toBe(true);
+    // A spending cap four-fifths used shows the chip, as a warning.
+    await m.room({ type: "room.usage", usage: [{ name: "Ada", prompts: 3, tokens: 2000, costUsd: 0.45 }], promptLimit: null, spendLimitUsd: 0.5 } as RoomServerMessage);
+    const chip = byId("usageChip");
+    expect(chip.hidden).toBe(false);
+    expect(chip.classList.contains("warn")).toBe(true);
+    expect(text(byId("usageText"))).toBe("≈$0.45");
     await click(chip);
+    expect(panel.hidden).toBe(false);
     await key(document, "Escape");
     expect(panel.hidden).toBe(true);
   });

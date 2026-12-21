@@ -82,7 +82,12 @@ export function renderComposer() {
   if (!enabled || watching) closePopover('mentions');
   elements.composer.classList.toggle('disabled', !enabled && !offline);
   elements.composer.classList.toggle('watching', watching);
-  elements.prompt.title = watching ? 'The host decides who can prompt. You can still follow along, see usage, and open the changes.' : '';
+  // Someone who can only watch gets one quiet line instead of a box and pickers they can't use; the / menu stays.
+  const host = (state.participants || []).find(person => person.host && !person.self)?.name;
+  elements.watchingNote.hidden = !watching;
+  elements.watchingNote.textContent = watching ? 'Watching · ' + (host || 'The host') + ' decides who can prompt' : '';
+  elements.watchingNote.title = watching ? 'You can follow along, see usage, and open the changes. Ask ' + (host || 'the host') + ' to let you prompt.' : '';
+  elements.prompt.title = '';
   elements.prompt.placeholder = !enabled
     ? (offline ? 'Draft a prompt while reconnecting…' : state.connection === 'error' ? 'Not connected' : 'Connecting…')
     : watching

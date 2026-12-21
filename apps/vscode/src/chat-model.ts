@@ -90,6 +90,9 @@ export class ChatModel {
 
   fail(message: string): void {
     this.connection = "error";
+    // "Starting a shared agent room…" would read as still under way above the failure; the error says what happened.
+    const starting = this.timeline.findIndex((item) => item.kind === "system" && !item.status && (item.text === startingLine.host || item.text === startingLine.join));
+    if (starting >= 0) this.timeline.splice(starting, 1);
     this.add("error", message);
   }
 
@@ -269,6 +272,9 @@ export class ChatModel {
     const { limited, used, limit, left, warn } = promptAllowance(this.room);
     if (limited && limit) return { text: `${used}/${limit}`, title: `You've used ${used} of your ${promptCount(limit)} in this room; ${left} left.`, ...(warn ? { warn } : {}) };
     if (!totals.prompts) return undefined;
+    // A spending cap four-fifths used warns, as a prompt limit does: the queue pauses when it is reached.
+    const cap = this.room.spendLimitUsd, spent = totals.costUsd ?? 0;
+    if (cap && spent >= cap * 0.8) return { text: formatCost(spent), title: `This room has spent ${describeSpend(spent, cap)}, its spending cap; the queue pauses at the cap.`, warn: true };
     return { text: totals.costUsd !== undefined ? formatCost(totals.costUsd) : promptCount(totals.prompts), title: `This room so far: ${describeUsage(totals)}` };
   }
 
