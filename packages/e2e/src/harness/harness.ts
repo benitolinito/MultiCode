@@ -111,6 +111,35 @@ export async function cleanup(): Promise<void> {
   directories.clear();
 }
 
+/**
+ * What may be holding `directory`, for an EBUSY message: the node, git, codex and shell processes running (on Windows
+ * with their parents and start times), this test process's open resources, and, when MULTICODE_E2E_HANDLE names
+ * Sysinternals handle.exe, every process with a handle under the folder (a process's working folder is one). A holder
+ * that exits within a few milliseconds, as a git left running by a host that exited did, may be gone before this looks.
+ */
+export async function holdersOf(directory: string): Promise<string> {
+  const run = async (file: string, args: string[]) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(file, args, { encoding: "utf8", timeout: 20_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+      return `${stdout}${stderr}`.trim();
+    } catch (error) {
+      const { stdout = "", stderr = "", message } = error as { stdout?: string; stderr?: string; message?: string };
+      return `${stdout}${stderr}`.trim() || `(${file} failed: ${message ?? String(error)})`;
+    }
+  };
+  const processes = process.platform === "win32"
+    ? run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|git|git-.*|codex|cmd|sh|bash|conhost|taskkill)\\.exe$' } | Sort-Object CreationDate | ForEach-Object { '{0} (parent {1}, started {2:HH:mm:ss.fff}) {3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate, $_.CommandLine }"])
+    : run("ps", ["-eo", "pid,ppid,command"]);
+  const handleExe = process.env.MULTICODE_E2E_HANDLE?.trim();
+  const handles = handleExe ? run(handleExe, ["-accepteula", "-nobanner", directory]) : Promise.resolve(undefined);
+  const [listed, held] = await Promise.all([processes, handles]);
+  return [
+    ...(held === undefined ? [] : [`Handles under ${directory}:\n${held}`]),
+    `This test process: pid ${process.pid}, open resources ${process.getActiveResourcesInfo().join(", ")}`,
+    `Processes running:\n${listed}`,
+  ].join("\n");
+}
+
 /** The command line of a running process, or undefined if it is gone. */
 async function commandOf(pid: number): Promise<string | undefined> {
   try { process.kill(pid, 0); } catch { return undefined; }

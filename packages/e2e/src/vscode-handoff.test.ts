@@ -11,7 +11,7 @@
  *
  * Every wait is on an event: a status line, a room message, a line from receive-handoff, a process exit. Each test
  * then removes the checkouts and homes without retrying, so a process still writing there fails it on Windows with
- * EBUSY, as the two handoff bugs Windows CI caught did.
+ * EBUSY, as the handoff bugs Windows CI caught did.
  */
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -33,6 +33,7 @@ import {
   cliPath,
   codexRequests,
   EventLog,
+  holdersOf,
   makeMachine,
   makeRepo,
   participant,
@@ -129,9 +130,18 @@ function fingerprint(root: string): Record<string, string> {
   return entries;
 }
 
-/** Removes `directory` at once, without retrying: on Windows a process still using it fails this with EBUSY. */
+/**
+ * Removes `directory` at once, without retrying: on Windows a process still using it fails this with EBUSY, and the
+ * error then lists the processes running (see holdersOf). Every process this test starts has exited by then, and so
+ * have theirs: a host waits for its git to exit before it does.
+ */
 async function removeNow(directory: string): Promise<void> {
-  await rm(directory, { recursive: true, force: true });
+  try {
+    await rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+    throw new Error(`${(error as Error).message}\n${await holdersOf(directory)}`, { cause: error });
+  }
 }
 
 /**
