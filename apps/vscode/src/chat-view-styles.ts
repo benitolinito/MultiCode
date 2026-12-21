@@ -546,7 +546,7 @@ export const chatViewStyles = `
     .composer.disabled { opacity: .6; }
     /* Watching: no box and no controls they can't use, only the / menu and a line that says who decides. */
     .composer.watching { border-color: transparent; background: transparent; }
-    .composer.watching :is(textarea, .attachments, .model-group, #mention, .picker.mode, .send) { display: none; }
+    .composer.watching :is(textarea, .attachments, .model-group, #mention, .picker.mode, .send, .composerbar > .spacer) { display: none; }
     .composer.watching .composerbar { padding: 2px 0 0; }
     .watching-note { flex: 1; min-width: 0; padding: 0 4px; color: var(--muted); font-size: var(--text-small); line-height: 1.4; }
     .composer textarea { display: block; width: 100%; min-height: 48px; max-height: 200px; margin: 0; padding: 11px 12px 4px; resize: none; color: var(--vscode-input-foreground); background: transparent; border: 0; border-radius: 0; line-height: 1.45; }
