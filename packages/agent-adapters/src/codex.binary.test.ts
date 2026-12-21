@@ -326,4 +326,33 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(main.length, failure).toBeGreaterThanOrEqual(1);
     expect(main.some((request) => requestMentions(request, canary)), failure).toBe(false);
   }, timeout);
+  it("forgets the rewound turns: the model never sees them again, and the earlier ones stay", async () => {
+    const replies = ["Reply alpha-kept", "Reply bravo-dropped", "Reply charlie-after"];
+    const server = await startFakeModelServer({ openai: replies.map((text) => ({ output: [{ type: "text" as const, text }] })) });
+    cleanups.push(() => server.close());
+    const workspace = await createTempWorkspace();
+    cleanups.push(workspace.cleanup);
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable });
+    cleanups.push(agent.cleanup);
+    const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+    const prompt = async (promptId: string, text: string) => {
+      const { turnId } = await agent.adapter.sendPrompt({ promptId, text });
+      expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
+      return turnId;
+    };
+
+    await agent.adapter.start({ cwd: workspace.cwd });
+    await prompt("prompt-1", "Remember marker alpha-kept");
+    const second = await prompt("prompt-2", "Remember marker bravo-dropped");
+    const rewind = await agent.adapter.rewindConversation!(second);
+    expect(rewind, failure()).toMatchObject({ rewound: true, turnIds: [second] });
+    await prompt("prompt-3", "Which markers do you remember?");
+
+    const main = server.openai.mainRequests();
+    expect(main.length, failure()).toBe(3);
+    const last = main[2]!;
+    expect(requestMentions(last, "Which markers do you remember?"), failure()).toBe(true);
+    expect(requestMentions(last, "alpha-kept"), failure()).toBe(true);
+    expect(requestMentions(last, "bravo-dropped"), failure()).toBe(false);
+  }, timeout);
 });

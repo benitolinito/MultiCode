@@ -1014,7 +1014,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /**
    * Takes Codex's conversation back to before `turnId` (thread/revert): Codex drops that turn, the turns that
    * continued it, and every later one from the thread's history. A room turn's ID is its first Codex turn's.
-   * A Codex that predates thread/revert (before 0.178) refuses, and the conversation is kept.
+   * Every supported Codex has thread/revert (checked from 0.157); a Codex that refuses keeps its conversation.
    */
   async rewindConversation(turnId: string): Promise<ConversationRewind> {
     // Refusals, not errors, as Claude's: the room reports them as the conversation kept.
@@ -1025,7 +1025,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     } catch (error) {
       const message = redactSecrets(error instanceof Error ? error.message : String(error), this.options.environment ?? process.env).slice(0, 300);
       this.diagnose({ level: "notice", text: `Codex did not rewind its conversation: ${message}` });
-      return { rewound: false, reason: /unknown variant|method not found|not supported/i.test(message) ? "this Codex can't rewind its conversation (it needs Codex 0.178 or newer)" : `Codex refused: ${message}` };
+      return { rewound: false, reason: /unknown variant|method not found|not supported/i.test(message) ? "this Codex can't rewind its conversation" : `Codex refused: ${message}` };
     }
     const index = this.roomTurns.indexOf(turnId);
     const turnIds = index < 0 ? [turnId] : this.roomTurns.splice(index);
