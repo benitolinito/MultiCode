@@ -73,7 +73,10 @@ export function renderComposer() {
   const enabled = state.connection === 'connected';
   const busy = Boolean(state.activeTurnIds?.length);
   const offline = state.connection === 'reconnecting';
-  const watching = (enabled || offline) && state.mode !== 'host' && state.canManageQueue === false;
+  // Only once the room has said who you are: until its welcome (a reload that reconnects, say) the roles read false, and a
+  // prompter must not lose the prompt box, or a draft, to that.
+  const welcomed = (state.participants || []).some(person => person.self);
+  const watching = (enabled || offline) && state.mode !== 'host' && welcomed && state.canManageQueue === false;
   // With no room there is nothing to type into: the start screen's buttons are the way in. Nor is there after a
   // failure before the room opened; one that failed later keeps the box, and any draft in it.
   elements.composer.hidden = state.connection === 'idle' || (state.connection === 'error' && !state.roomLabel);
@@ -82,11 +85,15 @@ export function renderComposer() {
   if (!enabled || watching) closePopover('mentions');
   elements.composer.classList.toggle('disabled', !enabled && !offline);
   elements.composer.classList.toggle('watching', watching);
-  // Someone who can only watch gets one quiet line instead of a box and pickers they can't use; the / menu stays.
-  const host = (state.participants || []).find(person => person.host && !person.self)?.name;
+  // Someone who can't prompt gets one quiet line instead of a box and pickers they can't use; the / menu stays. A
+  // reviewer still answers approvals and questions, so the line says which they are.
+  const host = (state.participants || []).find(person => person.host && !person.self)?.name || 'the host';
+  const reviewing = watching && state.canApprove;
   elements.watchingNote.hidden = !watching;
-  elements.watchingNote.textContent = watching ? 'Watching · ' + (host || 'The host') + ' decides who can prompt' : '';
-  elements.watchingNote.title = watching ? 'You can follow along, see usage, and open the changes. Ask ' + (host || 'the host') + ' to let you prompt.' : '';
+  elements.watchingNote.textContent = watching ? (reviewing ? 'Reviewing' : 'Watching') + ' · ask ' + host + ' to prompt' : '';
+  elements.watchingNote.title = !watching ? ''
+    : (reviewing ? 'You can answer approvals and questions, follow along, and open the changes.' : 'You can follow along, see usage, and open the changes.')
+      + ' Ask ' + host + ' to let you prompt.';
   elements.prompt.title = '';
   elements.prompt.placeholder = !enabled
     ? (offline ? 'Draft a prompt while reconnecting…' : state.connection === 'error' ? 'Not connected' : 'Connecting…')

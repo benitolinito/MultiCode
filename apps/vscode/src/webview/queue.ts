@@ -41,7 +41,7 @@ export function renderQueue() {
   head.append(node('span', '', 'Up next'), node('span', 'num', String(count)));
   const list = node('div', 'queue-list');
   list.setAttribute('role', 'list');
-  for (const item of state.queue) {
+  state.queue.forEach((item, index) => {
     const entry = node('div', 'queue-item');
     entry.setAttribute('role', 'listitem');
     enterOnce(entry, seenQueueItems, item.id);
@@ -60,6 +60,8 @@ export function renderQueue() {
       const actions = node('div', 'queue-actions');
       // Steer only means something while a turn runs; between turns the row offers Edit and Remove alone.
       if (steering && state.activeTurnIds?.length) {
+        // The next prompt keeps Steer in view while a turn runs, so the room can find it; the rest show it on hover.
+        if (index === 0) entry.classList.add('leads');
         const steer = node('button', 'steer', 'Steer');
         steer.prepend(icon('steer'));
         steer.title = 'Send this into the turn that is running now';
@@ -109,6 +111,6 @@ export function renderQueue() {
       });
     }
     list.append(entry);
-  }
+  });
   elements.queue.append(head, list);
 }

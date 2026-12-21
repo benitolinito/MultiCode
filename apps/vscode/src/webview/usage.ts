@@ -1,17 +1,13 @@
 // Usage and context: the composer's chips and the Usage panel everyone can open.
-import { elements, node } from "./dom.js";
+import { composerFocus, elements, node } from "./dom.js";
 import { closePopover, hidePanel, installPanelListeners, registerPopover, showPanel } from "./popovers.js";
 import { agentName, state } from "./state.js";
 import { post } from "./vscode-api.js";
 // Usage: everyone can see what each person has used in the Usage panel (/ menu, People). The composer shows one chip at
 // most, and only when it needs saying: a room billed per token (what it has cost so far), or a prompt limit or spending
-// cap that is nearly used up. A plan's room shows none: its prompts aren't billed per token.
+// cap that is nearly used up. A plan's room shows none: its prompts aren't billed per token. A host whose billing
+// couldn't be read keeps the room's cost in view, as it may well be per token.
 export const renderUsage = () => { renderUsageChip(); renderContextChip(); if (!elements.usagePanel.hidden) renderUsagePanel(); };
-export function billingChipText(label: string): string {
-  if (/^company gateway/i.test(label)) return 'Gateway';
-  if (/api key/i.test(label)) return 'API key';
-  return label.replace(/^(Claude|ChatGPT)\s+(?=\S+ plan$)/, '');
-}
 /** The host's billing, while their room is starting or open; someone who joined isn't paying. */
 const hostBilling = () => (state.connection === 'connected' || state.connection === 'starting') && state.mode === 'host' ? state.billing : undefined;
 function billingDescription(billing: { label: string; metered: boolean }) {
@@ -23,11 +19,14 @@ function renderUsageChip() {
   const badge = state.connection === 'connected' ? state.usageBadge : undefined;
   const billing = hostBilling();
   const metered = billing?.metered === true;
-  const show = metered || badge?.warn === true;
+  const unknownBilling = state.mode === 'host' && !billing;
+  const show = metered || badge?.warn === true || (unknownBilling && badge !== undefined);
   elements.usageChip.hidden = !show;
   if (!show) return;
-  // Before the first prompt a per-token room has no cost yet, so the chip names what it bills ("API key").
-  elements.usageText.textContent = badge?.text ?? billingChipText(billing!.label);
+  // Before the first prompt a per-token room has cost nothing yet: the chip already sits where its cost will show. Near a
+  // cap it says how close ("≈$4.10 of $5.00"); a narrow sidebar keeps the spend and leaves the cap to the tooltip.
+  const [spent, cap] = (badge?.text ?? '$0.00').split(/(?= of )/);
+  elements.usageText.replaceChildren(spent ?? '', ...(cap ? [node('span', 'usage-of', cap)] : []));
   const description = [metered ? billingDescription(billing!) : '', badge?.title ?? ''].filter(Boolean).join(' ');
   elements.usageChip.title = description + ' Click for details.';
   elements.usageChip.setAttribute('aria-label', description);
@@ -67,7 +66,8 @@ const usageRow = (className: string, name: string, value: string | undefined) =>
 function renderUsagePanel() {
   const people = (state.participants || []).filter(person => person.usage);
   const head = node('div', 'usage-head');
-  head.append(node('strong', '', 'Usage'), node('span', 'usage-limit', state.promptLimit ? state.promptLimit + ' prompts per participant' : 'No prompt limit'));
+  head.append(node('strong', '', 'Usage'));
+  if (state.promptLimit) head.append(node('span', 'usage-limit', state.promptLimit + ' prompts per participant'));
   const rows = node('div', 'usage-rows');
   if (!people.length) rows.append(node('div', 'mention-empty', 'No prompts have run in this room yet.'));
   for (const person of people) rows.append(usageRow('usage-row', person.name + (person.self ? ' (you)' : ''), person.usage));
@@ -96,4 +96,4 @@ export function openUsage() {
 }
 const closeUsage = () => hidePanel(elements.usagePanel, elements.usageChip);
 registerPopover('usage', closeUsage);
-export const installUsageListeners = () => installPanelListeners(elements.usagePanel, elements.usageChip, openUsage, closeUsage, elements.prompt);
+export const installUsageListeners = () => installPanelListeners(elements.usagePanel, elements.usageChip, openUsage, closeUsage, composerFocus);

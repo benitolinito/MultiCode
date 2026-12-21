@@ -447,7 +447,9 @@ export const chatViewStyles = `
     .decision.pending .decision-actions.numbered button.choice { align-items: flex-start; white-space: normal; text-align: left; }
     .decision-actions button.choice::before { line-height: inherit; }
     .choice-copy { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
-    .decision-own { display: flex; align-items: flex-end; gap: 6px; margin-top: 2px; }
+    /* Under a pick-one question's rows: a box for a different answer, then Skip, each 4px below what's above, as rows are. */
+    .decision-own { display: flex; align-items: flex-end; gap: 6px; margin: -4px 8px 8px; }
+    .decision > .decision-actions.decision-hints { margin-top: -4px; padding: 0 8px 8px; }
     .decision-own .freeform { flex: 1; min-width: 0; min-height: 30px; }
     .decision-own button { flex: none; min-height: 30px; }
 
@@ -508,13 +510,14 @@ export const chatViewStyles = `
     .plan-explanation { margin: 0 0 4px; color: var(--muted); font-size: var(--text-small); }
     #queue { display: none; margin-bottom: 8px; }
     #queue.visible { display: block; }
-    .queue-head { display: flex; align-items: baseline; gap: 5px; padding: 0 0 2px 24px; color: var(--muted); font-size: var(--text-label); }
+    /* "Up next" starts where the rows' avatars and the Tasks chevron do: one left edge down the footer. */
+    .queue-head { display: flex; align-items: baseline; gap: 5px; padding: 0 0 2px 3px; color: var(--muted); font-size: var(--text-label); }
     /* Queued prompts are one line each, unboxed; their actions appear on hover or keyboard focus, as in Source Control. */
     .queue-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; max-height: min(150px, 24vh); overflow-y: auto; }
     .queue-item { border-radius: 6px; }
     .queue-item:hover, .queue-item:focus-within { background: var(--fill-control); }
     .queue-item.entering { animation: rise var(--medium) var(--ease-out) both; }
-    .queue-row { position: relative; display: grid; grid-template-columns: 16px auto minmax(0, 1fr); gap: 5.5px; align-items: center; min-height: 28px; padding: 3px 6px 3px 2.5px; }
+    .queue-row { position: relative; display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; gap: 5.5px; align-items: center; min-height: 28px; padding: 3px 6px 3px 2.5px; }
     .queue-row .who { width: 16px; height: 16px; font-size: 9px; }
     .queue-author { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-small); font-weight: 500; }
     .queue-author::after { content: ' ·'; }
@@ -529,7 +532,13 @@ export const chatViewStyles = `
     .queue-actions button:is(.icon, .steer):hover { color: var(--fg); background: var(--hover); }
     .queue-actions button.steer { gap: 4px; font-size: var(--text-small); }
     .queue-actions button:is(.icon, .steer) svg.i { width: 13px; height: 13px; }
+    /* Where actions stay in view (the next prompt's Steer while a turn runs; every action on a touch screen) they take
+       their own column, so the prompt's text ends before them instead of running under them. */
+    .queue-item.leads .queue-actions { position: static; padding-left: 0; transform: none; background: none; }
+    .queue-item.leads .queue-actions button.steer { width: auto; padding: 1px 6px; opacity: 1; }
     @media (hover: none) {
+      .queue-actions { position: static; padding-left: 0; transform: none; }
+      .queue-item:hover .queue-actions, .queue-actions:focus-within { background: none; }
       .queue-actions button.icon { width: 22px; opacity: 1; }
       .queue-actions button.steer { width: auto; padding: 1px 6px; opacity: 1; }
     }
@@ -586,10 +595,11 @@ export const chatViewStyles = `
     button.usage-chip { flex: none; gap: 4px; min-height: 24px; height: 24px; margin-left: 2px; padding: 0 8px 0 6px; color: var(--muted); background: transparent; border-color: transparent; border-radius: 999px; font-size: var(--text-label); font-variant-numeric: tabular-nums; }
     button.usage-chip:hover:not(:disabled), button.usage-chip[aria-expanded="true"] { color: var(--fg); background: var(--hover); }
     button.usage-chip svg.i { width: 13px; height: 13px; }
-    button.usage-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
-    /* Billed per token: every prompt costs money, so the chip is tinted, as the riskier approval modes are. */
+    /* Per token: an orange tint, as money leaves with every prompt. A limit or cap nearly used up warns over it: warning
+       tone (the view's one warning colour) and a 1px ring, so the chip reads differently from the moment it matters (the text also says how close). */
     button.usage-chip.metered { color: color-mix(in srgb, var(--vscode-charts-orange) 70%, var(--fg)); background: color-mix(in srgb, var(--vscode-charts-orange) 14%, transparent); }
     button.usage-chip.metered:hover:not(:disabled), button.usage-chip.metered[aria-expanded="true"] { background: color-mix(in srgb, var(--vscode-charts-orange) 22%, transparent); }
+    button.usage-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vscode-charts-orange) 60%, transparent); font-weight: 600; }
     button.usage-chip[hidden] { display: none; }
     .context-chip { display: inline-flex; flex: none; align-items: center; gap: 3px; padding: 0 3px; color: var(--muted); font-size: var(--text-label); white-space: nowrap; }
     .context-ring { width: 13px; height: 13px; fill: none; stroke-width: 2; }
@@ -664,7 +674,11 @@ export const chatViewStyles = `
     @container (max-width: 440px) {
       .composerbar:has(#usageChip:not([hidden])):has(#contextChip:not([hidden])) { flex-wrap: wrap; }
       .composerbar:has(#usageChip:not([hidden])):has(#contextChip:not([hidden])) .model-group { flex: 1 0 calc(100% - 60px); }
-      .picker.mode, .model-group .effort { flex-shrink: 0; }
+      .picker.mode { flex-shrink: 0; }
+      /* Short of room (a per-token room's cost chip at ~300px), effort gives way first, down to its chevron (the menu
+         and its tooltip still say the level); only then does a long model name take an ellipsis. The model is the one
+         people check. */
+      .model-group .effort { flex-shrink: 100; min-width: 22px; }
       .picker.mode:focus-within { outline: 1px solid var(--focus); }
     }
     @container (max-width: 390px) {
@@ -672,6 +686,7 @@ export const chatViewStyles = `
       .changes-toggle .glyph { display: none; }
     }
     @container (max-width: 340px) {
+      .usage-of { display: none; }
       .changes .review-label { display: none; }
       /* "2 files +60 −6" still reads; "2 files…" does not. */
       .changes-verb { display: none; }
@@ -684,10 +699,10 @@ export const chatViewStyles = `
       #people { padding-inline: 1px; }
       #people .who { margin-left: -9px; }
     }
-    /* Invite folds to its icon only once three or more people crowd the header; a host alone keeps the word the room guide points to. */
+    /* In the narrowest sidebar Invite folds to its icon (its label stays the tooltip), so the room code keeps every character. */
     @container (max-width: 315px) {
-      header:has(#people .who:nth-child(3)) #copy span { display: none; }
-      header:has(#people .who:nth-child(3)) #copy { width: 27px; padding: 0; }
+      #copy span { display: none; }
+      #copy { width: 27px; padding: 0; }
     }
     @media (max-height: 540px) {
       .composer textarea { max-height: 21vh; min-height: 34px; }

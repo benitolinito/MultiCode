@@ -38,9 +38,12 @@ export class ChatModel {
   private agentStatus: AgentStatusView | undefined;
   /** From the host's queue notices, which the welcome's history replays to a late joiner too. */
   private queuePaused = false;
+  /** The room stopped here but carries on in this window or the one it opens (a handoff taken up): no way back yet. */
+  private continuing = false;
 
   start(mode: "host" | "join", roomLabel?: string): void {
     this.connection = "starting";
+    this.continuing = false;
     this.clear(mode);
     this.roomLabel = roomLabel;
     this.timeline.splice(0);
@@ -62,13 +65,21 @@ export class ChatModel {
     this.add("system", "Stopping the room…");
   }
 
-  stopped(message = "Room closed"): void {
+  /** `continuing`: the room goes on from here (see `continuing`) until `start`, `fail` or `continued`. */
+  stopped(message = "Room closed", continuing = false): void {
     this.connection = "idle";
+    this.continuing = continuing;
     this.clear();
     this.add("system", message);
   }
 
+  /** Whatever was to carry the room on has finished, started or not: the way back to the start screen returns. */
+  continued(): void {
+    this.continuing = false;
+  }
+
   reset(): void {
+    this.continuing = false;
     this.connection = "idle";
     this.clear();
     this.timeline.splice(0);
@@ -90,6 +101,7 @@ export class ChatModel {
 
   fail(message: string): void {
     this.connection = "error";
+    this.continuing = false;
     // "Starting a shared agent room…" would read as still under way above the failure; the error says what happened.
     const starting = this.timeline.findIndex((item) => item.kind === "system" && !item.status && (item.text === startingLine.host || item.text === startingLine.join));
     if (starting >= 0) this.timeline.splice(starting, 1);
@@ -274,7 +286,8 @@ export class ChatModel {
     if (!totals.prompts) return undefined;
     // A spending cap four-fifths used warns, as a prompt limit does: the queue pauses when it is reached.
     const cap = this.room.spendLimitUsd, spent = totals.costUsd ?? 0;
-    if (cap && spent >= cap * 0.8) return { text: formatCost(spent), title: `This room has spent ${describeSpend(spent, cap)}, its spending cap; the queue pauses at the cap.`, warn: true };
+    // The chip says how close ("≈$4.10 of $5.00"), which a per-token room's plain cost could not.
+    if (cap && spent >= cap * 0.8) return { text: describeSpend(spent, cap), title: `This room has spent ${describeSpend(spent, cap)}, its spending cap; ${spent >= cap ? "the queue has paused" : "the queue pauses at the cap"}.`, warn: true };
     return { text: totals.costUsd !== undefined ? formatCost(totals.costUsd) : promptCount(totals.prompts), title: `This room so far: ${describeUsage(totals)}` };
   }
 
@@ -312,7 +325,7 @@ export class ChatModel {
       canRewindConversation: canRewindConversation(room),
       canCompact: canCompact(room),
       // Also after a failure, such as a room that never launched: nothing is left to stop (backToStart checks).
-      canReturnToStart: (this.connection === "idle" || this.connection === "error") && this.timeline.length > 0,
+      canReturnToStart: (this.connection === "idle" || this.connection === "error") && this.timeline.length > 0 && !this.continuing,
       ...(this.queuePaused ? { queuePaused: true as const } : {}),
       ...(undoable ? { undoableTurnId: undoable } : {}),
       undoneTurnIds: [...room.undoneTurnIds],

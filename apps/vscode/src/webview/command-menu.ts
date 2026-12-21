@@ -1,6 +1,6 @@
 // The / menu: the room's features (usage, limits, pull requests…) without leaving the composer, as in Claude Code.
 import type { RoomCommandId, RoomCommandRole } from "@multicode/protocol";
-import { elements, icon, node } from "./dom.js";
+import { composerFocus, elements, icon, node } from "./dom.js";
 import { openPeople } from "./people.js";
 import { closePopover, registerPopover } from "./popovers.js";
 import { clearPrompt, highlightOption, insertPromptText, menuKeydown, menuOption, showMenu } from "./prompt.js";
@@ -30,7 +30,7 @@ function roomCommands(): RoomCommand[] {
     allowed('undo', 'reviewer') && state.undoableTurnId && { id: 'undo', label: 'Undo turn', detail: 'Put back the files the latest turn changed; undo again to go further back', icon: 'undo', run: () => post('undoTurn', { turnId: state.undoableTurnId }) },
     canInterrupt() && { id: 'stop', label: 'Stop the agent', detail: 'End the current turn', icon: 'stop', run: () => post('interrupt') },
     state.canCompact && { id: 'compact', label: 'Compact conversation', detail: state.context ? 'Context ' + state.context.percentUsed + '% full' : 'Summarize to free context', icon: 'thinking', run: () => post('submit', { text: '/compact' }) },
-    { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
+    allowed('prompt', 'prompter') && { id: 'mention', label: 'Mention a file', detail: 'Attach a file (@)', icon: 'file', run: () => elements.mention.click() },
     allowed('share', 'host') && { id: 'share', label: 'Save transcript', detail: 'A read-only HTML file of the conversation', icon: 'read', run: () => post('saveTranscript') },
     allowed('handoff', 'host') && (state.handoffTo
       ? { id: 'handoff', label: 'Cancel handoff', detail: 'Keep the room instead of handing it to ' + state.handoffTo, icon: 'x', run: () => post('cancelHandoff') }
@@ -100,7 +100,7 @@ function openCommands(typed: boolean) {
 function runCommand(item: RoomCommand) {
   if (commandMenu.typed) clearPrompt();
   closeCommands();
-  elements.prompt.focus();
+  composerFocus().focus();
   item.run();
 }
 export function updateTypedCommand() {
@@ -112,7 +112,8 @@ export const commandKeydown = (event: KeyboardEvent) => menuKeydown(event, comma
 registerPopover('commands', closeCommands);
 export function installCommandMenuListeners() {
   elements.commandsButton.addEventListener('mousedown', event => event.preventDefault());
-  elements.commandsButton.addEventListener('click', () => { if (commandMenu.open) closeCommands(); else { elements.prompt.focus(); openCommands(false); } });
-  // Someone watching has no prompt box to type in, so focus stays on the button: the arrow keys and Enter work from there.
+  elements.commandsButton.addEventListener('click', () => { if (commandMenu.open) closeCommands(); else { composerFocus().focus(); openCommands(false); } });
+  // Someone watching has no prompt box to type in, so focus goes to the button (the mousedown above keeps it from there
+  // only for a prompt box): the arrow keys and Enter work from there, however the menu was opened.
   elements.commandsButton.addEventListener('keydown', event => { if (elements.prompt.disabled) commandKeydown(event); });
 }

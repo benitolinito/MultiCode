@@ -4,12 +4,13 @@ import type { WebviewTimelineItem } from "../webview-protocol.js";
 
 const posted: unknown[] = [];
 let renderApproval: typeof import("./decisions.js").renderApproval;
+let renderInput: typeof import("./decisions.js").renderInput;
 let state: typeof import("./state.js").state;
 
 beforeAll(async () => {
   // The webview's VS Code handle, before vscode-api.ts acquires it.
   (globalThis as { acquireVsCodeApi?: unknown }).acquireVsCodeApi = () => ({ postMessage: (message: unknown) => posted.push(message), getState: () => undefined, setState: () => undefined });
-  ({ renderApproval } = await import("./decisions.js"));
+  ({ renderApproval, renderInput } = await import("./decisions.js"));
   ({ state } = await import("./state.js"));
 });
 
@@ -141,5 +142,43 @@ describe("renderApproval's permission requests", () => {
     expect(receipt.querySelector(".decision-command")?.textContent).toBe("sh run.sh");
     expect([...receipt.querySelectorAll("ul.decision-permissions li")].map((line) => line.textContent)).toEqual(["Write: /w/.git/hooks"]);
     expect(renderApproval({ ...item({ command: "sh run.sh" }), status: "approved" }, false).querySelector("ul.decision-permissions")).toBeNull();
+  });
+});
+
+describe("sending a decision once", () => {
+  const question = (allowFreeform: boolean): WebviewTimelineItem => ({
+    id: "input:q1", kind: "input", text: "", timestamp: "2026-01-01T00:00:00Z", status: "pending",
+    input: { requestId: "q1", questions: [{ id: "where", header: "Storage", question: "Where should it live?", options: [{ label: "Env", description: "" }, { label: "File", description: "" }], multiSelect: false, allowFreeform }] },
+  } as WebviewTimelineItem);
+
+  it("sends one answer for a double click, on an approval and on a question", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const card = renderApproval(item({}), false);
+    document.body.append(card);
+    const allow = buttons(card)[0] as HTMLButtonElement;
+    allow.click();
+    allow.click();
+    expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept" }]);
+    // Every choice waits for the card to turn "Sending…" rather than offering a second answer.
+    expect(buttons(card).filter((button) => button.closest(".decision-actions")).every((button) => button.disabled)).toBe(true);
+    card.remove();
+
+    posted.length = 0;
+    const asked = renderInput(question(false));
+    document.body.append(asked);
+    const env = buttons(asked).find((button) => button.textContent === "Env") as HTMLButtonElement;
+    env.click();
+    env.click();
+    expect(posted).toEqual([{ type: "input", requestId: "q1", answers: { where: "Env" } }]);
+    asked.remove();
+  });
+
+  it("keeps the box for a different answer outside the choices, which go inert while reconnecting", () => {
+    state.canApprove = true;
+    const card = renderInput(question(true));
+    const box = card.querySelector("textarea.freeform") as HTMLTextAreaElement;
+    expect(box.closest(".decision-actions")).toBeNull();
+    expect(box.closest(".decision-own")).not.toBeNull();
   });
 });

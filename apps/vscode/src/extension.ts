@@ -534,11 +534,17 @@ export class MultiCodeController implements vscode.Disposable {
     await this.recordIncoming(offer, checkout, true);
     this.clearRoom();
     const text = `The room is yours. Its changes are uncommitted on branch ${branch}. ${conversation} Starting to host it…`;
-    this.chat.stopped(text);
+    // No Back to start while the room is being taken up: going back would forget the record its resume reads. It
+    // returns if the resume ends without starting the room (it starts the chat afresh when it does).
+    this.chat.stopped(text, true);
     void vscode.window.showInformationMessage(plainNotice(text));
     const here = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    if (here && samePath(here, checkout)) { await this.restoreWorkspaceSession(); return; }
-    await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(checkout), { forceNewWindow: false });
+    try {
+      if (here && samePath(here, checkout)) await this.restoreWorkspaceSession();
+      else await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(checkout), { forceNewWindow: false });
+    } finally {
+      this.chat.continued();
+    }
   }
 
   /** For the chat view: a failed request rejects, so the view reports it on the action (any failure with `rejectAll`); the rest are warnings. */

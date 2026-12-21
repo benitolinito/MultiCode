@@ -132,7 +132,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   ready(roomLabel: string): void { this.model.ready(roomLabel); this.publish(); }
   reconnecting(): void { this.model.reconnecting(); this.publish(); }
   stopping(): void { this.model.stopping(); this.publish(); }
-  stopped(message?: string): void { this.pendingRefill = undefined; this.handoff = {}; this.model.stopped(message); this.publish(); }
+  /** `continuing`: the room carries on from here (a handoff taken up), so no Back to start until `continued`. */
+  stopped(message?: string, continuing = false): void { this.pendingRefill = undefined; this.handoff = {}; this.model.stopped(message, continuing); this.publish(); }
+  continued(): void { this.model.continued(); this.publish(); }
   reset(): void { this.pendingRefill = undefined; this.handoff = {}; this.model.reset(); this.publish(); }
   /** The handoff under way from this host (`handoffTo`), or the offer made to this window (`handoffOffer`); `{}` when none. */
   setHandoff(handoff: Pick<ChatSnapshot, "handoffTo" | "handoffOffer">): void { this.handoff = handoff; this.publish(); }

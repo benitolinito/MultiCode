@@ -14,6 +14,23 @@ export const maxPlanChangesChars = 4_000;
 const changeDrafts = new Map<string, string>();
 /** The approval whose changes box had focus, so a re-render that rebuilds the card puts the caret back. */
 let focusedChanges: string | undefined;
+/** Cards that just sent an answer: until the card turns "Sending…" (a re-render), a double click or a second key sends nothing. */
+const sending = new WeakSet<Element>();
+/**
+ * Posts a decision once per card. Its choices are disabled until the re-render that follows; if none comes (the
+ * extension didn't take it), they come back after a moment, so a card can never be left unanswerable.
+ */
+function sendDecision<T extends 'approval' | 'input'>(origin: Element, type: T, payload: Parameters<typeof post<T>>[1]) {
+  const card = origin.closest('.decision');
+  if (card) {
+    if (sending.has(card)) return;
+    sending.add(card);
+    const choices = [...card.querySelectorAll<HTMLButtonElement>('.decision-actions button:not(:disabled), .decision-own button:not(:disabled), .decision-changes button:not(:disabled)')];
+    for (const button of choices) button.disabled = true;
+    setTimeout(() => { sending.delete(card); for (const button of choices) if (button.isConnected) button.disabled = false; }, 1_500);
+  }
+  post(type, payload);
+}
 
 function allowedLabel(item: WebviewTimelineItem) {
   const actor = item.approval?.actorName;
@@ -97,7 +114,7 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     const requestId = item.approval.requestId;
     const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel', scope?: 'session') => {
       const button = node('button', className, label);
-      button.addEventListener('click', () => post('approval', { requestId, decision, ...(scope ? { scope } : {}) }));
+      button.addEventListener('click', () => sendDecision(button, 'approval', { requestId, decision, ...(scope ? { scope } : {}) }));
       return button;
     };
     // The agent's own labels when the request names them; the defaults otherwise.
@@ -188,7 +205,7 @@ function changesForm(item: WebviewTimelineItem, requestId: string | number, clos
   const submit = () => {
     const feedback = textarea.value.trim();
     if (!feedback) return;
-    post('approval', { requestId, decision: 'decline', feedback });
+    sendDecision(form, 'approval', { requestId, decision: 'decline', feedback });
   };
   const dismiss = () => { changeDrafts.delete(item.id); focusedChanges = undefined; close(); };
   textarea.addEventListener('input', () => { changeDrafts.set(item.id, textarea.value); update(); });
@@ -292,7 +309,7 @@ function confirmTwice(requestId: string | number, className: string, label: stri
       return;
     }
     clearTimeout(timer);
-    post('approval', { requestId, decision: 'accept', ...(acknowledge ? { acknowledgeTruncated: true } : {}), ...(scope ? { scope } : {}) });
+    sendDecision(button, 'approval', { requestId, decision: 'accept', ...(acknowledge ? { acknowledgeTruncated: true } : {}), ...(scope ? { scope } : {}) });
   });
   return button;
 }
@@ -332,7 +349,7 @@ export function renderInput(item: WebviewTimelineItem) {
     let freeform: HTMLTextAreaElement | undefined;
     if (question.allowFreeform && state.canApprove) {
       freeform = node('textarea', 'freeform');
-      freeform.placeholder = 'Or write your own answer';
+      freeform.placeholder = question.options?.length ? 'Or write your own answer' : 'Your answer';
       freeform.setAttribute('aria-label', 'Your own answer to: ' + question.question);
       section.append(freeform);
     }
@@ -364,7 +381,7 @@ export function renderInput(item: WebviewTimelineItem) {
         else if (entry.question.multiSelect) answers[entry.question.id] = selected;
         else if (selected[0]) answers[entry.question.id] = selected[0];
       }
-      post('input', { requestId: request.requestId, answers });
+      sendDecision(submit, 'input', { requestId: request.requestId, answers });
     });
     actions.append(submit, node('span', 'spacer'), skipButton(request.requestId));
     wrap.append(actions);
@@ -374,7 +391,7 @@ export function renderInput(item: WebviewTimelineItem) {
 function skipButton(requestId: string) {
   const skip = node('button', 'ghost', 'Skip');
   skip.title = 'Dismiss without answering';
-  skip.addEventListener('click', () => post('input', { requestId, answers: null }));
+  skip.addEventListener('click', () => sendDecision(skip, 'input', { requestId, answers: null }));
   return skip;
 }
 /**
@@ -386,7 +403,7 @@ function renderChoice(wrap: HTMLElement, body: HTMLElement, requestId: string, q
   const section = node('div', 'question');
   section.append(node('strong', '', question.question));
   body.append(section);
-  const answer = (value: string) => post('input', { requestId, answers: { [question.id]: value } });
+  const answer = (origin: Element, value: string) => sendDecision(origin, 'input', { requestId, answers: { [question.id]: value } });
   const actions = node('div', 'decision-actions numbered');
   question.options.forEach((option, index) => {
     const row = node('button', 'choice');
@@ -395,10 +412,12 @@ function renderChoice(wrap: HTMLElement, body: HTMLElement, requestId: string, q
     row.append(copy);
     row.dataset.key = String(index + 1);
     if (index < 9) row.setAttribute('aria-keyshortcuts', String(index + 1));
-    row.addEventListener('click', () => answer(option.label));
+    row.addEventListener('click', () => answer(row, option.label));
     actions.append(row);
   });
+  wrap.append(actions);
   if (question.allowFreeform) {
+    // Outside the rows, which go inert while reconnecting: a different answer can still be written then, and sent after.
     const own = node('div', 'decision-own');
     const freeform = node('textarea', 'freeform');
     freeform.rows = 1;
@@ -406,7 +425,7 @@ function renderChoice(wrap: HTMLElement, body: HTMLElement, requestId: string, q
     freeform.setAttribute('aria-label', 'Your own answer to: ' + question.question);
     const send = node('button', 'secondary', 'Send');
     const update = () => { send.disabled = !freeform.value.trim(); };
-    const submit = () => { const value = freeform.value.trim(); if (value) answer(value); };
+    const submit = () => { const value = freeform.value.trim(); if (value && state.connection === 'connected') answer(send, value); };
     freeform.addEventListener('input', update);
     freeform.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
@@ -414,12 +433,11 @@ function renderChoice(wrap: HTMLElement, body: HTMLElement, requestId: string, q
     send.addEventListener('click', submit);
     update();
     own.append(freeform, send);
-    actions.append(own);
+    wrap.append(own);
   }
-  const hints = node('div', 'decision-hints');
+  const hints = node('div', 'decision-actions decision-hints');
   hints.append(skipButton(requestId));
-  actions.append(hints);
-  wrap.append(actions);
+  wrap.append(hints);
   return wrap;
 }
 

@@ -337,10 +337,10 @@ async function mount(options: { store?: Store; actions?: Partial<ChatActions> } 
 }
 
 /** A connected room: the host by default, or someone who joined with `self`. */
-async function mountRoom(options: { self?: typeof hostPerson; welcome?: Parameters<typeof welcome>[0]; store?: Store; actions?: Partial<ChatActions> } = {}): Promise<Mounted> {
+async function mountRoom(options: { self?: typeof hostPerson; welcome?: Parameters<typeof welcome>[0]; store?: Store; actions?: Partial<ChatActions>; billing?: { label: string; metered: boolean } } = {}): Promise<Mounted> {
   const mounted = await mount(options);
   const self = options.self ?? hostPerson;
-  mounted.view.start(self.host ? "host" : "join");
+  mounted.view.start(self.host ? "host" : "join", undefined, options.billing);
   await mounted.room(welcome({ selfId: self.id, participants: self.host ? [hostPerson] : [hostPerson, self], ...options.welcome }));
   return mounted;
 }
@@ -427,7 +427,7 @@ describe("start screen", () => {
 
   it("points a solo host to Invite until the first prompt", async () => {
     const m = await mountRoom();
-    expect(text($(".room-guide p"))).toBe("Use Invite, above, to let a teammate steer Claude or watch from a browser.");
+    expect(text($(".room-guide p"))).toBe("They can steer Claude with you, or watch from a browser.");
     // One Invite: the header's, not a second button in the guide.
     expect($$(".room-guide button")).toHaveLength(0);
     await click(byId("copy"));
@@ -1353,7 +1353,7 @@ describe("slash menu", () => {
   it("shows a viewer no host commands", async () => {
     await mountRoom({ self: viewerPerson });
     await click(byId("commandsButton"));
-    expect(menuLabels("commands")).toEqual(["Usage", "People", "Review changes", "Mention a file", "Open logs"]);
+    expect(menuLabels("commands")).toEqual(["Usage", "People", "Review changes", "Open logs"]);
   });
 
   it("offers Undo turn to a reviewer but not to a prompter", async () => {
@@ -1485,17 +1485,34 @@ describe("usage and context", () => {
     expect(text($(".usage-foot", byId("usagePanel")))).toContain("This room runs on your Claude Enterprise plan: prompts count against its usage limits, not billed per token.");
     unmount();
 
-    // Per token: one chip, naming what pays before the first prompt and showing the cost after.
+    // Per token: one chip, the room's cost, from $0.00 before the first prompt.
     const m = await host({ label: "Anthropic API key (ANTHROPIC_API_KEY)", metered: true });
     const chip = byId("usageChip");
     expect(chip.hidden).toBe(false);
-    expect(text(byId("usageText"))).toBe("API key");
+    expect(text(byId("usageText"))).toBe("$0.00");
     expect(chip.classList.contains("metered")).toBe(true);
     expect(chip.title).toContain("billed per token to your Anthropic API key (ANTHROPIC_API_KEY)");
     await m.room(roomUsage([{ name: "Ada", prompts: 2, tokens: 1500, costUsd: 0.25 }]));
     expect(text(byId("usageText"))).toBe("≈$0.25");
     await click(chip);
     expect(byId("usagePanel").hidden).toBe(false);
+    // Near its spending cap the chip warns over the per-token look, and says how close.
+    await m.room({ type: "room.usage", usage: [{ name: "Ada", prompts: 3, tokens: 2000, costUsd: 4.1 }], promptLimit: null, spendLimitUsd: 5 } as RoomServerMessage);
+    expect(chip.classList.contains("warn")).toBe(true);
+    expect(chip.classList.contains("metered")).toBe(true);
+    expect(text(byId("usageText"))).toBe("≈$4.10 of $5.00");
+    expect(chip.title).toContain("the queue pauses at the cap");
+    await m.room({ type: "room.usage", usage: [{ name: "Ada", prompts: 4, tokens: 2500, costUsd: 5.2 }], promptLimit: null, spendLimitUsd: 5 } as RoomServerMessage);
+    expect(chip.title).toContain("the queue has paused");
+    unmount();
+
+    // Billing that couldn't be read may be per token: the room's cost stays in view, once there is one.
+    const unknown = await mountRoom();
+    expect(byId("usageChip").hidden).toBe(true);
+    await unknown.room(roomUsage([{ name: "Ada", prompts: 1, tokens: 500, costUsd: 0.05 }]));
+    expect(byId("usageChip").hidden).toBe(false);
+    expect(text(byId("usageText"))).toBe("≈$0.05");
+    expect(byId("usageChip").classList.contains("metered")).toBe(false);
     unmount();
 
     // Someone who joined isn't paying: no chip.
@@ -1506,7 +1523,7 @@ describe("usage and context", () => {
   });
 
   it("shows the usage chip only as a limit nears, and opens the usage panel", async () => {
-    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] }, billing: { label: "Claude Max plan", metered: false } });
     await m.room(roomUsage([{ name: "Ada", prompts: 2, tokens: 1500, costUsd: 0.25 }, { name: "Grace", prompts: 1, tokens: 500 }]));
     // What the room has cost is in the panel, not the composer.
     expect(byId("usageChip").hidden).toBe(true);
@@ -1524,7 +1541,7 @@ describe("usage and context", () => {
     const chip = byId("usageChip");
     expect(chip.hidden).toBe(false);
     expect(chip.classList.contains("warn")).toBe(true);
-    expect(text(byId("usageText"))).toBe("≈$0.45");
+    expect(text(byId("usageText"))).toBe("≈$0.45 of $0.50");
     await click(chip);
     expect(panel.hidden).toBe(false);
     await key(document, "Escape");
@@ -1623,5 +1640,56 @@ describe("room handoff", () => {
     await settle();
     await type("/");
     expect(menuLabels("commands")).not.toContain("Accept handoff");
+  });
+});
+
+describe("someone who can't prompt", () => {
+  it("swaps the prompt box for one line, and says whether they review", async () => {
+    await mountRoom({ self: viewerPerson });
+    const composer = byId("composer");
+    expect(composer.classList.contains("watching")).toBe(true);
+    expect(text(byId("watchingNote"))).toBe("Watching · ask Ada to prompt");
+    expect(byId("watchingNote").title).toContain("Ask Ada to let you prompt.");
+    // The / menu stays, without what needs a prompt box.
+    await click(byId("commandsButton"));
+    expect(document.activeElement).toBe(byId("commandsButton"));
+    expect(menuLabels("commands")).toContain("Usage");
+    expect(menuLabels("commands")).not.toContain("Mention a file");
+    unmount();
+
+    await mountRoom({ self: reviewerPerson });
+    expect(byId("composer").classList.contains("watching")).toBe(true);
+    expect(text(byId("watchingNote"))).toBe("Reviewing · ask Ada to prompt");
+    unmount();
+
+    await mountRoom({ self: prompterPerson });
+    expect(byId("composer").classList.contains("watching")).toBe(false);
+    expect(byId("watchingNote").hidden).toBe(true);
+  });
+
+  it("keeps a prompter's box until the room has said who they are", async () => {
+    // A window that reloads joins again: until the welcome, the roles read false, and it may be reconnecting for a while.
+    const m = await mount();
+    m.view.start("join", "Ada's room");
+    m.view.ready("Ada's room");
+    await settle();
+    expect(byId("composer").classList.contains("watching")).toBe(false);
+    m.view.reconnecting();
+    await settle();
+    expect(byId("composer").classList.contains("watching")).toBe(false);
+    expect(byId<HTMLTextAreaElement>("prompt").disabled).toBe(false);
+    await m.room(welcome({ selfId: viewerPerson.id, participants: [hostPerson, viewerPerson] }));
+    expect(byId("composer").classList.contains("watching")).toBe(true);
+  });
+
+  it("sends Escape in the Usage panel back to the / button", async () => {
+    await mountRoom({ self: viewerPerson });
+    await click(byId("commandsButton"));
+    await key(byId("commandsButton"), "Enter");
+    const panel = byId("usagePanel");
+    expect(panel.hidden).toBe(false);
+    await key(document, "Escape");
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(byId("commandsButton"));
   });
 });
