@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { connect } from "node:net";
+import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { closeCode, decodePipeData, encodePipeData, maxSealedPayloadBytes, parseInvite, pipeOp, roomJoinUrl, type HostControl, type KickKind } from "@multicode/protocol";
+import { RelayServer } from "@multicode/relay";
 import { RoomClient } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -321,4 +322,39 @@ describe("checkpoint pacing hooks", () => {
     handlers[0]?.(() => true);
     expect([affected[0]?.(viaRelay), affected[0]?.(viaLoopback)]).toEqual([true, false]);
   });
+});
+
+describe("RelayTransport reconnecting", () => {
+  it("gives up on a resume nothing answers, and tries again", async () => {
+    const relay = new RelayServer({ logger: () => undefined });
+    const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
+    // A network path to the relay whose second connection is accepted and then never answered.
+    const open: Socket[] = [];
+    let connections = 0;
+    const network = createServer((socket) => {
+      open.push(socket);
+      socket.on("error", () => undefined);
+      if (++connections === 2) return;
+      const upstream = connect(port, "127.0.0.1");
+      upstream.on("error", () => socket.destroy());
+      upstream.on("close", () => socket.destroy());
+      socket.on("close", () => upstream.destroy());
+      socket.pipe(upstream).pipe(socket);
+    });
+    await new Promise<void>((resolve) => network.listen(0, "127.0.0.1", resolve));
+    const host = new RelayTransport(`ws://127.0.0.1:${(network.address() as AddressInfo).port}`, () => undefined, 30_000, 100);
+    const states: string[] = [];
+    host.onConnectionChange((state) => { states.push(state); });
+    try {
+      await host.open();
+      for (const socket of open) socket.destroy();
+      await vi.waitFor(() => expect(states).toEqual(["reconnecting", "connected"]), { timeout: 15_000 });
+      expect(connections).toBe(3);
+    } finally {
+      await host.close();
+      for (const socket of open) socket.destroy();
+      network.close();
+      await relay.close();
+    }
+  }, 20_000);
 });

@@ -282,6 +282,12 @@ interface PingableSocket {
 }
 
 /**
+ * How long a WebSocket connection attempt may go unanswered. A network that accepts the connection and then says
+ * nothing (a proxy, a captive portal, a path lost while the laptop slept) would otherwise hold up reconnecting for good.
+ */
+export const connectTimeoutMs = 15_000;
+
+/**
  * Ping the other end every `intervalMs` and drop the connection when a ping
  * goes unanswered, so a silently dead link is noticed and reconnected. Relays
  * are not required to ping (a Cloudflare Durable Object cannot run a timer
