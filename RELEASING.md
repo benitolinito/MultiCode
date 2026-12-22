@@ -23,6 +23,7 @@ it. It is stored in two places that must match, which
 
 - `apps/vscode/package.json` `version`
 - `packages/protocol/src/version.ts` `productVersion`
+- `website/pages/changelog.html`, whose newest entry must be for the same minor version
 
 The npm package's version is not stored anywhere: `npm run pack:cli`
 (`scripts/pack-cli.mjs`) writes its `package.json` from `productVersion`.
@@ -31,7 +32,8 @@ To release:
 
 1. Make sure `apps/vscode/CHANGELOG.md` has a `## Unreleased` section that
    describes the release for users. It becomes the release notes and the
-   Marketplace changelog.
+   Marketplace changelog. Add its highlights to `website/pages/changelog.html`
+   too; the release check requires an entry for each new minor version.
 2. Run `npm run release:prepare -- x.y.z`. It refuses a version that is not a
    plain `x.y.z` or is not greater than the current one. It sets the version in
    `apps/vscode/package.json`, `package-lock.json` and

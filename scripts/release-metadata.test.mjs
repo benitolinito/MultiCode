@@ -26,6 +26,13 @@ describe("release metadata", () => {
     expect(changelogSection(read("apps/vscode/CHANGELOG.md"), extensionVersion)).not.toBeNull();
   });
 
+  it("covers this minor version on the website's changelog page", () => {
+    // Patch releases may skip the page; a feature release may not, or the site reads as abandoned.
+    const minor = extensionVersion.split(".").slice(0, 2).join(".");
+    const versions = [...read("website/pages/changelog.html").matchAll(/<h2>(\d+\.\d+)\.\d+<\/h2>/g)].map((match) => match[1]);
+    expect(versions[0]).toBe(minor);
+  });
+
   it("keeps every internal package private and unpublishable", () => {
     const manifests = readdirSync(join(root, "packages"), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
