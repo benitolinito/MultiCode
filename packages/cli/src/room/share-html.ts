@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { replaceFile } from "@multicode/session-core";
 import MarkdownIt from "markdown-it";
 import type { ShareDocument, ShareRow } from "./share-document.js";
 
@@ -184,7 +185,7 @@ export async function writeShareFile(html: string, options: WriteShareOptions): 
     // O_EXCL: a fresh file, never one that is already there (or a link planted in its place).
     await writeFile(temporary, html, { mode: 0o600, flag: "wx" });
     try {
-      await rename(temporary, target);
+      await replaceFile(temporary, target);
     } catch (error) {
       await rm(temporary, { force: true });
       throw error;

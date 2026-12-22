@@ -9,6 +9,25 @@ import { hostCommandTimeoutMs, roleChange, unsupportedHostCommand, type Grantabl
 // Host-local session plumbing: where a room's host keeps its session, the room secret on disk, and the token-gated socket the CLI and the
 // VS Code extension use to control a running host. Hosts, the CLI and the VS Code extension all derive the session paths here.
 
+/** What Windows answers while another program has the file open: antivirus, the search indexer, another `multicode` reading it. */
+const heldOpenCodes = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+/**
+ * Renames a finished temporary file over `file`. Windows refuses that for as long as anything has `file` open, if only
+ * to read it, so there it is tried again for about a second; elsewhere, and for any other error, it fails at once.
+ */
+export async function replaceFile(temporary: string, file: string): Promise<void> {
+  for (let delay = 5; ; delay *= 2) {
+    try {
+      await rename(temporary, file);
+      return;
+    } catch (error) {
+      if (process.platform !== "win32" || delay > 640 || !heldOpenCodes.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}
+
 export interface SessionEndpoint { roomId: string; directory: string; socketPath: string; tokenPath: string }
 
 export function sessionsRoot(home = homedir()): string {

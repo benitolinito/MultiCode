@@ -338,6 +338,22 @@ describe("HostedRoom", () => {
     await last.end();
   });
 
+  it("(save) has a prompt limit and a waiting prompt on disk within a moment, for a host that is killed", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await room.execute({ type: "prompt", text: "first" });
+    // Once its turn has started and is saved, nothing but the changes below saves the room again at once.
+    await vi.waitFor(async () => expect((await savedRoom()).room.transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started")).toBe(true), { timeout: 5_000 });
+    await room.execute({ type: "prompt", text: "waiting" });
+    room.room.setPromptLimit(7);
+    await vi.waitFor(async () => {
+      const saved = await savedRoom();
+      expect(saved.room.promptLimit).toBe(7);
+      expect(saved.room.queue.map((queued) => queued.text)).toEqual(["waiting"]);
+    }, { timeout: 2_500 });
+  });
+
   it("(c) forgets its state when ended, but keeps a resumed room's whose reopen failed", async () => {
     await freshRepo();
     const room = await open(scriptedAgent());

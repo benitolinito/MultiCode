@@ -1,10 +1,17 @@
 import type { RoomServerMessage } from "@multicode/protocol";
 import type { RoomStateStore, SavedRoom } from "./room-state.js";
 
-/** Broadcasts a restart must not miss: a decision or a turn boundary. */
+/**
+ * Broadcasts a restart must not miss: something a person decided, or a turn boundary. A host doesn't always get to save
+ * as it stops: a VS Code window that reloads on Windows ends it outright.
+ */
+const urgentMessages = new Set<RoomServerMessage["type"]>([
+  "prompt.queued", "prompt.updated", "prompt.removed", "prompt.steered", "prompt.started",
+  "agent.config", "room.usage", "participant.capabilities", "workspace.checkpoint.available",
+]);
 const urgentEvents = new Set(["turn.started", "turn.completed", "approval.requested", "input.requested", "agent.exited"]);
-const urgent = (message?: RoomServerMessage) => message?.type === "prompt.started" || message?.type === "workspace.checkpoint.available" || message?.type === "participant.capabilities"
-  || (message?.type === "agent.event" && urgentEvents.has(message.event.type));
+const urgent = (message?: RoomServerMessage) => message !== undefined
+  && (urgentMessages.has(message.type) || (message.type === "agent.event" && urgentEvents.has(message.event.type)));
 
 /**
  * Keeps a hosted room's saved state current for a restart: 5 s after anything
@@ -17,6 +24,8 @@ export class RoomSaver {
   private enabled = false;
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** The timer is for an urgent save, due as soon as what is running now is done. */
+  private due = false;
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   private tail: Promise<void> = Promise.resolve();
   private last: SavedRoom | undefined;
@@ -34,8 +43,12 @@ export class RoomSaver {
   /** Something changed: save soon, or at once when `message` is one a restart must not miss. */
   saveSoon(message?: RoomServerMessage): void {
     if (!this.enabled || this.closed) return;
-    if (urgent(message)) { void this.saveNow(); return; }
-    this.timer ??= setTimeout(() => { this.timer = undefined; void this.saveNow(); }, 5_000);
+    const due = urgent(message);
+    if (this.timer && (this.due || !due)) return;
+    clearTimeout(this.timer);
+    this.due = due;
+    // Even an urgent one waits for the current task: a prompt is queued, started and announced in one go, which is one save.
+    this.timer = setTimeout(() => { void this.saveNow(); }, due ? 0 : 5_000);
     this.timer.unref();
   }
 

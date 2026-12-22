@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Reloading the VS Code window right after queueing a prompt, or changing the agent's mode or a limit, no longer loses that change. On Windows, one made in the 5 seconds before the reload could be.
+- On Windows, saving a room no longer fails when an antivirus or another program is reading its file at that moment.
+
 ## 0.7.3
 
 - Security: a malformed message no longer stops a self-hosted relay (`multicode relay serve`), which ended every room on it, or a host whose direct room is full. If you run your own relay, update it. The public relay was not affected.

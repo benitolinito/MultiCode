@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createConnection, createServer } from "node:net";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { controlAddress, endpointAt, LocalIpcServer, loadOrCreateRoomSecret, requestLocalIpc, roomSecret } from "./index.js";
+import { controlAddress, endpointAt, LocalIpcServer, loadOrCreateRoomSecret, replaceFile, requestLocalIpc, roomSecret } from "./index.js";
 
 // Short on purpose: the Windows path, driven with a Unix socket elsewhere, adds a suffix, and a Unix socket path must fit in about 104 bytes.
 const temporaryRoot = process.platform === "win32" ? tmpdir() : "/tmp";
@@ -234,5 +234,26 @@ describe("authenticated room IPC", () => {
       await expect(replaced.close()).resolves.toBeUndefined();
       expect(existsSync(socketPath)).toBe(true);
     });
+  });
+});
+
+describe("replaceFile", () => {
+  it("replaces a file that something else is still reading, once it lets go", async () => {
+    const directory = await mkdtemp(path.join(temporaryRoot, "multicode-replace-")); directories.push(directory);
+    const file = path.join(directory, "state.json");
+    await writeFile(file, "old");
+    await writeFile(`${file}.tmp`, "new");
+    const reader = await open(file, "r");
+    const replaced = replaceFile(`${file}.tmp`, file);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await reader.close();
+    await replaced;
+    expect(await readFile(file, "utf8")).toBe("new");
+    expect(await readdir(directory)).toEqual(["state.json"]);
+  });
+
+  it("fails when there is nothing to put in place", async () => {
+    const directory = await mkdtemp(path.join(temporaryRoot, "multicode-replace-")); directories.push(directory);
+    await expect(replaceFile(path.join(directory, "missing"), path.join(directory, "state.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

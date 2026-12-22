@@ -25,9 +25,8 @@ describe("RoomSaver", () => {
   afterEach(() => { vi.useRealTimers(); });
 
   it.each([
-    message("prompt.started"),
-    message("workspace.checkpoint.available"),
-    message("participant.capabilities"),
+    ...["prompt.queued", "prompt.updated", "prompt.removed", "prompt.steered", "prompt.started"].map(message),
+    ...["agent.config", "room.usage", "participant.capabilities", "workspace.checkpoint.available"].map(message),
     ...["turn.started", "turn.completed", "approval.requested", "input.requested", "agent.exited"].map(agentEvent),
   ])("saves at once after %j", async (urgent) => {
     const { saver, saves } = harness();
@@ -47,6 +46,19 @@ describe("RoomSaver", () => {
     await vi.advanceTimersByTimeAsync(1_999);
     expect(saves).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("makes one save of urgent changes that come together, without waiting out an ordinary one", async () => {
+    const { saver, saves } = harness();
+    saver.enable();
+    saver.saveSoon();
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (const type of ["prompt.queued", "prompt.started", "room.usage"]) saver.saveSoon(message(type));
+    saver.saveSoon();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(saves).toHaveLength(1);
   });
 

@@ -1,10 +1,10 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInflate, inflateSync } from "node:zlib";
 import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
-import { sanitizeSessionId } from "@multicode/session-core";
+import { replaceFile, sanitizeSessionId } from "@multicode/session-core";
 import { committedAttributesArgs, git, gitRaw, gitStream, gitWithEnv, inspectRepository } from "./git.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
@@ -588,7 +588,7 @@ async function readMirrorMarker(markerPath: string, roomId: string, workspacePat
 async function writeMirrorMarker(markerPath: string, marker: MirroredWorkspaceMarker): Promise<void> {
   const temporaryMarker = `${markerPath}.${randomBytes(12).toString("hex")}.tmp`;
   await writeFile(temporaryMarker, JSON.stringify(marker, null, 2), { mode: 0o600 });
-  await rename(temporaryMarker, markerPath);
+  await replaceFile(temporaryMarker, markerPath);
 }
 
 async function assertManagedRepository(workspacePath: string): Promise<void> {

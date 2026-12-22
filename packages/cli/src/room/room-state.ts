@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { isAgentPermissionMode, productVersion, type AgentAdapter, type AgentConfig, type AgentConversationTurn, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { parseSandboxDomains } from "@multicode/agent-adapters";
+import { replaceFile } from "@multicode/session-core";
 import { z } from "zod";
 import type { AgentLaunchOptions } from "../agent.js";
 import type { TurnHistorySnapshot } from "../workspace-actions.js";
@@ -258,7 +259,7 @@ async function writeAtomically(file: string, contents: string): Promise<void> {
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     await writeFile(temporary, contents, { mode: 0o600 });
-    await rename(temporary, file);
+    await replaceFile(temporary, file);
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;
