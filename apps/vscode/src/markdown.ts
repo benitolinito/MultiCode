@@ -9,6 +9,18 @@ const parser = new MarkdownIt({
   highlight: (source, language) => highlightCode(source, language),
 });
 
+// markdown-it aligns table columns with a style attribute, which the chat page's CSP (no 'unsafe-inline') refuses:
+// write it as a class instead (align-left, align-center or align-right; chat.css styles the last two, left is the default).
+parser.core.ruler.push("align_classes", (state) => {
+  for (const token of state.tokens) {
+    if (token.type !== "th_open" && token.type !== "td_open") continue;
+    const align = /^text-align:(left|center|right)$/.exec(String(token.attrGet("style") ?? ""))?.[1];
+    if (!token.attrs) continue;
+    token.attrs = token.attrs.filter(([name]) => name !== "style");
+    if (align) token.attrJoin("class", `align-${align}`);
+  }
+});
+
 const linkSchemes = new Set(["http", "https", "mailto"]);
 const defaultValidateLink = parser.validateLink.bind(parser);
 // On top of markdown-it's own check (javascript:, vbscript:, file:, data:), remote text must not produce

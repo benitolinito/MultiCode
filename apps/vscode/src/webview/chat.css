@@ -254,6 +254,8 @@ details.thought[open] > summary .chev { transform: rotate(90deg); }
 .markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 8px 0; font-size: var(--text-small); }
 .markdown th, .markdown td { padding: 4px 8px; border: 1px solid var(--line); text-align: left; }
 .markdown th { font-weight: 600; background: var(--surface); }
+.markdown .align-center { text-align: center; }
+.markdown .align-right { text-align: right; }
 /* Editor symbol colors can be too pale for text, especially on added lines. */
 body { --syntax-weight: 76%; }
 body.vscode-light { --syntax-weight: 34%; }
