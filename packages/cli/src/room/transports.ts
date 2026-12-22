@@ -544,6 +544,8 @@ export class DirectTransport implements RoomTransport {
   }
 
   private accept(socket: WebSocket): void {
+    // A malformed frame is an error, which would end the host if nothing listened, as on a connection being refused.
+    socket.on("error", () => undefined);
     if (this.sockets.size >= this.maxConnections) {
       refuse(socket, relayText.participantLimit(this.maxConnections), closeCode.full);
       return;

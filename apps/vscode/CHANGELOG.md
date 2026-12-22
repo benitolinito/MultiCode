@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Security: a malformed message no longer stops a self-hosted relay (`multicode relay serve`), which ended every room on it, or a host whose direct room is full. If you run your own relay, update it. The public relay was not affected.
+
 ## 0.7.2
 
 - On Windows, joining a room from VS Code no longer drops you as the shared workspace opens. The window didn't recognize the folder it had just saved the room for, because VS Code spells the drive letter in lower case (`c:`), so it reopened disconnected and you had to join again. The status bar also no longer stays on "opening shared workspace" once it has opened.
