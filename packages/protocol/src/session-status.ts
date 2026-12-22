@@ -61,8 +61,12 @@ export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
    * for the host's own client. Sent before `invite`.
    */
   z.object({ kind: z.literal("loopback"), url: z.string().min(1) }),
-  /** Host: the relay connection changed; `lost` means the room is gone for remote participants. */
-  z.object({ kind: z.literal("relay"), state: z.enum(["connected", "reconnecting", "lost"]) }),
+  /**
+   * Host: the relay connection changed; `lost` means the room is gone for remote participants. Before `workspace`,
+   * `reconnecting` means the relay at `relayUrl` can't be reached to create the room, and the host keeps trying.
+   * CLIs up to 0.7.3 say nothing then.
+   */
+  z.object({ kind: z.literal("relay"), state: z.enum(["connected", "reconnecting", "lost"]), relayUrl: z.string().min(1).optional() }),
   /** Host: the reviewer invite was rotated, so the host's own client reconnects with the new one. */
   z.object({ kind: z.literal("reviewer-invite"), reviewerToken: z.string().min(1) }),
   /**

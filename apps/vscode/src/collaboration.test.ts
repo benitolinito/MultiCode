@@ -48,6 +48,7 @@ vi.mock("vscode", () => {
   };
 });
 
+import { unreachableMessage } from "./notice.js";
 // Imported after the mock so the bridge sees the stubbed `vscode` module.
 import { CollaborationBridge, type SynchronizedWorkspace, type TransferServerMessage } from "./collaboration.js";
 
@@ -147,6 +148,20 @@ describe("CollaborationBridge", () => {
     await waitFor(() => expect(fatal).toEqual(["Room not found"]));
     expect(messages).toContainEqual({ type: "room.error", message: "Room not found", fatal: true });
     expect(bridge.sendPrompt("after the room ended")).toBe(false);
+  });
+
+  it("says when the room's server can't be reached, except the host's own on this machine", async () => {
+    const refused = "ws://127.0.0.1:1";
+    const guest = bridgeWithSpies();
+    const own = bridgeWithSpies();
+    cleanups.push(() => guest.bridge.dispose(), () => own.bridge.dispose());
+    const statuses: string[] = [];
+    own.bridge.onDidChangeStatus((status) => statuses.push(status));
+    own.bridge.connect(`${refused}/host-ui/${randomBytes(32).toString("base64url")}`, `${code}.${secret}`, "Ada", { mirrorWorkspace: false });
+    guest.bridge.connect(refused, `${code}.${secret}`, "Grace");
+    await waitFor(() => expect(guest.messages).toEqual([{ type: "room.error", message: unreachableMessage(refused) }]));
+    await waitFor(() => expect(statuses).toContain("reconnecting"));
+    expect(own.messages).toEqual([]);
   });
 
   it("logs the host's loopback address without its path secret", () => {

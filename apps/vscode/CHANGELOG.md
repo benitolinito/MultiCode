@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Hosting or joining a room when the relay can't be reached, as when you are offline or a firewall blocks it, now says so in the chat and keeps trying. It used to say only that the room was starting.
+
 ## 0.7.3
 
 - Security: a malformed message no longer stops a self-hosted relay (`multicode relay serve`), which ended every room on it, or a host whose direct room is full. If you run your own relay, update it. The public relay was not affected.

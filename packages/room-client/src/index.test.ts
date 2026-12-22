@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createServer, type AddressInfo } from "node:net";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { helloFloorRefusal, hostFeatures, newReviewerInvite, parseInvite, roomContentKeys, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
@@ -68,6 +68,30 @@ describe("RoomClient", () => {
     room.start();
     await vi.waitFor(() => expect(attempts).toBeGreaterThan(1), { timeout: 5_000 });
     expect(fatal).toEqual([]);
+  });
+
+  it("says once that nothing gets through, and again only after something did", async () => {
+    // A port that was free a moment ago: connections to it are refused until a host listens there.
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const { port } = probe.address() as AddressInfo;
+    await new Promise((resolve) => probe.close(resolve));
+    const { room, notices, statuses, messages } = client(`ws://127.0.0.1:${port}`);
+    room.start();
+    await vi.waitFor(() => expect(statuses.filter((status) => status === "reconnecting").length).toBeGreaterThan(4), { timeout: 5_000 });
+    expect(notices).toEqual([{ kind: "unreachable" }]);
+
+    const wire = createServer((socket) => { socket.on("error", () => undefined); socket.pipe(connect(Number(new URL(host.url).port), "127.0.0.1")).on("error", () => undefined).pipe(socket); sockets.push(socket); });
+    const sockets: Socket[] = [];
+    const host = await startTestHost(secret);
+    cleanups.push(host.close, () => { for (const socket of sockets) socket.destroy(); wire.close(); });
+    await new Promise<void>((resolve) => wire.listen(port, "127.0.0.1", resolve));
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
+    expect(notices).toEqual([{ kind: "unreachable" }]);
+
+    wire.close();
+    for (const socket of sockets) socket.destroy();
+    await vi.waitFor(() => expect(notices).toEqual([{ kind: "unreachable" }, { kind: "unreachable" }]), { timeout: 5_000 });
   });
 
   it("says in its hello what the host's floor needs, its version and its features, and reads the host's back", async () => {
