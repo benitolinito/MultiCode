@@ -43,12 +43,13 @@ export const themes = { dark, light };
 
 const escapeHtml = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-/** A chat page: the view's own HTML with the theme's variables, no CSP, and a fake VS Code API that replays the state. */
+/** A chat page: the view's own HTML with the theme's variables, no CSP, its stylesheet beside it, and a fake VS Code API that replays the state. */
 export function chatPage(html, state, theme) {
   const vars = Object.entries(themes[theme]).map(([key, value]) => `--vscode-${key}: ${value};`).join(" ");
   return html
     .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, "")
     .replace(/<html lang="en">/, `<html lang="en" style="${vars}">`)
+    .replace(/<link rel="stylesheet" href="[^"]*">/, '<link rel="stylesheet" href="chat.css">')
     // VS Code pads a webview's body by 20px on each side; the sidebar widths below are the panel's, padding included.
     .replace(/<body /, `<body class="vscode-${theme}" style="background: var(--vscode-sideBar-background); color: var(--vscode-foreground); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); margin: 0; padding: 0 20px;" `)
     .replace(/<script nonce="[^"]*" src="[^"]*"><\/script>/, () => `<script>
@@ -150,6 +151,7 @@ function build(out) {
   const chatDir = path.join(out, "chat");
   mkdirSync(chatDir, { recursive: true });
   cpSync(path.join(root, "apps/vscode/dist/webview/chat.js"), path.join(chatDir, "chat.js"));
+  cpSync(path.join(root, "apps/vscode/dist/webview/chat.css"), path.join(chatDir, "chat.css"));
   cpSync(path.join(root, "apps/vscode/media"), path.join(chatDir, "media"), { recursive: true });
   const chatStates = readdirSync(path.join(raw, "chat")).filter((file) => file.endsWith(".json")).map((file) => file.slice(0, -5)).sort();
   for (const name of chatStates) {
