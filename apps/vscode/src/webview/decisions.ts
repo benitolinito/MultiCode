@@ -79,7 +79,9 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   // reading order, unlike a command: its values are often prose (a message, a prompt), and each sits on its own line of
   // the indented JSON, a bidi paragraph of its own, so right-to-left letters can't swap one value with another.
   if (approval.arguments && pending) body.append(commandBlock(approval.arguments, 'decision-arguments'));
-  if (!command && !approval.summary && !approval.title && !approval.reason && pending) body.append(node('div', 'decision-reason', item.text));
+  // The request's text when nothing above describes it; never under a plan, whose body says it all (an older host's
+  // plan has no title, and its text is only the request's kind, such as claude.tool.ExitPlanMode).
+  if (!command && !approval.summary && !approval.title && !approval.reason && !(isPlan && item.planHtml) && pending) body.append(node('div', 'decision-reason', item.text));
   // approvalView spelled out characters that would draw as nothing or reorder the text; allowing takes two clicks, as for a cut request.
   if (approval.hiddenCharacters === true && pending) body.append(node('div', 'decision-truncated', 'This request contains invisible or direction-changing characters: shown as <U+…>, except in file contents and plans.'));
   // The host cut part of the request to send it (approvalView reads the flag and size from the event). Above the files.
@@ -335,7 +337,20 @@ export function renderInput(item: WebviewTimelineItem) {
   if (request && state.canApprove && pending) {
     const actions = node('div', 'decision-actions');
     const submit = node('button', '', 'Send answer');
+    // Every question that offers a choice or a box needs an answer first, as in the terminal, so a stray click never
+    // sends the agent an empty answer on the room's behalf.
+    const answered = (entry: QuestionGroup) => (!entry.group.length && !entry.freeform)
+      || entry.group.some(control => control.checked) || Boolean(entry.freeform?.value.trim());
+    const update = () => {
+      const missing = controls.filter(entry => !answered(entry)).length;
+      submit.disabled = missing > 0;
+      submit.title = missing ? (controls.length > 1 ? 'Answer every question to send' : 'Choose an answer to send') : '';
+    };
+    body.addEventListener('change', update);
+    body.addEventListener('input', update);
+    update();
     submit.addEventListener('click', () => {
+      if (!controls.every(answered)) return;
       const answers: Record<string, string | string[]> = {};
       for (const entry of controls) {
         const selected = entry.group.filter(control => control.checked).map(control => control.value);

@@ -201,7 +201,7 @@ describe("session model", () => {
     expect(state.transcript.at(-1)).toMatchObject({ outcome: "answered", text: "Color: Red · Ana" });
     state = agent(state, { type: "input.requested", requestId: "i2", toolUseId: "t", questions: [question] });
     state = agent(state, { type: "input.cancelled", requestId: "i2", reason: "Skipped", actorName: "Ben" });
-    expect(state.transcript.at(-1)).toMatchObject({ outcome: "skipped", text: "Skipped · Ben" });
+    expect(state.transcript.at(-1)).toMatchObject({ outcome: "skipped", text: "Color · Ben" });
     state = agent(state, { type: "input.requested", requestId: "i3", toolUseId: "t", questions: [question] });
     state = agent(state, { type: "input.answered", requestId: "i3", answers: { q: "Blue" } });
     expect(state.transcript.at(-1)).toMatchObject({ text: "Color: Blue" });
@@ -268,7 +268,7 @@ describe("session model", () => {
       state = agent(state, { type: "input.cancelled", requestId: "q1", withdrawn: true });
       expect(decisions(state)).toMatchObject([{ outcome: "expired", text: "Color · Withdrawn" }]);
       state = agent(agent(state, question), { type: "input.cancelled", requestId: "q1", reason: "Skipped by Ada" });
-      expect(decisions(state).at(-1)).toMatchObject({ outcome: "skipped", text: "Skipped by Ada" });
+      expect(decisions(state).at(-1)).toMatchObject({ outcome: "skipped", text: "Color · Skipped by Ada" });
       expect(decisions(agent(state, { type: "turn.completed", ...base }))).toHaveLength(2);
     });
 

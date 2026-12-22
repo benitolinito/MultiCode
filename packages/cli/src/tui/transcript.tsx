@@ -9,7 +9,7 @@ import type { TranscriptItem } from "../session-model.js";
 import { Gutter, Result, ToolLabel } from "./gutter.js";
 import { Header, type Tip } from "./header.js";
 import { PlanList } from "./live.js";
-import { colorFor, formatDuration, outputPreview, truncate, wrapText } from "./text.js";
+import { colorFor, formatDuration, outputPreview, truncate, truncatePath, wrapText } from "./text.js";
 import { accent, mark } from "./theme.js";
 
 /** The agent's reply, after Claude Code's ⏺; the same while it streams and once it is in the scrollback. */
@@ -35,8 +35,9 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
     case "log": {
       const color = item.level === "success" ? "green" : item.level === "warning" ? "yellow" : item.level === "error" ? "red" : undefined;
       const symbol = item.level === "success" ? "✓" : item.level === "warning" ? "!" : item.level === "error" ? "✗" : "·";
+      // Notes sit together; an error stands apart, as a block of its own (after a plan, say: "Claude exited").
       return (
-        <Box>
+        <Box marginTop={item.level === "error" ? 1 : 0}>
           <Gutter symbol={symbol} {...(color ? { color } : {})} dim={item.level === "info"} />
           <Text {...(item.level === "error" ? { color: "red" } : {})} dimColor={item.level === "info" || item.level === "success"}>{item.text}</Text>
         </Box>
@@ -123,7 +124,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
           </Box>
           <Result>
             {item.files.slice(0, 8).map((file) => (
-              <Text key={file.path}>{truncate(file.path, width - 20)} {file.binary ? <Text dimColor>binary</Text> : <><Text color="green">+{file.additions}</Text> <Text color="red">−{file.deletions}</Text></>}</Text>
+              <Text key={file.path}>{truncatePath(file.path, width - 20)} {file.binary ? <Text dimColor>binary</Text> : <>{file.additions || !file.deletions ? <Text color="green">+{file.additions}</Text> : null}{file.additions && file.deletions ? " " : null}{file.deletions ? <Text color="red">−{file.deletions}</Text> : null}</>}</Text>
             ))}
             {item.files.length > 8 ? <Text dimColor>… {item.files.length - 8} more</Text> : null}
           </Result>

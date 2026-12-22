@@ -77,7 +77,10 @@ function renderUsagePanel() {
     limit.addEventListener('click', () => { closeUsage(); post('setPromptLimit'); });
     const cap = node('button', 'ghost', state.spendLimit ? 'Change cap' : 'Set a spending cap');
     cap.addEventListener('click', () => { closeUsage(); post('setSpendLimit'); });
-    foot.append(limit, cap);
+    // Together, so they wrap under the note as a pair rather than one by one.
+    const actions = node('span', 'usage-actions');
+    actions.append(limit, cap);
+    foot.append(actions);
   }
   elements.usagePanel.replaceChildren(head, rows, foot);
 }

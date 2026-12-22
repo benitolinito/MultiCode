@@ -8,6 +8,13 @@ const expandedChangeCards = new Set<string>();
 const collapsedChangeCards = new Set<string>();
 const expandedDiffFiles = new Set<string>();
 
+/** "N files changed", with the verb in its own span so a narrow sidebar can drop it before the count is cut. */
+function changesTitle(count: number) {
+  const title = node('span', 'changes-title', plural(count, 'file', 'files'));
+  title.append(node('span', 'changes-verb', ' changed'));
+  return title;
+}
+
 export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   const key = item.id;
   const files = item.changes!.files;
@@ -20,7 +27,7 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   const totals = node('span', 'totals num');
   totals.append(node('span', 'add', '+' + item.changes!.additions), node('span', 'del', '−' + item.changes!.deletions));
   const review = actionButton('secondary review', 'eye', 'Review', 'Open Source Control', () => post('reviewChanges'), 'Review', 'action-label review-label');
-  summary.append(glyph('files'), node('span', 'changes-title', plural(files.length, 'file', 'files') + ' changed'), totals, node('span', 'spacer'), chevron());
+  summary.append(glyph('files'), changesTitle(files.length), totals, node('span', 'spacer'), chevron());
   // In a narrow sidebar the label folds away and the icon stays, so the "N files changed" title keeps its room.
   const pullRequest = latest && state.mode === 'host' && state.connection === 'connected'
     ? actionButton('secondary pull-request', 'pullRequest', 'Pull request', "Open a draft pull request with the room's changes, crediting everyone who prompted", () => post('openPullRequest'), 'Pull request')

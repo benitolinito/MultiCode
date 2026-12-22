@@ -753,6 +753,7 @@ export function InteractiveCli({
     : `Ask ${agent}…`;
   const hint = !freeformAnswer && !writingChanges && session.room.localRole && width >= placeholder.length + 22 ? "/ for commands" : undefined;
 
+  const showComposer = writingChanges || (!decisionOpen && !picker);
   return (
     <>
       <Static items={session.transcript}>
@@ -776,13 +777,14 @@ export function InteractiveCli({
             <QueueTray state={session} width={width - 2} />
           </Box>
           {!decisionOpen && picker ? <Box flexDirection="column" paddingX={1}><PickerPanel picker={picker} agent={agent} width={width - 2} /></Box> : null}
-          {writingChanges || (!decisionOpen && !picker) ? (
+          {showComposer ? (
             <Box flexDirection="column" marginTop={1} paddingX={1}>
               <Composer draft={draft} placeholder={placeholder} active={canPrompt || freeformAnswer || writingChanges} hint={hint} images={writingChanges ? 0 : attachments.length} />
               {matches.length && !writingChanges ? <Suggestions commands={matches} selected={suggestion} rows={rows} /> : null}
             </Box>
           ) : null}
-          <StatusLine state={session} notice={notice} width={width} />
+          {/* Without the composer's rules above it, a blank line keeps the status line off the queue or decision box. */}
+          <Box flexDirection="column" marginTop={showComposer || (!decisionOpen && picker) ? 0 : 1}><StatusLine state={session} notice={notice} width={width} /></Box>
         </Box>
       ) : null}
     </>

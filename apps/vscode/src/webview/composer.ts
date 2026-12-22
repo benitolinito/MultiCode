@@ -74,8 +74,9 @@ export function renderComposer() {
   const busy = Boolean(state.activeTurnIds?.length);
   const offline = state.connection === 'reconnecting';
   const watching = (enabled || offline) && state.mode !== 'host' && state.canManageQueue === false;
-  // With no room there is nothing to type into: the start screen's buttons are the way in.
-  elements.composer.hidden = state.connection === 'idle';
+  // With no room there is nothing to type into: the start screen's buttons are the way in. Nor is there after a
+  // failure before the room opened; one that failed later keeps the box, and any draft in it.
+  elements.composer.hidden = state.connection === 'idle' || (state.connection === 'error' && !state.roomLabel);
   elements.prompt.disabled = (!enabled && !offline) || watching;
   elements.mention.disabled = !enabled || watching;
   if (!enabled || watching) closePopover('mentions');
@@ -83,7 +84,7 @@ export function renderComposer() {
   elements.composer.classList.toggle('watching', watching);
   elements.prompt.title = watching ? 'The host decides who can prompt. You can still follow along, see usage, and open the changes.' : '';
   elements.prompt.placeholder = !enabled
-    ? (offline ? 'Draft a prompt while reconnecting…' : 'Connecting…')
+    ? (offline ? 'Draft a prompt while reconnecting…' : state.connection === 'error' ? 'Not connected' : 'Connecting…')
     : watching
       ? 'You’re watching this room'
       : busy ? 'Queue a prompt for ' + agentName() + '…' : 'Ask ' + agentName() + ' or describe a change…';

@@ -56,6 +56,16 @@ export function approvalDisplay(approval: ApprovalView, width: number): { lines:
 /** One choice an approval offers in the terminal UI. `changes`: "Request changes", a decline that sends the plan back with feedback the user writes. */
 export interface ApprovalChoice { label: string; decision: "accept" | "decline" | "cancel"; session?: true; changes?: true }
 
+/** Key hints that wrap between their parts ("enter to confirm · esc to deny"), never inside one. `warning`: in yellow. */
+function Hints({ text, warning = false }: { text: string; warning?: boolean }): React.JSX.Element {
+  const parts = text.split(" · ");
+  return (
+    <Box flexWrap="wrap">
+      {parts.map((part, index) => <Text key={index} {...(warning ? { color: "yellow" as const } : { dimColor: true })}>{part}{index < parts.length - 1 ? " · " : ""}</Text>)}
+    </Box>
+  );
+}
+
 /**
  * `session`: "Allow for this session", offered by the host (approvalView's sessionOption); last, so n and esc still deny.
  * `unseen`: the request is partial because part of it isn't shown, not only because it holds hidden characters.
@@ -119,7 +129,7 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
           ))
           : <Text dimColor>Waiting for the host or a reviewer to decide.</Text>}
       </Box>
-      {actionable ? <Text {...(confirming ? { color: "yellow" as const } : { dimColor: true })}>{sending ? "Sending…" : writing ? "enter to send them, and the agent keeps planning · esc to go back to the choices" : confirming ? confirmation : `↑↓ or 1–${options.length} to choose · enter to confirm · esc to deny`}</Text> : null}
+      {actionable ? <Hints warning={confirming} text={sending ? "Sending…" : writing ? "enter to send them, and the agent keeps planning · esc to go back to the choices" : confirming ? confirmation : `↑↓ or 1–${options.length} to choose · enter to confirm · esc to deny`} /> : null}
     </Box>
   );
 }
@@ -146,7 +156,7 @@ export function QuestionPrompt({ pending, progress, actionable }: { pending: Pen
             );
           }) : <Text dimColor>Type your answer below and press enter.</Text>}
       </Box>
-      {actionable ? <Text dimColor>{question.options.length ? `↑↓ to choose${question.multiSelect ? " · space to pick" : ""} · enter to confirm · ` : ""}esc to skip</Text> : null}
+      {actionable ? <Hints text={`${question.options.length ? `↑↓ to choose${question.multiSelect ? " · space to pick" : ""} · enter to confirm · ` : ""}esc to skip`} /> : null}
     </Box>
   );
 }

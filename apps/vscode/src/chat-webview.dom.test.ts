@@ -494,7 +494,8 @@ describe("connected room", () => {
     const toggle = byId("more");
     await click(toggle);
     expect(byId("roomActions").hidden).toBe(false);
-    expect(document.activeElement).toBe(byId("output"));
+    // Focus starts on the first item, as in any menu.
+    expect(document.activeElement).toBe(byId("find"));
     await key(document, "Escape");
     expect(byId("roomActions").hidden).toBe(true);
     expect(document.activeElement).toBe(toggle);
@@ -1067,11 +1068,17 @@ describe("decisions", () => {
     const option = (value: string) => $$<HTMLInputElement>("input", card).find((input) => input.value === value)!;
     expect(option("a.ts").type).toBe("radio");
     expect(option("lint").type).toBe("checkbox");
-    option("b.ts").checked = true;
-    option("lint").checked = true;
-    option("types").checked = true;
-    $<HTMLTextAreaElement>("textarea.freeform", card).value = "  Keep it short ";
-    await click(buttonByText("Send answer", card));
+    const send = buttonByText("Send answer", card);
+    const pick = (value: string) => { option(value).checked = true; option(value).dispatchEvent(new Event("change", { bubbles: true })); };
+    // Nothing goes to the agent until every question has an answer.
+    expect(send.disabled).toBe(true);
+    pick("b.ts");
+    pick("lint");
+    pick("types");
+    expect(send.disabled).toBe(true);
+    await type("  Keep it short ", $<HTMLTextAreaElement>("textarea.freeform", card));
+    expect(send.disabled).toBe(false);
+    await click(send);
     expect(m.actions.answer).toHaveBeenCalledWith("req-1", { q1: "b.ts", q2: ["lint", "types"], q3: "Keep it short" });
   });
 
