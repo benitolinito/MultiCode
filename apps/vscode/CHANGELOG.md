@@ -9,6 +9,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - Reconnecting no longer gets stuck when the network accepts a connection and then goes silent, as after sleep, behind a captive portal or through a proxy. The attempt is given up after 15 seconds and tried again.
 - On Windows, the shared files of a room no longer stop updating once the host, on a Mac or Linux, makes a file executable or adds a link.
 - On Windows, a room whose files have very long paths syncs.
+- The chat keeps up with a busy agent. When several updates arrived within a fraction of a second, it could stop following and leave the newest message, or a request waiting for your approval, out of sight below. Scrolling up still stops it following, now even while it is moving.
 
 ## 0.7.2
 

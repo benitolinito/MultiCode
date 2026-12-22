@@ -1,7 +1,7 @@
 // Find in the conversation: Ctrl/Cmd+F or "Find in conversation" opens a bar under the header. Matches are painted with
 // the CSS Custom Highlight API, so the conversation's DOM (and its keyed reconciliation) is never touched; a re-render
 // finds again and keeps the current match where it can.
-import { elements, reducedMotion } from "./dom.js";
+import { elements, follower, reducedMotion } from "./dom.js";
 
 /** More matches than this are counted as "1000+" and only the first ones are painted. */
 const maxMatches = 1000;
@@ -70,6 +70,7 @@ function reveal() {
     if (parent instanceof HTMLDetailsElement && !parent.open) parent.open = true;
   }
   const target = range.startContainer.parentElement;
+  follower.release();
   target?.scrollIntoView?.({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
 }
 

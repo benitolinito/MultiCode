@@ -1,4 +1,5 @@
 // DOM building blocks: the page's elements, icons, person colours, keyed reconciliation and motion.
+import { BottomFollower } from "./follow.js";
 import { initials } from "./format.js";
 import { iconMarkup } from "./icons.js";
 
@@ -24,7 +25,8 @@ export const composerFocus = (): HTMLElement => elements.composer.classList.cont
 /** The stylesheet's warning tone, for the few warnings the view colours from script. */
 export const warningColor = 'color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg))';
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-let scrollAnimationFrame: number | undefined = 0;
+/** Keeps the conversation at its newest message while the reader follows along. */
+export const follower = new BottomFollower(elements.conversation, reducedMotion);
 const renderSignatures = new WeakMap<Element, string | undefined>();
 const colorSlots = new Map<string, number>();
 const activityScrollState = new Map<string, { scrollTop: number; follow: boolean }>();
@@ -240,21 +242,4 @@ export const togglePreviewInPlace = (preview: HTMLElement, row: HTMLElement, max
     else reveal();
   });
   return opening;
-};
-export const smoothScrollToBottom = (box: HTMLElement) => {
-  if (scrollAnimationFrame !== undefined) cancelAnimationFrame(scrollAnimationFrame);
-  if (reducedMotion.matches) { box.scrollTop = box.scrollHeight; return; }
-  const start = box.scrollTop;
-  const target = Math.max(0, box.scrollHeight - box.clientHeight);
-  const distance = target - start;
-  if (Math.abs(distance) < 1) return;
-  const startedAt = performance.now();
-  const duration = Math.min(240, Math.max(140, Math.abs(distance) * 0.45));
-  const tick = (now: number) => {
-    const progress = Math.min(1, (now - startedAt) / duration);
-    box.scrollTop = start + distance * (1 - Math.pow(1 - progress, 3));
-    if (progress < 1) scrollAnimationFrame = requestAnimationFrame(tick);
-    else scrollAnimationFrame = undefined;
-  };
-  scrollAnimationFrame = requestAnimationFrame(tick);
 };
