@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ansiToHtml, chatPage, indexPage } from "./preview-ui.mjs";
+import { ansiToHtml, chatPage, indexPage, run } from "./preview-ui.mjs";
 
 describe("preview-ui", () => {
+  it("runs node from a path with a space, and an argument with one", () => {
+    // On Windows node is usually in "C:\\Program Files".
+    expect(() => run(process.execPath, ["-e", "process.exit(process.argv[1] === 'a b' ? 0 : 1)", "a b"])).not.toThrow();
+  });
+
   it("turns colour codes into spans and escapes the text", () => {
     const html = ansiToHtml("\x1b[1m\x1b[38;2;65;130;255m<b>\x1b[0m & \x1b[2mdim\x1b[22m");
     expect(html).toContain('<span style="color:rgb(65,130,255);font-weight:700">&lt;b&gt;</span>');
