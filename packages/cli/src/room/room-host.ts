@@ -522,9 +522,10 @@ export class RoomHost {
 
   /**
    * Stop starting prompts until the hold is released; see `QueueHold`. An exited agent outranks the rest, and a spent
-   * cap outranks a usage limit: only the host lifts it, so a limit resetting must not start the queue.
+   * cap outranks a usage limit: only the host lifts it, so a limit resetting must not start the queue. `announce`
+   * false re-arms the hold's timer without telling the room again.
    */
-  private holdQueue(hold: QueueHold): void {
+  private holdQueue(hold: QueueHold, announce = true): void {
     const current = this.queueHold;
     if (current?.reason === "agent-exited") return;
     if (current?.reason === "spend-limit" && hold.reason === "rate-limited") return;
@@ -539,13 +540,15 @@ export class RoomHost {
     if (hold.reason === "rate-limited") {
       timer = setTimeout(() => {
         if (this.queueHold?.timer !== timer) return;
-        if (resets && Date.now() < (until as number)) { this.queueHold = undefined; this.holdQueue({ reason: "rate-limited", until }); return; }
+        // A timer can fire a little early (Windows): wait out the rest without pausing the queue again for the room.
+        if (resets && Date.now() < (until as number)) { this.queueHold = undefined; this.holdQueue({ reason: "rate-limited", until }, false); return; }
         if (!resets) this.limitRetryMs = Math.min(retryMs * 2, maxLimitRetryMs);
         this.releaseQueue(resets ? "The usage limit has reset, so the queue is running again." : "Trying the queue again in case the usage limit has lifted.");
       }, Math.min(resets ? (until as number) - Date.now() : retryMs, maxTimerMs));
       timer.unref?.();
     }
     this.queueHold = { ...hold, ...(timer ? { timer } : {}) };
+    if (!announce) return;
     const waiting = this.queue.length === 0 ? "New prompts wait in the queue" : `${this.queue.length === 1 ? "The queued prompt waits" : `The ${this.queue.length} queued prompts wait`}`;
     const text = hold.reason === "agent-exited"
       ? `The agent stopped. ${waiting}; nothing more runs until the host restarts the room (reloading their VS Code window keeps this room; a host in the terminal ends it and hosts the conversation again in a new one).`
