@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.7.3
 
 - Security: a malformed message no longer stops a self-hosted relay (`multicode relay serve`), which ended every room on it, or a host whose direct room is full. If you run your own relay, update it. The public relay was not affected.
 - On Windows, **Stop** in VS Code ends the room for everyone at once. It used to stop only your side: people in the room were told you were away, for up to 10 minutes.
