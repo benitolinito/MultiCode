@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import {
   closeCode,
   closeReason,
+  connectTimeoutMs,
   decodePipeData,
   encodePipeData,
   isRoomGoneClose,
@@ -135,6 +136,7 @@ export class RelayTransport implements RoomTransport {
     private readonly relayUrl: string,
     private readonly onStatus: (message: string) => void = () => undefined,
     private readonly resumeWindowMs = relayDefaults.hostResumeWindowMs,
+    private readonly handshakeTimeoutMs = connectTimeoutMs,
   ) {}
 
   private watchSupported = false;
@@ -385,7 +387,7 @@ export class RelayTransport implements RoomTransport {
 
   /** Resuming names the room, so relays that run each room separately can route the connection. */
   private async connectOnce(resumeCode?: string): Promise<WebSocket> {
-    const socket = new WebSocket(relayHostUrl(this.relayUrl, resumeCode), { maxPayload: maxPipeFrameBytes });
+    const socket = new WebSocket(relayHostUrl(this.relayUrl, resumeCode), { maxPayload: maxPipeFrameBytes, handshakeTimeout: this.handshakeTimeoutMs });
     try {
       await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
       return socket;

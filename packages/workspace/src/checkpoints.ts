@@ -603,7 +603,10 @@ async function assertMirrorUnchanged(workspacePath: string, marker: MirroredWork
   if (currentCommit !== expectedHead) throw new Error("Shared workspace mirror no longer matches its synchronized version");
   // The tree's hash from the commit itself: capturing the working tree writes that tree again if it was lost.
   const [currentTree, synchronizedTree] = await Promise.all([
-    captureWorkspaceTree(workspacePath),
+    // From marker.commit, not HEAD: where git can't read modes or make links (Windows), a file keeps the mode the index
+    // already has, so one the host made executable, or a link, since the base would look changed here. A mirror that lost
+    // that version's tree starts from the base, which writes the tree again when nothing changed.
+    captureTreeAt(workspacePath, marker.commit).catch(() => captureWorkspaceTree(workspacePath)),
     git(workspacePath, ["cat-file", "commit", marker.commit]).then((raw) => /^tree ([0-9a-f]+)$/m.exec(raw)?.[1]),
   ]);
   if (currentTree !== synchronizedTree) throw new Error("Shared workspace mirror has local changes; refusing to overwrite them");
@@ -704,6 +707,8 @@ export async function applyPortableWorkspaceCheckpoint(options: {
       if (entries.length) throw new Error("Refusing to initialize a MultiCode mirror over existing files");
       await git(workspacePath, ["init"]);
     }
+    // The mirror sits deep in the user's data folder, so paths that fit on the host can pass Windows' 260 characters here.
+    if (process.platform === "win32") await git(workspacePath, ["config", "core.longpaths", "true"]);
     if (prerequisite !== undefined) {
       const present = await git(workspacePath, ["cat-file", "-e", `${prerequisite}^{tree}`]).then(() => true, () => false);
       if (!present) throw new MirrorPrerequisiteMissingError(prerequisite);
