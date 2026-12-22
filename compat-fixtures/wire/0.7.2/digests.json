@@ -1,0 +1,78 @@
+[
+  {
+    "kind": "approval",
+    "requestId": "approval-51621-1",
+    "digest": "X8TuHcqHQ1Ei4b9LXcqJ8ttrB2QmWTChxwVm_DpdF4U",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "approval-51621-1",
+      "approvalKind": "item/commandExecution/requestApproval",
+      "details": {
+        "threadId": "thr-51621-1",
+        "turnId": "turn-51621-3",
+        "itemId": "cmd-turn-51621-3",
+        "command": "echo approved",
+        "cwd": "/private/tmp/mc-repo-lCtekr",
+        "reason": "e2e approval"
+      },
+      "request": {
+        "kind": "command",
+        "title": "Allow Codex to run a command?",
+        "command": "echo approved",
+        "cwd": "/private/tmp/mc-repo-lCtekr",
+        "reason": "e2e approval",
+        "options": [
+          {
+            "id": "accept",
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "accept-session",
+            "decision": "accept",
+            "label": "Allow for this session",
+            "description": "This exact command in /private/tmp/mc-repo-lCtekr, until the session ends or the host revokes it"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "kind": "approval",
+    "requestId": "approval-51621-1",
+    "digest": "X8TuHcqHQ1Ei4b9LXcqJ8ttrB2QmWTChxwVm_DpdF4U",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "approval-51621-1",
+      "approvalKind": "item/commandExecution/requestApproval",
+      "details": {
+        "threadId": "thr-51621-1",
+        "turnId": "turn-51621-3",
+        "itemId": "cmd-turn-51621-3",
+        "command": "echo approved",
+        "cwd": "/private/tmp/mc-repo-lCtekr",
+        "reason": "e2e approval"
+      },
+      "request": {
+        "kind": "command",
+        "title": "Allow Codex to run a command?",
+        "command": "echo approved",
+        "cwd": "/private/tmp/mc-repo-lCtekr",
+        "reason": "e2e approval",
+        "options": [
+          {
+            "id": "accept",
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "accept-session",
+            "decision": "accept",
+            "label": "Allow for this session",
+            "description": "This exact command in /private/tmp/mc-repo-lCtekr, until the session ends or the host revokes it"
+          }
+        ]
+      }
+    }
+  }
+]
