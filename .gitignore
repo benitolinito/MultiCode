@@ -12,6 +12,8 @@ packages/cli/npm/
 apps/vscode/.impeccable/review/
 apps/vscode/.impeccable/questions/
 apps/vscode/.impeccable/mocks/
+# npm run preview:ui output
+/ui-preview/
 
 # Wrangler local state
 .wrangler/
