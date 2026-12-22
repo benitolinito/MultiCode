@@ -4,6 +4,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## 0.7.2
 
+- On Windows, joining a room from VS Code no longer drops you as the shared workspace opens. The window didn't recognize the folder it had just saved the room for, because VS Code spells the drive letter in lower case (`c:`), so it reopened disconnected and you had to join again. The status bar also no longer stays on "opening shared workspace" once it has opened.
 - **Host** in VS Code no longer does nothing when a custom `multicode.executable` never answers: it waits 15 seconds for the list of earlier conversations, then says the CLI didn't answer.
 - A host that waited for an unreachable relay before its room started now shows "connected" in the terminal as soon as the relay answers, instead of "reconnecting" until the room is hosted.
 - The chat sidebar is stricter about what it runs: its styles come from a stylesheet in the extension, so the page no longer allows inline styles, and the extension checks the type of every field in a message from the sidebar before using it.
