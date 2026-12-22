@@ -20,12 +20,14 @@ if (behaviour === "exit") process.exit(Number(code));
 if (behaviour === "refuse") { process.stderr.write("error: unknown option '" + code + "'\\n"); process.exit(1); }
 if (behaviour === "no-invite") { process.stderr.write("error: missing required argument 'full-token'\\n"); process.exit(1); }
 if (behaviour === "invite") { status(JSON.stringify({ kind: "resume-failed", reason: "invite:" + (process.env.MULTICODE_JOIN_INVITE ?? "unset") + " argv:" + process.argv.slice(3).join(" ") })); process.exit(0); }
+if (behaviour === "stdin") require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => { process.stdout.write("got " + line + "\\n"); if (code !== "ignore") process.exit(0); });
 process.on("SIGINT", () => process.stdout.write("got SIGINT\\n"));
 process.on("SIGTERM", () => { process.stdout.write("got SIGTERM\\n"); process.exit(0); });
 setInterval(() => {}, 1000);
 process.stdout.write("ready\\n");
 `);
-afterAll(() => rmSync(directory, { recursive: true, force: true }));
+// Windows keeps a folder while a process that has just been let go still runs in it.
+afterAll(() => rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 
 const running: RoomProcess[] = [];
 afterEach(() => {
@@ -98,6 +100,39 @@ describe.skipIf(process.platform === "win32")("RoomProcess", () => {
     expect(child.room.running).toBe(false);
     await child.until(() => child.output().includes("got SIGTERM"));
     await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(child.exits).toEqual([]);
+  });
+});
+
+// Node can only kill a process on Windows, so the host is told on its stdin to end the room.
+describe.runIf(process.platform === "win32")("RoomProcess on Windows", () => {
+  it("stop() asks the host to end the room, and lets it exit by itself", async () => {
+    const child = launch(["stdin"]);
+    await child.until(() => child.output().includes("ready"));
+    child.room.stop();
+    await child.until(() => child.exits.length > 0);
+    expect(child.output()).toContain("got /end");
+    expect(child.exits).toEqual([{ code: 0, signal: null, stopping: true }]);
+  });
+
+  it("stop() kills a host that hasn't ended the room after 5 seconds", async () => {
+    const child = launch(["stdin", "ignore"]);
+    await child.until(() => child.output().includes("ready"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    child.room.stop();
+    await child.until(() => child.output().includes("got /end"));
+    expect(child.exits).toEqual([]);
+    vi.advanceTimersByTime(5_000);
+    await child.until(() => child.exits.length > 0);
+    expect(child.exits).toEqual([{ code: null, signal: "SIGINT", stopping: true }]);
+  });
+
+  it("pause(\"SIGINT\") lets go of the child, and still ends its room", async () => {
+    const child = launch(["stdin"]);
+    await child.until(() => child.output().includes("ready"));
+    child.room.pause("SIGINT");
+    expect(child.room.running).toBe(false);
+    await child.until(() => child.output().includes("got /end"));
     expect(child.exits).toEqual([]);
   });
 });
