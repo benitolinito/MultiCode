@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for reporting a bug. Never paste an invite message, a room token (anything with a dot after the room code, such as `XXXXX-XXXXX.<room-secret>`), a reviewer invite or a `ws://` or `wss://` invite link. Anyone who has one can join that room. Check pasted terminal output from `multicode host` or `multicode join` too. Only include a room code if the room has ended.
 
-        Found a security problem? Don't describe it here. [Ask for a private contact](https://github.com/benitolinito/MultiCode/issues/new?template=private_contact.yml) instead.
+        Found a security problem? Don't describe it here. [Report it privately](https://github.com/benitolinito/MultiCode/security/advisories/new) instead.
   - type: input
     id: version
     attributes:
