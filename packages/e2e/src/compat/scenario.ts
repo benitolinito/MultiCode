@@ -232,7 +232,9 @@ export async function runProcessScenario(options: ProcessScenarioOptions): Promi
   everyone.push(carol);
 
   // Ctrl+C ends the room.
-  host.signal("SIGINT");
+  // On Windows a signal only kills the host, before it can end the room.
+  if (process.platform === "win32") host.stdin.write("/end\n");
+  else host.signal("SIGINT");
   for (const who of everyone) await who.fatal.waitFor(() => true, { what: `${who.name} to be told the room ended` });
   await host.exited;
 
