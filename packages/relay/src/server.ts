@@ -118,6 +118,8 @@ class PipeRoom {
     };
     this.connections.set(conn, connection);
     socket.on("message", (data, isBinary) => this.guarded(() => {
+      // ws still delivers what a participant sends while the relay closes on it.
+      if (socket.readyState !== WebSocket.OPEN) return;
       const payload = messageBytes(data);
       const verdict = admitParticipantFrame(isBinary, payload.byteLength, connection);
       if (!verdict.ok) {
@@ -343,6 +345,9 @@ export class RelayServer {
     // a web page from creating rooms that count against its visitor's network.
     if (request.headers.origin !== undefined) { this.rejectUpgrade(socket, "403 Forbidden"); return; }
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      // ws reports a malformed frame as an error and closes the socket itself. Unheard, that error ends the process, and
+      // every room with it; a socket still waiting to be admitted, or being refused, has no other listener.
+      webSocket.on("error", () => undefined);
       this.alive.add(webSocket);
       webSocket.on("pong", () => this.alive.add(webSocket));
       if (route.kind === "outdated") this.refuseOutdatedClient(webSocket);

@@ -30,6 +30,28 @@ async function flushed(socket: WebSocket): Promise<void> {
 }
 
 describe("DirectTransport participant limits", () => {
+  it("survives a malformed frame on a connection past the limit", async () => {
+    transport = new DirectTransport(code, { maxConnections: 0 });
+    transport.attach({ open: () => {}, data: () => {}, close: () => {} });
+    const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });
+    const uncaught: Error[] = [];
+    const record = (error: Error) => { uncaught.push(error); };
+    process.on("uncaughtException", record);
+    try {
+      const socket = connect(port, "127.0.0.1");
+      const closed = new Promise<void>((resolve) => { socket.once("close", () => resolve()); });
+      socket.on("error", () => undefined);
+      const { pathname } = new URL(roomJoinUrl(`ws://127.0.0.1:${port}`, code));
+      socket.write(`GET ${pathname} HTTP/1.1\r\nHost: host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.alloc(16).toString("base64")}\r\n\r\n`);
+      const answer = await new Promise<Buffer>((resolve) => socket.once("data", resolve));
+      expect(answer.toString()).toContain("101 Switching Protocols");
+      // No mask, which no client may send.
+      socket.write(Buffer.from([0x82, 0x01, 0x00]));
+      await closed;
+    } finally { process.off("uncaughtException", record); }
+    expect(uncaught).toEqual([]);
+  });
+
   it("closes a participant that bursts past the relay byte budget", async () => {
     const { socket, delivered, closed } = await directRoom();
     for (let index = 0; index < 12; index += 1) socket.send(new Uint8Array(200 * 1024));

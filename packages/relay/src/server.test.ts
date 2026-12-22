@@ -75,6 +75,45 @@ describe("Node relay", () => {
     host.socket.terminate();
   });
 
+  it("survives a malformed frame on a connection it has not admitted or is refusing", async () => {
+    const { base, port } = await start({ maxParticipantsPerRoom: 1 });
+    const host = new Peer(new WebSocket(`${base}/v3/host`));
+    await new Promise((resolve) => host.socket.once("open", resolve));
+    host.send({ t: "create" });
+    const { code } = await host.control<Extract<RelayControl, { t: "created" }>>("created");
+    const guest = new WebSocket(`${base}/v3/rooms/${code}`);
+    await new Promise((resolve) => guest.once("open", resolve));
+
+    const uncaught: Error[] = [];
+    const record = (error: Error) => { uncaught.push(error); };
+    process.on("uncaughtException", record);
+    try {
+      // A host yet to say hello, an unknown room, an outdated client and a full room.
+      await Promise.all(["/v3/host", "/v3/rooms/AAAAA-AAAAA", "/host", `/v3/rooms/${code}`].map((target) => malformedFrame(port, target)));
+    } finally { process.off("uncaughtException", record); }
+    expect(uncaught).toEqual([]);
+    expect(await (await fetch(`http://127.0.0.1:${port}/health`)).json()).toMatchObject({ rooms: 1 });
+    guest.terminate();
+    host.socket.terminate();
+  });
+
+  it("logs a rate-limited participant once, however much it goes on sending", async () => {
+    const events: string[] = [];
+    const { base } = await start({ logger: (_level, event) => { events.push(event); } });
+    const host = new Peer(new WebSocket(`${base}/v3/host`));
+    await new Promise((resolve) => host.socket.once("open", resolve));
+    host.send({ t: "create" });
+    const { code } = await host.control<Extract<RelayControl, { t: "created" }>>("created");
+    const guest = new WebSocket(`${base}/v3/rooms/${code}`);
+    await new Promise((resolve) => guest.once("open", resolve));
+    const closed = new Promise((resolve) => guest.once("close", resolve));
+    // All in one go, before the relay's close can arrive.
+    for (let sent = 0; sent < 5_000; sent++) guest.send(Buffer.from([1]));
+    await closed;
+    expect(events.filter((event) => event === "connection.rate_limited")).toHaveLength(1);
+    host.socket.terminate();
+  });
+
   describe("per-IP room limit", () => {
     /** Open a host with these forwarding headers and report whether its room was created or the error it got. */
     async function createRoom(base: string, forwardedFor: string): Promise<string> {
@@ -142,4 +181,15 @@ function rawUpgrade(port: number, target: string): Promise<string> {
     socket.once("close", () => resolve(received.split("\r\n")[0] ?? ""));
     socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
   });
+}
+
+/** Open a WebSocket over a raw socket, send a frame with no mask, which no client may, and wait for the relay to hang up. */
+async function malformedFrame(port: number, target: string): Promise<void> {
+  const socket = connect(port, "127.0.0.1");
+  const closed = new Promise<void>((resolve) => { socket.once("close", () => resolve()); });
+  socket.on("error", () => undefined);
+  socket.write(`GET ${target} HTTP/1.1\r\nHost: relay\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.alloc(16).toString("base64")}\r\n\r\n`);
+  await new Promise((resolve) => socket.once("data", resolve));
+  socket.write(Buffer.from([0x82, 0x01, 0x00]));
+  await closed;
 }
