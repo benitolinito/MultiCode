@@ -28,6 +28,11 @@ export type HandoffProvider = "codex" | "claude";
 
 export interface WorkspaceHandoff {
   workspace: string;
+  /**
+   * Host mode only: the folder the window had open, when it isn't the checkout's top folder (`workspace`). VS Code
+   * reopens that folder, so the room is found by it too.
+   */
+  folder?: string;
   relay: string;
   /** Undefined when the stored name was unusable: callers use the configured or default name. */
   name?: string;
@@ -80,7 +85,7 @@ function nonEmptyString(value: unknown): value is string {
  */
 export function parseWorkspaceHandoff(raw: unknown): WorkspaceHandoff | undefined {
   if (!isRecord(raw)) return undefined;
-  const { workspace, relay, name, role, mode, provider, roomLabel, roomId, updatedAt, handedOver, ...unknownFields } = raw;
+  const { workspace, folder, relay, name, role, mode, provider, roomLabel, roomId, updatedAt, handedOver, ...unknownFields } = raw;
   if (!nonEmptyString(workspace)) return undefined;
   if (mode !== "host" && mode !== "join") return undefined;
   // A NaN age would read as neither stale nor recent and resume without asking.
@@ -90,6 +95,7 @@ export function parseWorkspaceHandoff(raw: unknown): WorkspaceHandoff | undefine
   return {
     ...unknownFields,
     workspace,
+    ...(mode === "host" && nonEmptyString(folder) ? { folder } : {}),
     relay: typeof relay === "string" ? relay : "",
     ...(nonEmptyString(name) && name.length <= maxHandoffNameLength ? { name } : {}),
     role: role === "participant" ? "participant" : "viewer",
@@ -129,6 +135,8 @@ export function withWorkspaceHandoff(existing: Record<string, WorkspaceHandoff>,
 
 interface WorkspaceHandoffInput {
   workspace: string;
+  /** The folder the window has open. */
+  folder?: string | undefined;
   connection: { relay: string; name: string; role: HandoffRole };
   /** Join mode only: the room token, kept in SecretStorage. A host handoff keeps no secret. */
   token?: string;
@@ -152,6 +160,7 @@ export function buildWorkspaceHandoff(input: WorkspaceHandoffInput): WorkspaceHa
     roomLabel: input.roomLabel,
     ...(input.roomId ? { roomId: input.roomId } : {}),
     updatedAt: input.now,
+    ...(input.folder && input.mode === "host" && !samePath(input.folder, input.workspace) ? { folder: input.folder } : {}),
     ...(input.handedOver && input.mode === "host" ? { handedOver: { from: input.handedOver.from, arrived: input.handedOver.arrived } } : {}),
   };
 }
@@ -169,12 +178,14 @@ export class HandoffStore {
   }
 
   /**
-   * The spellings of `workspace` that have a record, the most recent first. A record's ID hashes the path as it was
-   * spelled, and on Windows a room's mirror is saved as C:\… but looked up as the c:\… VS Code opens it as.
+   * The records of `workspace` under any spelling, or of a room hosted from that folder, the most recent first. A
+   * record's ID hashes the path as it was spelled, and on Windows a room's mirror is saved as C:\… but looked up as the
+   * c:\… VS Code opens it as.
    */
   private spellings(workspace: string): WorkspaceHandoff[] {
     return Object.entries(this.all())
-      .filter(([id, handoff]) => id === workspaceHandoffId(handoff.workspace) && samePath(handoff.workspace, workspace, this.platform))
+      .filter(([id, handoff]) => id === workspaceHandoffId(handoff.workspace)
+        && (samePath(handoff.workspace, workspace, this.platform) || (handoff.folder !== undefined && samePath(handoff.folder, workspace, this.platform))))
       .map(([, handoff]) => handoff)
       .sort((left, right) => right.updatedAt - left.updatedAt);
   }

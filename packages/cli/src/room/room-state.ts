@@ -5,7 +5,7 @@ import path from "node:path";
 import { isAgentPermissionMode, productVersion, type AgentAdapter, type AgentConfig, type AgentConversationTurn, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { parseSandboxDomains } from "@multicode/agent-adapters";
-import { replaceFile } from "@multicode/session-core";
+import { checkoutRoot, replaceFile } from "@multicode/session-core";
 import { z } from "zod";
 import type { AgentLaunchOptions } from "../agent.js";
 import type { TurnHistorySnapshot } from "../workspace-actions.js";
@@ -148,8 +148,11 @@ export class RoomStateStore {
     return path.join(this.dataDirectory, "sessions", roomId, "room-state.json");
   }
 
+  /** Rooms are saved under their checkout's top folder, and may be looked for from any folder inside it. */
+  private async checkout(workspace: string): Promise<string> { return realpath(await checkoutRoot(await realpath(workspace))); }
+
   private async pointerPath(workspace: string): Promise<string> {
-    const key = createHash("sha256").update(await realpath(workspace)).digest("hex");
+    const key = createHash("sha256").update(await this.checkout(workspace)).digest("hex");
     return path.join(this.dataDirectory, "rooms", `${key}.json`);
   }
 
@@ -170,7 +173,7 @@ export class RoomStateStore {
   }
 
   /**
-   * The room last hosted from `workspace`, if its host was alive recently
+   * The room last hosted from the checkout `workspace` is in, if its host was alive recently
    * enough for the room to still be open. A room that is too old is deleted;
    * a newer or unreadable one never is, so the caller can decide.
    */
@@ -193,7 +196,7 @@ export class RoomStateStore {
     if (!envelope.ok) return { status: "unreadable", reason: envelope.reason, roomId, aliveAt };
     // A file that is not this pointer's room, or was saved from another checkout, is not this checkout's paused room.
     if (envelope.envelope.roomId !== roomId) return { status: "none" };
-    if (envelope.envelope.workspace !== await realpath(workspace).catch(() => "")) return { status: "none" };
+    if (envelope.envelope.workspace !== await this.checkout(workspace).catch(() => "")) return { status: "none" };
     if (envelope.envelope.version > currentRoomStateVersion) return { status: "newer", version: envelope.envelope.version, envelope: envelope.envelope, aliveAt };
     const parsed = parseSavedRoom(raw);
     if (!parsed.ok) return { status: "unreadable", reason: parsed.reason, roomId, envelope: envelope.envelope, aliveAt };

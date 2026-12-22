@@ -36,6 +36,27 @@ describe("discoverLiveSession", () => {
       .resolves.toEqual(endpointAt("live-room", live));
   });
 
+  it("finds the room from a folder inside its checkout, and not a repository nested in it", async () => {
+    const root = await sessionsRoot();
+    const repository = await sessionsRoot();
+    await mkdir(path.join(repository, ".git"));
+    await mkdir(path.join(repository, "packages", "app"), { recursive: true });
+    await mkdir(path.join(repository, "vendor", "lib"), { recursive: true });
+    await writeFile(path.join(repository, "vendor", ".git"), "gitdir: ../.git/modules/vendor\n");
+    const live = await session(root, "live-room", repository);
+
+    await expect(discoverLiveSession(path.join(repository, "packages", "app"), { root, probe: async () => true })).resolves.toEqual(endpointAt("live-room", live));
+    await expect(discoverLiveSession(path.join(repository, "vendor", "lib"), { root, probe: async () => true })).rejects.toThrow("No live MultiCode session");
+  });
+
+  it("on Windows finds the room whatever the case the folder is spelled in", async () => {
+    const root = await sessionsRoot();
+    const live = await session(root, "live-room", "/repo/Project");
+    const find = (platform: NodeJS.Platform) => discoverLiveSession("/repo/project", { root, probe: async () => true, platform });
+    expect((await find("win32")).tokenPath).toBe(endpointAt("live-room", live).tokenPath);
+    await expect(find("linux")).rejects.toThrow("No live MultiCode session");
+  });
+
   it("rejects ambiguous live rooms instead of selecting by directory order", async () => {
     const root = await sessionsRoot();
     const repository = "/repo/project";

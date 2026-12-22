@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -22,11 +23,13 @@ import {
   prepareDirectHostedWorkspace,
   readMirrorState,
   releaseDirectCheckoutLease,
+  resumeDirectHostedWorkspace,
   restoreWorkspacePaths,
   stageFile,
   WorkspaceSnapshotter,
 } from "./index.js";
 import { diffHunks } from "@multicode/protocol";
+import { controlAddress, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { createRoomWorktrees, prepareDirectParticipantWorkspace, prepareParticipantWorkspace } from "./legacy-fixtures.js";
 import { execFileAsync, checkpointKey, origin, initHostRepository, mirrorCheckpoint } from "./mirror-test-support.js";
 
@@ -554,6 +557,41 @@ describe("direct host workspace", () => {
     await expect(prepareDirectHostedWorkspace({ cwd: repository, roomId: "second", dataDirectory: secondData })).rejects.toThrow(/already in use by room first/);
     await expect(readFile(path.join(secondData, "second", ".multicode-session.json"), "utf8")).rejects.toThrow();
     await releaseDirectCheckoutLease(first.lease);
+  });
+
+  it("leaves a room with the host that still answers for it, and takes it back once nothing does", async () => {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-direct-live-"));
+    // Short on purpose: a Unix socket path must fit in about 104 bytes.
+    const dataDirectory = await mkdtemp(path.join(process.platform === "win32" ? tmpdir() : "/tmp", "mc-live-"));
+    await execFileAsync("git", ["init", "-q", repository]);
+    await execFileAsync("git", ["-C", repository, "config", "user.email", "multicode@example.invalid"]);
+    await execFileAsync("git", ["-C", repository, "config", "user.name", "MultiCode"]);
+    await execFileAsync("git", ["-C", repository, "commit", "--allow-empty", "-qm", "initial"]);
+    const roomId = path.basename(dataDirectory).toLowerCase();
+    const hosted = await prepareDirectHostedWorkspace({ cwd: repository, roomId, dataDirectory });
+    // Another process holds the lease, and something listens where a room's host does.
+    const other = execFile(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    const exited = new Promise((resolve) => other.once("exit", resolve));
+    const endpoint = sessionEndpoint(roomId, { root: dataDirectory });
+    const token = await writeSessionToken(endpoint.tokenPath);
+    const host = createServer((socket) => socket.on("error", () => undefined).destroy());
+    try {
+      await writeFile(hosted.lease.path, JSON.stringify({ ...JSON.parse(await readFile(hosted.lease.path, "utf8")), pid: other.pid }));
+      await new Promise<void>((resolve) => host.listen(controlAddress(endpoint.socketPath, token), resolve));
+      const resume = () => resumeDirectHostedWorkspace({ cwd: repository, roomId, baseCommit: hosted.baseCommit, dataDirectory, waitMs: 50 });
+      await expect(resume()).rejects.toThrow(/is still running/);
+      expect(JSON.parse(await readFile(hosted.lease.path, "utf8"))).toMatchObject({ pid: other.pid });
+
+      // The process id was reused after a restart: it is alive, but it is not the room's host.
+      await new Promise((resolve) => host.close(resolve));
+      const resumed = await resume();
+      expect(JSON.parse(await readFile(resumed.lease.path, "utf8"))).toMatchObject({ pid: process.pid });
+      await releaseDirectCheckoutLease(resumed.lease);
+    } finally {
+      host.close();
+      other.kill();
+      await exited;
+    }
   });
 
   it("takes over a checkout whose room ended without releasing it", async () => {

@@ -235,6 +235,20 @@ describe("HandoffStore", () => {
     expect(await linux.get("/home/ada/demo")).toBeUndefined();
   });
 
+  it("finds a hosted room by the folder it was hosted from, inside its checkout", async () => {
+    const { store } = setup();
+    const folder = `${host.workspace}/packages/app`;
+    await store.persist({ ...input(host.workspace, "host"), folder });
+    expect((await store.get(folder))?.handoff).toMatchObject({ mode: "host", workspace: host.workspace, folder });
+    expect((await store.get(host.workspace))?.handoff.folder).toBe(folder);
+    expect(await store.get(`${host.workspace}/packages`)).toBeUndefined();
+    await store.forget(folder);
+    expect(store.all()).toEqual({});
+    // Nothing to add when the window has the checkout itself open.
+    await store.persist({ ...input(host.workspace, "host"), folder: host.workspace });
+    expect((await store.get(host.workspace))?.handoff).not.toHaveProperty("folder");
+  });
+
   it("a host persist stores no secret and removes one an older version stored", async () => {
     const { secrets, store } = setup();
     secrets.values.set(workspaceHandoffSecretKey(host.workspace), "stale.reviewer.token");

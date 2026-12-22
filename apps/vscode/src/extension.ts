@@ -36,6 +36,8 @@ interface RoomSessionState {
   /** The host's reviewer invite, for its own client. */
   reviewerToken?: string | undefined;
   workspace?: string | undefined;
+  /** Host mode only: the folder this window hosts from, which may be inside the checkout (`workspace`). */
+  folder?: string | undefined;
   sessionId?: string | undefined;
   /** Host mode only, from the host's `workspace` event: every host action goes over its control socket. */
   hostControl?: HostControl | undefined;
@@ -687,7 +689,7 @@ export class MultiCodeController implements vscode.Disposable {
   /** `args` are written to the output channel, so they never hold a secret; `launch.env` carries those. */
   private startSession(mode: "host", args: string[], cwd: string, launch: { credentials?: AgentCredentials | undefined; billing?: HostBilling | undefined; roomCode?: string; env?: NodeJS.ProcessEnv } = {}): void {
     this.state.hostConnection?.dispose();
-    this.state = { ready: false, mode, roomCode: launch.roomCode, hostConnection: mode === "host" ? this.newHostConnection() : undefined, billing: launch.billing };
+    this.state = { ready: false, mode, folder: cwd, roomCode: launch.roomCode, hostConnection: mode === "host" ? this.newHostConnection() : undefined, billing: launch.billing };
     this.collaboration.disconnect();
     this.output.clear();
     // No secret to hide: a join's invite, with the room secret and any reviewer credential, is in `launch.env`.
@@ -842,10 +844,10 @@ export class MultiCodeController implements vscode.Disposable {
   }
 
   private async persistHandoff(): Promise<void> {
-    const { workspace, active, mode, sessionId } = this.state;
+    const { workspace, folder, active, mode, sessionId } = this.state;
     if (!workspace || !active) return;
     try {
-      await this.handoffs.persist({ workspace, connection: active, token: active.token, mode, provider: this.agentProvider, roomLabel: active.token.slice(0, 11), roomId: sessionId, now: Date.now() });
+      await this.handoffs.persist({ workspace, folder, connection: active, token: active.token, mode, provider: this.agentProvider, roomLabel: active.token.slice(0, 11), roomId: sessionId, now: Date.now() });
     } catch (error) {
       this.output.appendLine(`\nUnable to save the room handoff: ${errorText(error)}`);
       void vscode.window.showWarningMessage("The room is running, but MultiCode could not save its reconnect state. See the MultiCode output for details.");

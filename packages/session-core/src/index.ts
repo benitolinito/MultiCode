@@ -9,6 +9,18 @@ import { hostCommandTimeoutMs, roleChange, unsupportedHostCommand, type Grantabl
 // Host-local session plumbing: where a room's host keeps its session, the room secret on disk, and the token-gated socket the CLI and the
 // VS Code extension use to control a running host. Hosts, the CLI and the VS Code extension all derive the session paths here.
 
+/**
+ * The top folder of the checkout `folder` is in, which is what a room's files name: the nearest folder up from it with a
+ * `.git` (a file in a worktree or submodule), as git finds it. `folder` itself outside a checkout.
+ */
+export async function checkoutRoot(folder: string): Promise<string> {
+  const start = path.resolve(folder);
+  for (let current = start; ; current = path.dirname(current)) {
+    if (await lstat(path.join(current, ".git")).then(() => true, () => false)) return current;
+    if (current === path.dirname(current)) return start;
+  }
+}
+
 /** What Windows answers while another program has the file open: antivirus, the search indexer, another `multicode` reading it. */
 const heldOpenCodes = new Set(["EPERM", "EACCES", "EBUSY"]);
 
@@ -287,11 +299,14 @@ async function hasLiveDaemon(directory: string, roomId: string, platform?: NodeJ
 }
 
 /**
- * Find the one live room associated with a checkout, ignoring historical markers. When none is live but a room's host is from an older
- * version that can't be checked, that is the error, so a command without `--session` says to restart the host. `platform` exists for tests.
+ * Find the one live room associated with the checkout `cwd` is in, ignoring historical markers. When none is live but a room's host is
+ * from an older version that can't be checked, that is the error, so a command without `--session` says to restart the host. `platform`
+ * exists for tests.
  */
 export async function discoverLiveSession(cwd: string, options: { root?: string | undefined; probe?: (directory: string, roomId: string) => Promise<boolean>; platform?: NodeJS.Platform } = {}): Promise<SessionEndpoint> {
-  const root = options.root ?? sessionsRoot(); const resolvedCwd = path.resolve(cwd);
+  const root = options.root ?? sessionsRoot(); const checkout = await checkoutRoot(cwd);
+  // Windows paths compare without case: a terminal can sit in `c:\Repo` for the `C:\repo` the marker names.
+  const key = (folder: string) => (options.platform ?? process.platform) === "win32" ? path.resolve(folder).toLowerCase() : path.resolve(folder);
   const probe = options.probe ?? ((directory: string, roomId: string) => hasLiveDaemon(directory, roomId, options.platform));
   const matches: SessionEndpoint[] = []; let older: OlderHostError | undefined;
   for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
@@ -299,7 +314,7 @@ export async function discoverLiveSession(cwd: string, options: { root?: string 
     const directory = path.join(root, entry.name);
     try {
       const marker = JSON.parse(await readFile(path.join(directory, ".multicode-session.json"), "utf8")) as { repositoryRoot?: string; sharedPath?: string; agentPath?: string; roomId?: string };
-      if (![marker.repositoryRoot, marker.sharedPath, marker.agentPath].some((candidate) => candidate && path.resolve(candidate) === resolvedCwd)) continue;
+      if (![marker.repositoryRoot, marker.sharedPath, marker.agentPath].some((candidate) => candidate && key(candidate) === key(checkout))) continue;
       const roomId = marker.roomId ?? entry.name;
       if (await probe(directory, roomId)) matches.push(endpointAt(roomId, directory));
     } catch (error) {

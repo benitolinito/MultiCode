@@ -105,6 +105,17 @@ describe("RoomStateStore", () => {
     expect(await store.load(other, 2_000)).toEqual({ status: "none" });
   });
 
+  it("finds and forgets the room from a folder inside its checkout, but not from a repository nested in it", async () => {
+    const { store, workspace, room } = await setUp();
+    const [inside, nested] = [path.join(workspace, "packages", "app"), path.join(workspace, "vendor", "lib")];
+    for (const folder of [path.join(workspace, ".git"), path.join(nested, ".git"), inside]) await mkdir(folder, { recursive: true });
+    await store.save(room, 1_000);
+    expect(expectStatus(await store.load(inside, 2_000), "ok").room.roomId).toBe(room.roomId);
+    expect(await store.load(nested, 2_000)).toEqual({ status: "none" });
+    await store.delete(inside, room.roomId);
+    expect(await store.load(workspace, 2_000)).toEqual({ status: "none" });
+  });
+
   it("forgets a room whose host has been gone longer than the relay waits", async () => {
     const { store, workspace, room, file } = await setUp();
     await store.save(room, 1_000);

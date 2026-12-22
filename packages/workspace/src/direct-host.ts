@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import path from "node:path";
-import { endpointAt, sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
+import { controlAddress, endpointAt, sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
 import { createWorkspaceCheckpoint } from "./checkpoints.js";
 import { git, inspectRepository } from "./git.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace, type RepositoryInfo } from "./types.js";
@@ -100,7 +100,7 @@ export async function resumeDirectHostedWorkspace(options: {
   } catch {
     throw new Error(`The checkout no longer contains the room's base commit ${options.baseCommit.slice(0, 12)}`);
   }
-  const { roomId, directory: sessionDirectory, socketPath } = sessionEndpoint(options.roomId, { root: options.dataDirectory });
+  const { roomId, directory: sessionDirectory, socketPath, tokenPath } = sessionEndpoint(options.roomId, { root: options.dataDirectory });
   const markerPath = path.join(sessionDirectory, ".multicode-session.json");
   let marker: Record<string, unknown>;
   try {
@@ -123,7 +123,7 @@ export async function resumeDirectHostedWorkspace(options: {
       const pid = typeof existing.pid === "number" ? existing.pid : undefined;
       while (pid !== undefined && pid !== process.pid && processAlive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 250));
       // A live pid that no longer answers on the room's socket is another process that reused it, after a reboot say.
-      if (pid !== undefined && pid !== process.pid && processAlive(pid) && process.platform !== "win32" && await controlSocketAnswers(socketPath)) {
+      if (pid !== undefined && pid !== process.pid && processAlive(pid) && await hostAnswers(socketPath, tokenPath)) {
         throw new Error(`Room ${roomId} is still running (process ${pid}). Stop it first.`);
       }
     } else if (!await isStaleCheckoutLease(existing)) {
@@ -214,6 +214,13 @@ export async function cleanupLegacyHostedWorkspace(options: {
 /** Whether a process is running (one we may not signal still counts). */
 function processAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/** Whether the host of a room still listens: on Windows at a pipe named after its session token, elsewhere at `socketPath`. */
+async function hostAnswers(socketPath: string, tokenPath: string): Promise<boolean> {
+  if (process.platform !== "win32") return controlSocketAnswers(socketPath);
+  const token = await readFile(tokenPath, "utf8").then((text) => text.trim(), () => "");
+  return token !== "" && controlSocketAnswers(controlAddress(socketPath, token));
 }
 
 /** Whether a room's control socket accepts connections; undecided after a second counts as yes. */
