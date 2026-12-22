@@ -39,6 +39,10 @@ Rebuild after editing. For a new guide, create `pages/<slug>.html` with a plain-
 
 Use the URL-prefix property `https://multicode.party/` in [Google Search Console](https://search.google.com/search-console). Choose HTML tag verification. Add only the tag’s content value as a GitHub Actions repository variable named `GOOGLE_SITE_VERIFICATION`, then rerun **Publish website**. Confirm ownership, keep the variable in place and submit [sitemap.xml](https://multicode.party/sitemap.xml). Inspect the homepage, join page and guides after deployment.
 
+After each deploy the workflow submits the sitemap to [IndexNow](https://www.indexnow.org/), which Bing, DuckDuckGo, Yandex and others share. The key in `website.yml` is public by design and is published as `/<key>.txt`. Google ignores IndexNow and reads the sitemap. To see Bing queries and clicks, import the Search Console property into [Bing Webmaster Tools](https://www.bing.com/webmasters).
+
+The build also writes `llms.txt`, a plain-text summary for AI assistants, from the guide titles and summaries. Edit its fixed lines in `build.mjs` when the product facts change. Guide pages carry breadcrumb structured data, and the homepage carries a `SoftwareApplication` description.
+
 Compare impressions, clicks and search queries by landing page every 28 days. Check GitHub referrals, Marketplace installs, Open VSX downloads and npm downloads separately. Downloads include repeat installs and automated activity. The animated example used by the three READMEs lives in `assets/shared-session.gif` and links back to the interactive homepage.
 
 ## Visitor counts
