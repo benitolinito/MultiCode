@@ -541,7 +541,7 @@ describe("agent policy statement", () => {
     state = room(state, { type: "agent.config", config: claude("auto-edit") });
     expect(state.room.agentConfig?.policy).toEqual(agentPolicySummary("claude", "auto-edit"));
     const muted = events(state, "muted");
-    expect(muted).toContain("Approval mode is now auto-edit");
+    expect(muted).toContain("Approval mode is now Auto-edit");
     expect(muted.filter((text) => text.startsWith("Claude runs without approval")).at(-1)).toContain("File edits inside the workspace");
   });
 

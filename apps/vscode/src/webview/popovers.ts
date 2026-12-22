@@ -15,11 +15,15 @@ export const hidePanel = (panel: HTMLElement, button: HTMLElement) => {
 const panels = new Set<HTMLElement>();
 /** Whether any panel is open: Escape then closes it, and must not also reach the composer (where it stops the turn). */
 export const panelOpen = () => [...panels].some((panel) => !panel.hidden);
-export function installPanelListeners(panel: HTMLElement, button: HTMLElement, open: () => void, close: () => void, focusOnEscape: HTMLElement) {
+export function installPanelListeners(panel: HTMLElement, button: HTMLElement, open: () => void, close: () => void, focusOnEscape: HTMLElement | (() => HTMLElement)) {
   panels.add(panel);
   button.addEventListener('click', () => { if (panel.hidden) open(); else close(); });
   document.addEventListener('mousedown', event => {
     if (!panel.hidden && !panel.contains(event.target as Node) && !button.contains(event.target as Node)) close();
   });
-  document.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) { close(); focusOnEscape.focus(); } });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || panel.hidden) return;
+    close();
+    (typeof focusOnEscape === 'function' ? focusOnEscape() : focusOnEscape).focus();
+  });
 }

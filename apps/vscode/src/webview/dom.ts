@@ -12,13 +12,14 @@ export const elements = {
   modelPicker: byId<HTMLLabelElement>('modelPicker'), effortPicker: byId<HTMLLabelElement>('effortPicker'), modePicker: byId<HTMLLabelElement>('modePicker'),
   modeIcon: byId('modeIcon'), send: byId<HTMLButtonElement>('send'), copy: byId<HTMLButtonElement>('copy'), stop: byId<HTMLButtonElement>('stop'),
   output: byId<HTMLButtonElement>('output'), mention: byId<HTMLButtonElement>('mention'), mentions: byId('mentions'),
-  commands: byId('commands'), commandsButton: byId<HTMLButtonElement>('commandsButton'),
+  commands: byId('commands'), commandsButton: byId<HTMLButtonElement>('commandsButton'), watchingNote: byId('watchingNote'),
   usagePanel: byId('usagePanel'), usageChip: byId<HTMLButtonElement>('usageChip'), usageText: byId('usageText'),
-  billingChip: byId('billingChip'), billingText: byId('billingText'),
   contextChip: byId('contextChip'), modelGroup: byId('modelGroup'),
   find: byId<HTMLButtonElement>('find'), findbar: byId('findbar'), findInput: byId<HTMLInputElement>('findInput'), findCount: byId('findCount'),
   findPrevious: byId<HTMLButtonElement>('findPrevious'), findNext: byId<HTMLButtonElement>('findNext'), findClose: byId<HTMLButtonElement>('findClose'),
 };
+/** Where focus goes back to after a menu or panel: the prompt, or the / button for someone with no prompt box. */
+export const composerFocus = (): HTMLElement => elements.composer.classList.contains('watching') ? elements.commandsButton : elements.prompt;
 /** The stylesheet's warning tone, for the few warnings the view colours from script. */
 export const warningColor = 'color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg))';
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');

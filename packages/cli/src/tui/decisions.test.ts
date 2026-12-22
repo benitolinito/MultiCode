@@ -95,14 +95,14 @@ describe("approvalDisplay with files", () => {
 
   it("labels the options as the request does", () => {
     const options = [{ id: "accept", decision: "accept" as const, label: "Approve plan" }, { id: "decline", decision: "decline" as const, label: "Keep planning" }];
-    expect(approvalOptions(approval(undefined, { isPlan: true, options })).map((option) => option.label)).toEqual(["Approve plan", "Keep planning", "Deny and stop the turn"]);
+    expect(approvalOptions(approval(undefined, { isPlan: true, options })).map((option) => option.label)).toEqual(["Approve plan", "Keep planning", "Deny and end this turn"]);
     expect(approvalOptions(approval(undefined, { options }), true)[0]?.label).toBe("Allow without seeing all");
   });
 
   it("offers Request changes third on a plan, only when the host takes them, keeping 2 on Keep planning", () => {
     expect(approvalOptions(approval(undefined, { isPlan: true }), false, false, true)).toEqual([
       { label: "Approve the plan", decision: "accept" }, { label: "Keep planning", decision: "decline" },
-      { label: "Request changes…", decision: "decline", changes: true }, { label: "Deny and stop the turn", decision: "cancel" },
+      { label: "Request changes…", decision: "decline", changes: true }, { label: "Deny and end this turn", decision: "cancel" },
     ]);
     expect(approvalOptions(approval(undefined, { isPlan: true }))).toHaveLength(3);
     expect(approvalOptions(approval(undefined), false, false, true)).toHaveLength(3);
@@ -111,7 +111,7 @@ describe("approvalDisplay with files", () => {
   it("puts the host's 'Allow for this session' last, so n and esc still deny", () => {
     const sessionOption = { id: "accept-session", decision: "accept" as const, label: "Allow for this session" };
     expect(approvalOptions(approval(undefined, { sessionOption }))).toEqual([
-      { label: "Allow", decision: "accept" }, { label: "Deny", decision: "decline" }, { label: "Deny and stop the turn", decision: "cancel" },
+      { label: "Allow", decision: "accept" }, { label: "Deny", decision: "decline" }, { label: "Deny and end this turn", decision: "cancel" },
       { label: "Allow for this session", decision: "accept", session: true },
     ]);
     expect(approvalOptions(approval(undefined, { sessionOption }), true)[3]?.label).toBe("Allow for this session without seeing all");
@@ -137,7 +137,7 @@ describe("approvalDisplay with arguments and hidden characters", () => {
     expect(shown).not.toHaveProperty("hidden");
     // The label says why: everything shows, with the hidden characters spelled out.
     const sessionOption = { id: "accept-session", decision: "accept" as const, label: "Allow for this session" };
-    expect(approvalOptions(approval({ hiddenCharacters: true, sessionOption }), shown.partial, shown.unseen).map((option) => option.label)).toEqual(["Allow despite hidden characters", "Deny", "Deny and stop the turn", "Allow for this session despite hidden characters"]);
+    expect(approvalOptions(approval({ hiddenCharacters: true, sessionOption }), shown.partial, shown.unseen).map((option) => option.label)).toEqual(["Allow despite hidden characters", "Deny", "Deny and end this turn", "Allow for this session despite hidden characters"]);
     const cut = approvalDisplay(approval({ command: "ls", hiddenCharacters: true, truncated: true }), 80);
     expect(approvalOptions(approval({ hiddenCharacters: true }), cut.partial, cut.unseen)[0]?.label).toBe("Allow without seeing all");
   });

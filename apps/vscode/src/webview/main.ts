@@ -24,7 +24,8 @@ let planSignature = '';
 // The checklist starts open in a tall sidebar and folded in a short one, so the conversation keeps
 // its room; once someone opens or folds it, that choice sticks.
 let planChoice: boolean | undefined;
-const planFolded = () => planChoice ?? window.innerHeight < 760;
+// Folded to one line until someone opens it: that line already says what the agent is doing now.
+const planFolded = () => planChoice ?? true;
 function renderHeader() {
   const labels = { idle: 'Not connected', reconnecting: 'Reconnecting', starting: 'Connecting', connected: 'Connected', stopping: 'Stopping', error: 'Connection problem' };
   elements.reconnecting.hidden = state.connection !== 'reconnecting';
@@ -112,7 +113,7 @@ function render() {
   announce();
 }
 installPeopleListeners();
-window.addEventListener('resize', () => { if (planChoice === undefined) renderPlan(); resetPeopleSignature(); renderPeople(); });
+window.addEventListener('resize', () => { resetPeopleSignature(); renderPeople(); });
 installMentionListeners();
 installCommandMenuListeners();
 installUsageListeners();

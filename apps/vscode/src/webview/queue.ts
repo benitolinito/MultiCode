@@ -1,7 +1,7 @@
 // "Up next": the queued prompts, with steer, edit and remove for those who may manage the queue.
 import { actionButton, elements, enterOnce, icon, node, renderSignature, whoDisc } from "./dom.js";
 import { effortLabel } from "./format.js";
-import { state } from "./state.js";
+import { agentName, state } from "./state.js";
 import { post } from "./vscode-api.js";
 let queueSignature = '';
 let editingQueuePromptId = '';
@@ -36,12 +36,12 @@ export function renderQueue() {
   elements.queue.replaceChildren();
   if (!count) return;
 
-  // One quiet label; how Steer works is on the button's tooltip.
+  // One quiet label; the row actions (Steer, Edit, Remove) wait for hover or focus.
   const head = node('div', 'queue-head');
   head.append(node('span', '', 'Up next'), node('span', 'num', String(count)));
   const list = node('div', 'queue-list');
   list.setAttribute('role', 'list');
-  for (const item of state.queue) {
+  state.queue.forEach((item, index) => {
     const entry = node('div', 'queue-item');
     entry.setAttribute('role', 'listitem');
     enterOnce(entry, seenQueueItems, item.id);
@@ -58,11 +58,14 @@ export function renderQueue() {
     else row.append(node('span', 'queue-text queue-editing', 'Editing prompt'));
     if (online && state.canManageQueue && !editing) {
       const actions = node('div', 'queue-actions');
-      if (steering) {
+      // Steer only means something while a turn runs; between turns the row offers Edit and Remove alone.
+      if (steering && state.activeTurnIds?.length) {
+        // The next prompt keeps Steer in view while a turn runs, so the room can find it; the rest show it on hover.
+        if (index === 0) entry.classList.add('leads');
         const steer = node('button', 'steer', 'Steer');
         steer.prepend(icon('steer'));
-        steer.title = state.activeTurnIds?.length ? 'Send this into the turn that is running now' : 'Steering works while the agent is running';
-        steer.disabled = !state.activeTurnIds?.length;
+        steer.title = 'Send this into the turn that is running now';
+        steer.setAttribute('aria-label', 'Steer ' + agentName() + ' with the prompt from ' + item.name);
         steer.addEventListener('click', () => post('queueSteer', { promptId: item.id }));
         actions.append(steer);
       }
@@ -108,6 +111,6 @@ export function renderQueue() {
       });
     }
     list.append(entry);
-  }
+  });
   elements.queue.append(head, list);
 }

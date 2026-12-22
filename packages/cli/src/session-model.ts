@@ -64,6 +64,16 @@ export type ToolStatus = "completed" | "failed" | "interrupted";
 /** `lost`: the host's room could not be resumed on the relay; the room process is still stopping, and `ended` follows when it exits. */
 export type Connection = "starting" | "connected" | "reconnecting" | "lost" | "ended";
 
+/** An approval mode as the VS Code sidebar names it (apps/vscode/src/webview/format.ts); a mode it doesn't know, by its ID. */
+export function approvalModeLabel(mode: string): string {
+  return ({ ask: "Ask first", "auto-edit": "Auto-edit", plan: "Plan", sandboxed: "Sandboxed" } as Record<string, string>)[mode] ?? mode;
+}
+
+/** A reasoning effort as the sidebar's picker names it. */
+export function effortLabel(effort: string): string {
+  return ({ none: "No reasoning", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra" } as Record<string, string>)[effort] ?? effort;
+}
+
 export interface SessionState {
   transcript: TranscriptItem[];
   nextId: number;
@@ -74,6 +84,8 @@ export interface SessionState {
   /** A transient agent status (a retry, a usage limit) shown on the working line in place of "working". */
   status?: Pick<AgentStatusEvent, "kind" | "text" | "tone" | "until">;
   connection: Connection;
+  /** The agent process exited and the room is still open (its queue is held): until the agent starts again. */
+  agentStopped?: boolean;
   invite?: { token: string; command: string; invite: string; localOnly?: boolean };
   /** How the host's agent is billed, such as "Anthropic API key"; set on the host only. */
   billing?: string;
@@ -406,7 +418,7 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       // Its streams and tools were settled just before; show its plan, then mark its end.
       return append(endTurn(noteTurn(state, fact.turnId, 0), fact.plan?.items), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
     case "agentExited": {
-      const { plan } = state.room, settled = endTurn(state, plan && fact.abandonedTurnIds.includes(plan.turnId) ? plan.items : undefined), agentName = state.room.agentConfig?.displayName ?? "The agent";
+      const { plan } = state.room, settled = endTurn({ ...state, agentStopped: true }, plan && fact.abandonedTurnIds.includes(plan.turnId) ? plan.items : undefined), agentName = state.room.agentConfig?.displayName ?? "The agent";
       if (fact.exitCode === 0 || state.connection === "ended") return append(settled, { kind: "event", tone: "muted", text: `${agentName} stopped` });
       return append(settled, { kind: "log", level: "error", text: `${agentName} exited${fact.exitCode !== null ? ` (exit ${fact.exitCode})` : fact.signal ? ` (${fact.signal})` : ""}` });
     }
@@ -443,7 +455,7 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
     case "roleChanged":
       return append(state, { kind: "event", tone: "muted", text: `${fact.self ? "You are" : `${fact.participant.name} is`} now ${roleName(fact.participant)}` });
     case "agentModeChanged":
-      return append(state, { kind: "event", tone: "muted", text: `Approval mode is now ${fact.to}` });
+      return append(state, { kind: "event", tone: "muted", text: `Approval mode is now ${approvalModeLabel(fact.to)}` });
     case "agentConfigChanged":
       return append(state, ...policyItems(fact.previous, fact.config, fact.newWarnings));
     case "diff":
@@ -469,6 +481,11 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       // An unreported exit code (null) reads as completed here; VS Code says "exit unknown".
       const status = fact.status === "unknown" ? "completed" : fact.status;
       return append({ ...state, outputs }, { kind: "tool", name: fact.name, detail: oneLine(fact.tool?.detail ?? ""), status, output: tail(fact.output ?? output), ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}) });
+    }
+    case "agentStarted": {
+      if (!state.agentStopped) return state;
+      const { agentStopped: _restarted, ...rest } = state;
+      return rest;
     }
     case "agentError":
       return append(state, { kind: "log", level: "error", text: fact.message });

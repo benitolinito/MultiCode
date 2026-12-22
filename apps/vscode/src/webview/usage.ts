@@ -1,34 +1,37 @@
 // Usage and context: the composer's chips and the Usage panel everyone can open.
-import { elements, node } from "./dom.js";
+import { composerFocus, elements, node } from "./dom.js";
 import { closePopover, hidePanel, installPanelListeners, registerPopover, showPanel } from "./popovers.js";
 import { agentName, state } from "./state.js";
 import { post } from "./vscode-api.js";
-// Usage: everyone can see what each person has used; the chip in the composer opens it.
-export const renderUsage = () => { renderUsageChip(); renderContextChip(); renderBillingChip(); if (!elements.usagePanel.hidden) renderUsagePanel(); };
-// Billing: the host always sees who pays for the room's prompts, and per-token billing stands out.
-export function billingChipText(label: string): string {
-  if (/^company gateway/i.test(label)) return 'Gateway';
-  if (/api key/i.test(label)) return 'API key';
-  return label.replace(/^(Claude|ChatGPT)\s+(?=\S+ plan$)/, '');
-}
-function renderBillingChip() {
-  const billing = state.connection === 'connected' || state.connection === 'starting' ? state.billing : undefined;
-  elements.billingChip.hidden = !billing;
-  if (!billing) return;
-  elements.billingText.textContent = billingChipText(billing.label);
-  const description = billing.metered ? 'This room is billed per token to your ' + billing.label + '. Every prompt, yours and your teammates’, costs money.' : 'This room runs on your ' + billing.label + ': prompts count against its usage limits, not billed per token.';
-  elements.billingChip.title = description;
-  elements.billingChip.setAttribute('aria-label', description);
-  elements.billingChip.classList.toggle('metered', billing.metered);
+// Usage: everyone can see what each person has used in the Usage panel (/ menu, People). The composer shows one chip at
+// most, and only when it needs saying: a room billed per token (what it has cost so far), or a prompt limit or spending
+// cap that is nearly used up. A plan's room shows none: its prompts aren't billed per token. A host whose billing
+// couldn't be read keeps the room's cost in view, as it may well be per token.
+export const renderUsage = () => { renderUsageChip(); renderContextChip(); if (!elements.usagePanel.hidden) renderUsagePanel(); };
+/** The host's billing, while their room is starting or open; someone who joined isn't paying. */
+const hostBilling = () => (state.connection === 'connected' || state.connection === 'starting') && state.mode === 'host' ? state.billing : undefined;
+function billingDescription(billing: { label: string; metered: boolean }) {
+  return billing.metered
+    ? 'This room is billed per token to your ' + billing.label + '. Every prompt, yours and your teammates’, costs money.'
+    : 'This room runs on your ' + billing.label + ': prompts count against its usage limits, not billed per token.';
 }
 function renderUsageChip() {
   const badge = state.connection === 'connected' ? state.usageBadge : undefined;
-  elements.usageChip.hidden = !badge;
-  if (!badge) return;
-  elements.usageText.textContent = badge.text;
-  elements.usageChip.title = badge.title + ' Click for details.';
-  elements.usageChip.setAttribute('aria-label', badge.title);
-  elements.usageChip.classList.toggle('warn', Boolean(badge.warn));
+  const billing = hostBilling();
+  const metered = billing?.metered === true;
+  const unknownBilling = state.mode === 'host' && !billing;
+  const show = metered || badge?.warn === true || (unknownBilling && badge !== undefined);
+  elements.usageChip.hidden = !show;
+  if (!show) return;
+  // Before the first prompt a per-token room has cost nothing yet: the chip already sits where its cost will show. Near a
+  // cap it says how close ("≈$4.10 of $5.00"); a narrow sidebar keeps the spend and leaves the cap to the tooltip.
+  const [spent, cap] = (badge?.text ?? '$0.00').split(/(?= of )/);
+  elements.usageText.replaceChildren(spent ?? '', ...(cap ? [node('span', 'usage-of', cap)] : []));
+  const description = [metered ? billingDescription(billing!) : '', badge?.title ?? ''].filter(Boolean).join(' ');
+  elements.usageChip.title = description + ' Click for details.';
+  elements.usageChip.setAttribute('aria-label', description);
+  elements.usageChip.classList.toggle('warn', badge?.warn === true);
+  elements.usageChip.classList.toggle('metered', metered);
 }
 // Context: quiet until half the window is used, then "38% context left", as Claude Code warns before auto-compacting.
 // The extension works out canCompact and the token text (contextSummary) in its snapshot.
@@ -63,7 +66,8 @@ const usageRow = (className: string, name: string, value: string | undefined) =>
 function renderUsagePanel() {
   const people = (state.participants || []).filter(person => person.usage);
   const head = node('div', 'usage-head');
-  head.append(node('strong', '', 'Usage'), node('span', 'usage-limit', state.promptLimit ? state.promptLimit + ' prompts per participant' : 'No prompt limit'));
+  head.append(node('strong', '', 'Usage'));
+  if (state.promptLimit) head.append(node('span', 'usage-limit', state.promptLimit + ' prompts per participant'));
   const rows = node('div', 'usage-rows');
   if (!people.length) rows.append(node('div', 'mention-empty', 'No prompts have run in this room yet.'));
   for (const person of people) rows.append(usageRow('usage-row', person.name + (person.self ? ' (you)' : ''), person.usage));
@@ -71,7 +75,8 @@ function renderUsagePanel() {
   if (state.usageSummary && people.length > 1) rows.append(usageRow('usage-row total', 'Room', state.usageSummary));
   if (state.spendLimit) rows.append(usageRow('usage-row total', 'Spending cap', state.spendLimit));
   const foot = node('div', 'usage-foot');
-  foot.append(node('span', '', 'Cost is an estimate; on a plan it’s the API price.'));
+  const billing = hostBilling();
+  foot.append(node('span', '', billing ? billingDescription(billing) + (billing.metered ? ' Cost is an estimate.' : ' Cost shown is the API price.') : 'Cost is an estimate; on a plan it’s the API price.'));
   if (state.mode === 'host') {
     const limit = node('button', 'ghost', state.promptLimit ? 'Change limit' : 'Set a limit');
     limit.addEventListener('click', () => { closeUsage(); post('setPromptLimit'); });
@@ -91,4 +96,4 @@ export function openUsage() {
 }
 const closeUsage = () => hidePanel(elements.usagePanel, elements.usageChip);
 registerPopover('usage', closeUsage);
-export const installUsageListeners = () => installPanelListeners(elements.usagePanel, elements.usageChip, openUsage, closeUsage, elements.prompt);
+export const installUsageListeners = () => installPanelListeners(elements.usagePanel, elements.usageChip, openUsage, closeUsage, composerFocus);

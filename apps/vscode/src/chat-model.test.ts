@@ -317,12 +317,29 @@ describe("ChatModel", () => {
     expect(model.snapshot()).toMatchObject({ connection: "idle", canReturnToStart: false, timeline: [], participants: [], queue: [] });
   });
 
+  it("holds the way back while a room handed to this window is being taken up", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.stopped("The room is yours. Starting to host it…", true);
+    expect(model.snapshot().canReturnToStart).toBe(false);
+    // The resume ended without starting the room: Back returns.
+    model.continued();
+    expect(model.snapshot().canReturnToStart).toBe(true);
+    // Starting the room (or failing to) ends the hold too.
+    model.stopped("The room is yours. Starting to host it…", true);
+    model.start("host");
+    model.fail("Claude Code is not signed in.");
+    expect(model.snapshot().canReturnToStart).toBe(true);
+  });
+
   it("offers the way back after a room fails to launch", () => {
     const model = new ChatModel();
     model.start("host");
     expect(model.snapshot().canReturnToStart).toBe(false);
     model.fail("Unable to launch MultiCode: spawn multicode ENOENT");
     expect(model.snapshot()).toMatchObject({ connection: "error", canReturnToStart: true });
+    // "Starting a shared agent room…" no longer reads as under way above the failure.
+    expect(model.snapshot().timeline.map((item) => item.text)).toEqual(["Unable to launch MultiCode: spawn multicode ENOENT"]);
   });
 
   it("represents duplicate transport connections as one participant", () => {

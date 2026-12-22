@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import { agentModesOf, canRun, extractInvite, hostFeature, joinInviteEnv, maxPlanFeedbackChars, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
-import { append, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
+import { append, approvalModeLabel, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, ConversationPicker, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindPausedRoom, defaultListConversations, launcherChoices, type AcceptPlan, type CheckLogin, type FindPausedRoom, type ListConversations, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
@@ -25,7 +25,9 @@ const decisionSettleMs = 300;
 const decisionNotice = "Keys don't decide while you're typing: pause for a moment, then choose.";
 const allowNotice = "Allowing takes a pause before the key: the highlight is back on Deny.";
 /** What a key that can't decide is told once the request is armed: `count` options of an approval, or a question's. */
-const choiceHint = (count?: number): string => count ? `That key doesn't decide: press 1–${count}, or ↑↓ then enter · esc to deny.` : "That key doesn't answer: use ↑↓ then enter · esc to skip.";
+const choiceHint = (count: number): string => `That key doesn't decide: press 1–${count}, or ↑↓ then enter · esc to deny.`;
+/** A question's: a number answers a pick-one question, as on an approval; picking several takes space, then enter. */
+const answerHint = (count: number, multiSelect: boolean): string => multiSelect ? "That key doesn't answer: ↑↓ and space to pick, then enter · esc to skip." : `That key doesn't answer: press 1–${count}, or ↑↓ then enter · esc to skip.`;
 /** Pastes an image, as in Claude Code: Windows terminals keep Ctrl+V for pasting text. */
 const pasteKey = process.platform === "win32" ? "Alt+V" : "Ctrl+V";
 /** How long a first Ctrl+C, or a host's first /quit with others in the room, waits for the second. */
@@ -323,7 +325,7 @@ export function InteractiveCli({
     const next = modes[(modes.indexOf(config.permissionMode) + 1) % modes.length];
     if (!next || next === config.permissionMode) return;
     send(`/mode ${next}`);
-    setNotice(`Switching to ${next} mode…`);
+    setNotice(`Switching the approval mode to ${approvalModeLabel(next)}…`);
   };
 
   const runCommand = (text: string): void => {
@@ -646,7 +648,7 @@ export function InteractiveCli({
           engaged.current ||= ready;
           return;
         }
-        if (!submission) { swallow(choiceHint()); return; }
+        if (!submission) { swallow(answerHint(currentQuestion.options.length, Boolean(currentQuestion.multiSelect))); return; }
         engaged.current = false;
         answerQuestion(pendingQuestion, { ...question.answers, [currentQuestion.id]: submission.answer });
         return;
@@ -747,6 +749,10 @@ export function InteractiveCli({
   const placeholder = writingChanges ? `Tell ${agent} what to change in the plan…`
     : freeformAnswer ? "Type your answer…"
     : !session.room.localRole ? "Starting the room…"
+    // The queue is held until the host restarts the room; prompts would only wait. The status line says the agent stopped,
+    // so this says what to do. From the terminal that is ending the room (/quit ends it for everyone) and hosting again:
+    // `multicode` offers the checkout's earlier conversations when hosting.
+    : session.agentStopped && session.connection === "connected" ? (hosting ? "/quit ends the room · run multicode again to continue" : "Waiting for the host")
     : !canPrompt ? "Following the room (view only)"
     : attachments.length ? `Say what the image${attachments.length > 1 ? "s are" : " is"} for, or press enter to send…`
     : working ? "Queue another prompt…"
@@ -771,7 +777,7 @@ export function InteractiveCli({
             ))}
             <LiveTools tools={session.room.tools} outputs={session.outputs} />
             {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} changes={offerChanges} writing={writingChanges} /> : null}
-            {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} /> : null}
+            {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} agentName={agent} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} width={width - 2} thinking={thinking} /> : null}
             {working && !decisionOpen && plan ? <Box paddingLeft={2}><Result><PlanList items={plan} width={width - 8} /></Result></Box> : null}
             <QueueTray state={session} width={width - 2} />

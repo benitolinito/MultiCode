@@ -92,12 +92,14 @@ describe("InteractiveCli", () => {
     // The command holds no secret; the token is on its own line, for the command's hidden prompt.
     const rows = frame.split("\n");
     const command = rows.findIndex((row) => row.includes("npx @benitolinito/multicode join"));
+    expect(rows[command - 1]).toContain("Invite teammates: run this, then paste the invite");
     expect(rows[command]?.trim()).toBe("npx @benitolinito/multicode join");
-    expect(rows[command + 1]).toContain("Paste this when it asks (keep it private):");
-    expect(rows[command + 2]?.trim()).toBe("TEST1-ROOM2.secret");
-    expect(frame).toContain("/invite for details");
+    expect(rows[command + 1]?.trim()).toBe("TEST1-ROOM2.secret  (keep it private)");
+    // The welcome's keys fit one line; the invite under it is how to share.
+    expect(frame).toContain("/ commands · shift+tab mode · esc stop");
+    expect(frame).not.toContain("/invite to share");
     expect(frame).not.toContain("https://multicode.party/join/");
-    expect(frame).toContain("Claude · opus · ask mode · Anthropic API key");
+    expect(frame).toContain("Claude · opus · Ask first · Anthropic\u00a0API\u00a0key");
     expect(frame).toContain("TEST1-ROOM2");
 
     instance.stdin.write("/invite");
@@ -157,12 +159,12 @@ describe("InteractiveCli", () => {
     child.emitUi({ kind: "room", message: { type: "prompt.started", prompt: { promptId: "p", participantId: "luis", participantName: "路易", text: "Fix the tests", submittedAt: "" } } });
     const footer = () => instance.lastFrame()?.split("\n").slice(-2) ?? [];
     resize(instance, 52);
-    await waitFor(() => expect(footer()[0]).toMatch(/● connected · Claude .*ask mode/));
+    await waitFor(() => expect(footer()[0]).toMatch(/● connected · Claude .*Ask first/));
     expect(footer()[1]).toMatch(/Ben · 路易 +TEST1-ROOM2/);
     expect(footer().every((line) => stringWidth(line) <= 52)).toBe(true);
     expect(instance.lastFrame()).toMatch(/Working · 路易 .*esc to stop/);
     resize(instance, 80);
-    await waitFor(() => expect(footer()[1]).toMatch(/● connected · Claude .*ask mode · Anthropic API key {2,}Ben · 路易 · TEST1-ROOM2/));
+    await waitFor(() => expect(footer()[1]).toMatch(/● connected · Claude .*Ask first · Anthropic\u00a0API\u00a0key {2,}Ben · 路易 · TEST1-ROOM2/));
     expect(instance.lastFrame()).toContain("Claude is working on 路易's prompt");
     instance.cleanup();
   });
@@ -226,6 +228,25 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("tells a guest the agent stopped and leaves the next step to the host", async () => {
+    const child = new FakeSessionProcess();
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    instance.stdin.write("3");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or token"));
+    instance.stdin.write("ABCDE-FGHIJ.secret");
+    await waitFor(() => expect(instance.lastFrame()).toContain("ABCDE-FGHIJ."));
+    instance.stdin.write("\r");
+    const me = { id: "me", name: "Grace", joinedAt: "", host: false, synced: true, capabilities: ["viewer", "prompter"] as Array<"viewer" | "prompter" | "reviewer"> };
+    child.emitUi({ kind: "room", message: { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host, me], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], agentConfig } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Ask Claude…"));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "agent.exited", exitCode: 1, signal: null } } });
+    await waitFor(() => expect(instance.lastFrame()?.split("\n").slice(-1)[0]).toContain("● Claude stopped"));
+    // Only the host can end the room and host it again, so a guest isn't told to.
+    expect(instance.lastFrame()).toContain("Waiting for the host");
+    expect(instance.lastFrame()).not.toContain("/quit ends the room");
+    instance.cleanup();
+  });
+
   it("ends the session once when the room process reports an error and then exits, and survives a failed write", async () => {
     const exits: number[] = [];
     const { child } = await startHost({ onExit: (code) => exits.push(code) });
@@ -246,6 +267,14 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("Claude exited (exit 1)"));
     expect(instance.lastFrame()).not.toContain("is working");
     expect(instance.lastFrame()).not.toContain("Queue another prompt");
+    // The room stays open with its queue held: the status line and the composer say the agent stopped, not "connected".
+    const footer = instance.lastFrame()?.split("\n").slice(-1)[0] ?? "";
+    expect(footer).toContain("● Claude stopped");
+    expect(footer).not.toContain("connected");
+    expect(instance.lastFrame()).toContain("/quit ends the room · run multicode again to continue");
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "agent.started", threadId: "t" } } });
+    await waitFor(() => expect(instance.lastFrame()?.split("\n").slice(-1)[0]).toContain("● connected"));
+    expect(instance.lastFrame()).toContain("Ask Claude…");
     instance.cleanup();
   });
 
@@ -287,7 +316,7 @@ describe("InteractiveCli", () => {
     const plan = (requestId: number) => ({ kind: "room" as const, message: { type: "agent.event" as const, event: { type: "approval.requested" as const, requestId, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode", input: { plan: "1. Store notes in JSON" } } } } });
     child.emitUi(plan(9));
     await waitFor(() => expect(instance.lastFrame()).toContain("3. Request changes…"));
-    expect(instance.lastFrame()).toContain("4. Deny and stop the turn");
+    expect(instance.lastFrame()).toContain("4. Deny and end this turn");
     expect(instance.lastFrame()).toContain("1–4 to choose");
     clock.advance();
     instance.stdin.write("3");
@@ -397,7 +426,7 @@ describe("InteractiveCli", () => {
     // A deliberate highlight move, then a short pause, decides.
     clock.advance();
     instance.stdin.write("\u001B[B");
-    await waitFor(() => expect(instance.lastFrame()).toContain("❯ 3. Deny and stop the turn"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("❯ 3. Deny and end this turn"));
     clock.advance(400);
     instance.stdin.write("\r");
     await waitFor(() => expect(lines).toEqual(["/approve 8 cancel"]));
@@ -658,6 +687,10 @@ describe("InteractiveCli", () => {
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "input.requested", requestId: "q1", toolUseId: "t1", questions: [{ id: "color", header: "Color", question: "Which color?", options, multiSelect: false, allowFreeform: false }] } } });
     await waitFor(() => expect(instance.lastFrame()).toContain("Which color?"));
     expect(instance.lastFrame()).toContain("❯ 1. Red");
+    // Titled as the sidebar titles it, with the agent's short header as a tag.
+    expect(instance.lastFrame()).toContain("Claude has a question · Color");
+    // A number answers a pick-one question, as on an approval, and the hint says so.
+    expect(instance.lastFrame()).toContain("↑↓ or 1–3 to choose");
     clock.advance();
     instance.stdin.write("\u001B[B\u001B[B");
     await waitFor(() => expect(instance.lastFrame()).toContain("❯ 3. Blue"));
@@ -864,7 +897,7 @@ describe("InteractiveCli", () => {
     };
     turn("t1", "Add the parser", host, ["a.ts"]);
     turn("t22", "Fix the docs", { id: "p2", name: "Grace" }, ["a.ts", "README.md"]);
-    await waitFor(() => expect(instance.lastFrame()).toContain("Changed 2 files"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("2 files changed"));
     instance.stdin.write("/rewind");
     await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
     instance.stdin.write("\r");
@@ -917,7 +950,7 @@ describe("InteractiveCli", () => {
     };
     turn("t1", "Explain the parser", []);
     turn("t2", "Now fix it", ["a.ts"]);
-    await waitFor(() => expect(instance.lastFrame()).toContain("Changed 1 file"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("1 file changed"));
     instance.stdin.write("/rewind");
     await waitFor(() => expect(instance.lastFrame()).toContain("Go back to before an earlier turn"));
     instance.stdin.write("\r");
@@ -973,7 +1006,7 @@ describe("InteractiveCli", () => {
     const { child, instance, lines } = await startHost();
     const text = ["diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -1,2 +1,2 @@", "-const old = 1;", "+const fresh = 2;", " same", "@@ -10,1 +10,2 @@", " ten", "+eleven", "diff --git a/b.ts b/b.ts", "--- a/b.ts", "+++ b/b.ts", "@@ -3,1 +3,1 @@", "-gone", "+here"].join("\n");
     child.emitUi({ kind: "room", message: { type: "workspace.diff", diff: { revision: "r", text, truncated: false, createdAt: "" } } });
-    await waitFor(() => expect(instance.lastFrame()).toContain("Changed 2 files"));
+    await waitFor(() => expect(instance.lastFrame()).toContain("2 files changed"));
     instance.stdin.write("/discard");
     await waitFor(() => expect(instance.lastFrame()).toContain("Discard one change the agent made"));
     instance.stdin.write("\r");
@@ -1215,7 +1248,7 @@ describe("InteractiveCli", () => {
     const { instance, lines } = await startHost();
     instance.stdin.write("\u001B[Z");
     await waitFor(() => expect(lines).toEqual(["/mode auto-edit"]));
-    expect(instance.lastFrame()).toContain("Switching to auto-edit mode");
+    expect(instance.lastFrame()).toContain("Switching the approval mode to Auto-edit");
     instance.cleanup();
   });
 

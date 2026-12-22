@@ -3,7 +3,6 @@ import { Box, Text } from "ink";
 import stringWidth from "string-width";
 import { describeSpend, describeUsage, promptCount, usageTotals, type RoomParticipant } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
-import { pasteInviteLabel } from "../room-common.js";
 import { roleName } from "@multicode/protocol/room-reducer";
 import type { TranscriptItem } from "../session-model.js";
 import { Gutter, Result, ToolLabel } from "./gutter.js";
@@ -22,10 +21,11 @@ export function AgentReply({ text, width }: { text: string; width: number }): Re
   );
 }
 
-/** The welcome box's keys: what the host and a participant most need first. */
+/** The welcome box's keys: what the host and a participant most need first, on one line. */
 const tips: Record<"host" | "join", Tip[]> = {
-  host: [["/invite", "show the invite again"], ["shift+tab", "switch the approval mode"], ["esc", "stop the agent"], ["/", "every command"]],
-  join: [["esc", "stop the agent"], ["/", "every command"], ["ctrl+c twice", "leave the room"]],
+  // The invite prints right under the box, so the host's line has no /invite: it fits 44 columns whole.
+  host: [["/", "commands"], ["shift+tab", "mode"], ["esc", "stop"]],
+  join: [["/", "commands"], ["esc", "stop"], ["ctrl+c twice", "leave"]],
 };
 
 export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptItem; width: number; afterTool: boolean }): React.JSX.Element {
@@ -44,13 +44,14 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
       );
     }
     case "invite":
+      // A room notice, not the agent's: the · of the notes above it. The command and the invite keep lines of their own,
+      // so either can be copied whole.
       return (
         <Box flexDirection="column" marginTop={1}>
-          <Box><Gutter symbol={mark} color={accent} /><Text><Text bold>Invite teammates</Text>{!item.expanded ? <Text dimColor> · /invite for details</Text> : null}</Text></Box>
+          <Box><Gutter symbol="·" dim /><Box flexGrow={1}><Text>Invite teammates<Text dimColor>: run this, then paste the invite</Text></Text></Box></Box>
           <Box flexDirection="column" paddingLeft={2}>
           <Text color={accent}>{item.command}</Text>
-          <Text dimColor>{pasteInviteLabel}</Text>
-          <Text bold>{item.invite}</Text>
+          <Text><Text bold>{item.invite}</Text><Text dimColor>  (keep it private)</Text></Text>
           {item.expanded ? <>
             <Text dimColor>In VS Code, run "MultiCode: Join Room" and paste the invite.</Text>
             <Text dimColor>Joining guide: https://multicode.party/join/</Text>
@@ -107,11 +108,14 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
     }
     case "decision": {
       const good = item.outcome === "approved" || item.outcome === "answered", expired = item.outcome === "expired";
+      // Skipping a question is a choice, not a failure: a quiet dash, not a ✗.
+      const quiet = expired || item.outcome === "skipped";
       const label = { approved: "Allowed", denied: "Denied", stopped: "Denied and stopped", answered: "Answered", skipped: "Skipped", expired: "Expired" }[item.outcome];
       return (
         <Box marginTop={1}>
-          {expired ? <Gutter symbol="○" dim /> : <Gutter symbol={good ? "✓" : "✗"} color={good ? "green" : "yellow"} />}
-          <Text><Text bold={!expired} dimColor={expired}>{label}</Text> <Text dimColor>{truncate(item.text, width - label.length - 4)}</Text></Text>
+          {quiet ? <Gutter symbol={expired ? "○" : "–"} dim /> : <Gutter symbol={good ? "✓" : "✗"} color={good ? "green" : "yellow"} />}
+          {/* "Skipped · Storage · Ada", beside "Answered Storage: Environment variable · Ada": the question, not a skipped storage. */}
+          <Text><Text bold={!quiet} dimColor={quiet}>{label}</Text><Text dimColor>{item.outcome === "skipped" ? " · " : " "}{truncate(item.text, width - label.length - 6)}</Text></Text>
         </Box>
       );
     }
@@ -120,7 +124,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
         <Box marginTop={1} flexDirection="column">
           <Box>
             <Gutter symbol={mark} />
-            <Text><Text bold>Changed {item.files.length} file{item.files.length === 1 ? "" : "s"}</Text> <Text color="green">+{item.additions}</Text> <Text color="red">−{item.deletions}</Text></Text>
+            <Text><Text bold>{item.files.length} file{item.files.length === 1 ? "" : "s"} changed</Text> <Text color="green">+{item.additions}</Text> <Text color="red">−{item.deletions}</Text></Text>
           </Box>
           <Result>
             {item.files.slice(0, 8).map((file) => (
@@ -140,7 +144,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
     case "turn":
       return (
         <Box marginTop={1}>
-          <Text dimColor>{item.status ? `✻ Turn ${item.status}` : "✻ Done"}{item.durationMs !== undefined ? ` in ${formatDuration(item.durationMs)}` : ""}</Text>
+          <Text dimColor>{item.status ? `✻ Turn ${item.status}` : "✻ Done"}{item.durationMs !== undefined && item.durationMs >= 1_000 ? ` in ${formatDuration(item.durationMs)}` : ""}</Text>
         </Box>
       );
     case "event":

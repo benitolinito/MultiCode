@@ -33,7 +33,7 @@ function Logo(): React.JSX.Element {
 
 /**
  * Claude Code's welcome box: the product and version set in the top border, the logo, what this screen is for, the
- * folder, and a few keys worth knowing. `compact`, or a terminal too narrow for the box, gets one line instead.
+ * folder, and one line of keys worth knowing. `compact`, or a terminal too narrow for the box, gets one line instead.
  */
 export function Header({ cwd, title, width, tips = [], compact }: { cwd?: string | undefined; title: string; width: number; tips?: readonly Tip[]; compact?: boolean }): React.JSX.Element {
   const folder = cwd ? directory(cwd) : undefined;
@@ -48,7 +48,6 @@ export function Header({ cwd, title, width, tips = [], compact }: { cwd?: string
   const inner = Math.min(width, boxWidth);
   const label = ` MultiCode v${productVersion} `;
   const rule = Math.max(0, inner - 5 - stringWidth(label));
-  const keyWidth = Math.max(0, ...tips.map(([key]) => stringWidth(key))) + 2;
   return (
     <Box marginY={1} flexDirection="column" width={inner}>
       <Text><Text color={accent}>╭───</Text><Text bold>{label}</Text><Text color={accent}>{"─".repeat(rule)}╮</Text></Text>
@@ -61,8 +60,9 @@ export function Header({ cwd, title, width, tips = [], compact }: { cwd?: string
           </Box>
         </Box>
         {tips.length ? (
-          <Box flexDirection="column" marginTop={1}>
-            {tips.map(([key, action]) => <Text key={key} wrap="truncate-end"><Text color={accent}>{key.padEnd(keyWidth)}</Text><Text dimColor>{action}</Text></Text>)}
+          // One line of keys, as in Claude Code; on a narrow terminal it wraps between tips, never inside one.
+          <Box flexWrap="wrap" marginTop={1}>
+            {tips.map(([key, action], index) => <Text key={key} wrap="truncate-end">{key}<Text dimColor> {action}{index < tips.length - 1 ? " · " : ""}</Text></Text>)}
           </Box>
         ) : null}
       </Box>
