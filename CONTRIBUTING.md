@@ -36,6 +36,17 @@ suite runs in jobs of its own: two shards on Linux and three each on macOS and
 Windows, balanced by `scripts/test-durations.json`. Refresh that file with
 `node scripts/test-durations.mjs` after adding or splitting a slow test file.
 
+## Preview the UI
+
+A change to the chat sidebar or the terminal UI is easier to review when you can see it. `npm run preview:ui` renders both in every state the preview tests drive (a busy room, a question, a plan, someone watching, a stopped room and more) and writes the pages to `ui-preview/`, which git ignores:
+
+```bash
+npm run preview:ui              # build the webview, capture the states, write ui-preview/index.html
+npm run preview:ui -- --serve   # the same, then serve it at http://127.0.0.1:<port>/
+```
+
+The index shows each chat state at 300px in VS Code's dark and light themes and at 460px. Each page loads the real webview bundle, so open one on its own and resize it to check another width. The terminal frames are at 100, 64 and 44 columns. The states come from `apps/vscode/src/chat-view.preview.test.ts` and `packages/cli/src/tui/app.preview.test.ts`; add a state there when your change has one. Those files are skipped in the normal test run but still compile with the code they drive.
+
 ## Run it from source
 
 The packages import each other through their compiled `dist/` output, so an edit in one package is invisible to the others until it is rebuilt. For live development, keep TypeScript watching in one terminal:
