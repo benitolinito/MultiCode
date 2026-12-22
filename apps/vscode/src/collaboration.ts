@@ -15,7 +15,7 @@ import type {
   WorkspaceDiff,
 } from "@multicode/protocol";
 import { gitDiffArgs, gitRaw, MirrorReceiver, readMirrorState, type MirroredWorkspaceState } from "@multicode/workspace";
-import { plainNotice } from "./notice.js";
+import { plainNotice, unreachableMessage } from "./notice.js";
 import { manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths, reviewChangesAction } from "./workspace-trust.js";
 
 /** What the host sends about a room handoff (see transfer.ts): only to a client that said it can take a room over. */
@@ -323,6 +323,9 @@ export class CollaborationBridge implements vscode.Disposable {
       this.notifyRoomMessage({ type: "room.error", message: hostAwayMessage(notice.waitMs) });
     } else if (notice.kind === "host-back") {
       this.mirror?.hostBack();
+    } else if (notice.kind === "unreachable") {
+      // Once the room has answered, the connection status says it. The host's own loopback address is on this machine: no network to check.
+      if (!this.roomId && !new URL(this.relayUrl).pathname.startsWith("/host-ui/")) this.notifyRoomMessage({ type: "room.error", message: unreachableMessage(this.inviteOrigin) });
     } else if (notice.kind === "error") {
       this.notifyRoomMessage({ type: "room.error", message: notice.message });
     }

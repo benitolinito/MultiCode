@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { plainNotice } from "./notice.js";
+import { plainNotice, unreachableMessage } from "./notice.js";
 
 // The pattern VS Code's notifications use to find links in a message.
 const notificationLink = /\[([^\]]+)\]\(((?:https?:\/\/|command:|file:)[^)\s]+)(?: (["'])(.+?)(\3))?\)/gi;
@@ -13,5 +13,12 @@ describe("plainNotice", () => {
 
   it("keeps ordinary text as it is", () => {
     expect(plainNotice("Session ended (code 1) [retry later]")).toBe("Session ended (code 1) [retry later]");
+  });
+});
+
+describe("unreachableMessage", () => {
+  it("names the server, without the rest of its address", () => {
+    expect(unreachableMessage("wss://relay.example.com/v3/rooms/ABCDE")).toMatch(/^Can't reach relay\.example\.com, .*Still trying/);
+    expect(unreachableMessage("ws://192.168.1.5:7337")).toContain("192.168.1.5:7337");
   });
 });

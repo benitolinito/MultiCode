@@ -6,6 +6,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 - Reloading the VS Code window right after queueing a prompt, or changing the agent's mode or a limit, no longer loses that change. On Windows, one made in the 5 seconds before the reload could be.
 - On Windows, saving a room no longer fails when an antivirus or another program is reading its file at that moment.
+- Hosting or joining a room when the relay can't be reached, as when you are offline or a firewall blocks it, now says so in the chat and keeps trying. It used to say only that the room was starting.
 
 ## 0.7.3
 

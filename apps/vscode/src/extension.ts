@@ -16,7 +16,7 @@ import { handoffExit, hostedResume, hostHandoffEvent, type HostHandoff } from ".
 import { IncomingHandoff, offerLines, type IncomingOutcome } from "./incoming-handoff.js";
 import { inviteShareText } from "./invite.js";
 import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, nodeTooOld, nodeVersion } from "./node-runtime.js";
-import { plainNotice } from "./notice.js";
+import { plainNotice, unreachableMessage } from "./notice.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
 import { RoomProcess, type RoomProcessExit, claudeCommandArguments, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
@@ -730,6 +730,8 @@ export class MultiCodeController implements vscode.Disposable {
       state.reviewerToken = event.reviewerToken;
       state.hostConnection?.reviewerInvite(event.reviewerToken);
     } else if (event.kind === "relay") {
+      // No room yet: the host is still trying to create it, and the chat would only say it is starting.
+      if (!state.ready && event.state === "reconnecting" && event.relayUrl) this.chat.handle({ type: "room.error", message: unreachableMessage(event.relayUrl) });
       if (!state.hostConnection?.relayChanged(event.state)) return;
       this.showConnection();
       if (event.state !== "connected") this.chat.handle({ type: "room.error", message: event.state === "lost" ? "The relay closed the room, so participants can't reach it." : "Participants can't reach the room; reconnecting to the relay." });

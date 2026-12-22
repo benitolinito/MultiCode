@@ -39,6 +39,8 @@ export type RoomClientNotice =
   /** `waitMs`: how long the relay keeps the room open for the host, when it says. */
   | { kind: "host-away"; waitMs?: number }
   | { kind: "host-back" }
+  /** A connection attempt ended without getting through at all. Said once until an attempt does; the client keeps trying. */
+  | { kind: "unreachable" }
   /** A relay error or close reason that reconnecting may fix. Repeats are suppressed until the next admission. */
   | { kind: "error"; message: string; code?: number };
 
@@ -82,6 +84,8 @@ export class RoomClient {
   private generation = 0;
   private receiveTail: Promise<void> = Promise.resolve();
   private lastNotice = "";
+  /** The last `unreachable` notice still stands: nothing has got through since. */
+  private saidUnreachable = false;
   private stopped = false;
   private started = false;
 
@@ -174,8 +178,11 @@ export class RoomClient {
     this.socket = socket;
     this.session = session;
 
+    let opened = false;
     socket.on("open", () => {
       if (this.socket !== socket) return;
+      opened = true;
+      this.saidUnreachable = false;
       keepAlive(socket);
       this.diagnostic("connection.opened", { room: this.code, role: this.options.hello.requestedRole });
     });
@@ -197,7 +204,7 @@ export class RoomClient {
       const disposition = closeDisposition({ code, reason });
       const fatal = disposition.kind === "fatal";
       this.diagnostic("connection.closed", { code, reason, fatal, reconnecting: !this.stopped && !fatal });
-      this.enqueue(() => this.decideClose(disposition));
+      this.enqueue(() => this.decideClose(disposition, opened));
     });
     socket.on("error", (error) => {
       if (this.socket !== socket) return;
@@ -213,11 +220,15 @@ export class RoomClient {
   }
 
   /** The socket closed and everything received before the close has been handled. A fatal control or room error may already have closed the client. */
-  private async decideClose(disposition: Disposition): Promise<void> {
+  private async decideClose(disposition: Disposition, opened: boolean): Promise<void> {
     if (this.stopped) return;
     if (disposition.kind === "fatal") {
       await this.fatal(disposition.message ?? "", disposition);
       return;
+    }
+    if (!opened && !this.saidUnreachable) {
+      this.saidUnreachable = true;
+      this.options.onNotice?.({ kind: "unreachable" });
     }
     // routine: a reconnect the host asked for (to catch up, or because a newer connection took over), not an error.
     if (disposition.kind === "reconnect" && disposition.message) this.notice({ kind: "error", message: disposition.message, ...(disposition.code !== undefined ? { code: disposition.code } : {}) });

@@ -215,8 +215,9 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
       } else if (notice.kind === "host-back") {
         emitUiEvent({ kind: "connection", state: "connected" });
         console.error(err.success("The host is back."));
-      } else {
-        // A relay error or close reason: text from the relay or host, sanitized like room messages.
+      } else if (notice.kind === "error") {
+        // A relay error or close reason: text from the relay or host, sanitized like room messages. `unreachable` needs
+        // no line: the wait for the room is already announced.
         console.error(err.error(sanitizeTerminalText(notice.message)));
       }
     },

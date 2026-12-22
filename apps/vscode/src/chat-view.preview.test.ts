@@ -14,7 +14,9 @@ vi.mock("vscode", () => ({
   env: { openExternal: () => undefined },
   window: { showErrorMessage: () => undefined },
 }));
+import { publicRelayUrl } from "@multicode/protocol/pipe";
 import { MultiCodeChatView, type ChatActions } from "./chat-view.js";
+import { unreachableMessage } from "./notice.js";
 
 const root = process.env.MULTICODE_UI_PREVIEW;
 const out = root ? root + "/chat" : "";
@@ -110,5 +112,6 @@ describe.skipIf(!out)("chat preview", () => it("captures every state", async () 
   await capture("reconnecting", (v) => { join(v); for (const m of firstTurn()) v.handle(m); v.reconnecting(); });
   await capture("plan", (v) => { join(v, { agentConfig: claudeConfig({ permissionMode: "plan" }) }); v.handle(promptStarted(p1)); v.handle(turnStarted("t1"));
     v.handle(approvalRequested("plan-1", { toolName: "ExitPlanMode", input: { plan: "## Fix the Safari session cookie\n\n1. **Move** the cookie write from `session.ts`'s client code to the server response\n2. Set `httpOnly` and `sameSite: lax`\n3. Add a regression test that fakes the ITP cap\n\nNo schema or API changes." } }, "tool")); });
+  await capture("unreachable", (v) => { v.start("join"); v.handle({ type: "room.error", message: unreachableMessage(publicRelayUrl) }); });
   await capture("error", (v) => { v.start("host"); v.fail("Claude Code is not signed in. Run claude /login, then host again."); });
 }));

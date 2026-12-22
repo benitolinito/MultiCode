@@ -162,8 +162,15 @@ export class HostedRoom implements HostEngine {
     // Waiting for the relay before the room exists reads as reconnecting, as a participant's wait for the room does.
     // Nothing else reports the end of that wait before the room is hosting, so say it here.
     let waited = false;
-    const code = saved ? saved.code : relay ? (await relay.open(() => { waited = true; deps.reporter.connection("reconnecting"); })).code : generateRoomCode();
-    if (waited) deps.reporter.connection("connected");
+    const code = saved ? saved.code : relay ? (await relay.open(() => {
+      waited = true;
+      deps.reporter.connection("reconnecting");
+      deps.reporter.status({ kind: "relay", state: "reconnecting", relayUrl });
+    })).code : generateRoomCode();
+    if (waited) {
+      deps.reporter.connection("connected");
+      deps.reporter.status({ kind: "relay", state: "connected" });
+    }
     const room = new HostedRoom(saved, options, deps, relayUrl, relay, code);
     try {
       await room.build();
