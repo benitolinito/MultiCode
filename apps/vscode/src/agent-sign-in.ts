@@ -1,7 +1,6 @@
-import { spawn } from "node:child_process";
 import * as vscode from "vscode";
 import { type AgentLoginReport, type AgentProvider, type ClaudeAuthMode, type ClaudeStatusFacts, claudeStatusFacts, parseAgentLoginReport } from "@multicode/protocol";
-import type { AgentCredentials, MultiCodeCli } from "./cli.js";
+import { type AgentCredentials, CliTimeoutError, type MultiCodeCli } from "./cli.js";
 
 /**
  * How the host's agent is signed in, and so who pays for every teammate's
@@ -199,33 +198,18 @@ export class AgentSignIn {
    * Claude.ai host runs with: the CLI removes ANTHROPIC_API_KEY,
    * ANTHROPIC_AUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in those modes too.
    */
-  private agentLogin(provider: AgentProvider, executable: string | undefined, options: { acceptPlan?: boolean; passThrough?: boolean } = {}): Promise<AgentLoginReport> {
-    return new Promise((resolve, reject) => {
-      const command = this.cli.command();
-      const args = [...command.prefixArgs, "agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : [])];
-      const child = spawn(command.executable, args, { cwd: this.workspaceDirectory(), env: this.cli.environment({ passThrough: options.passThrough ?? true }) });
-      let stdout = "";
-      let stderr = "";
-      let settled = false;
-      const finish = (callback: () => void): void => { if (settled) return; settled = true; clearTimeout(timer); callback(); };
-      const timer = setTimeout(() => finish(() => {
-        // Close the pipes too, so nothing the CLI started can keep them open, and make sure it stops.
-        child.stdout.destroy();
-        child.stderr.destroy();
-        child.kill("SIGTERM");
-        setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }, 2_000).unref();
-        reject(new Error(`MultiCode did not answer within ${Math.round(this.agentLoginTimeoutMs / 1000)}s`));
-      }), this.agentLoginTimeoutMs);
-      child.stdout.on("data", (data: Buffer) => { if (stdout.length < 64 * 1024) stdout += data.toString(); });
-      child.stderr.on("data", (data: Buffer) => { if (stderr.length < 8 * 1024) stderr += data.toString(); });
-      child.once("error", (error) => finish(() => reject(error)));
-      child.once("close", (code) => finish(() => {
-        const line = stdout.trim().split("\n").at(-1) ?? "";
-        const report = code === 0 ? parseAgentLoginReport(line, provider) : undefined;
-        if (report) { resolve(report); return; }
-        reject(new Error(agentLoginFailure(provider, stderr.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim()) || `MultiCode exited with code ${code ?? "unknown"}`));
-      }));
-    });
+  private async agentLogin(provider: AgentProvider, executable: string | undefined, options: { acceptPlan?: boolean; passThrough?: boolean } = {}): Promise<AgentLoginReport> {
+    const args = ["agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : [])];
+    let stdout: string;
+    try {
+      stdout = await this.cli.run(args, this.workspaceDirectory(), { echo: "none", credentials: { passThrough: options.passThrough ?? true }, timeoutMs: this.agentLoginTimeoutMs, maxBytes: 64 * 1024 });
+    } catch (error) {
+      if (!(error instanceof Error) || error instanceof CliTimeoutError || "code" in error) throw error;
+      throw new Error(agentLoginFailure(provider, error.message.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim()) || error.message);
+    }
+    const report = parseAgentLoginReport(stdout.trim().split("\n").at(-1) ?? "", provider);
+    if (report) return report;
+    throw new Error("MultiCode exited with code 0");
   }
 
   /** Claude's own sign-in status, read with the environment a fixed API-key or Claude.ai host runs with. */

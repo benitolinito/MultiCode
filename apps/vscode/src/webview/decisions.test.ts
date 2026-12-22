@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 
+const chatViewStyles = readFileSync(path.join(__dirname, "chat.css"), "utf8");
 const posted: unknown[] = [];
 let renderApproval: typeof import("./decisions.js").renderApproval;
 let renderInput: typeof import("./decisions.js").renderInput;
@@ -65,7 +68,6 @@ describe("renderApproval's arguments and hidden characters", () => {
 
   it("draws a command, cwd and file paths in logical order, so right-to-left letters can't swap their words", async () => {
     state.canApprove = true;
-    const { chatViewStyles } = await import("../chat-view-styles.js");
     expect(chatViewStyles).toMatch(/\.decision-logical \{ direction: ltr; unicode-bidi: bidi-override; \}/);
     const card = renderApproval(item({ command: "mv א ב", cwd: "/w/שלום", arguments: `{\n  "text": "שלום עולם"\n}`, files: [{ path: "א/ב", change: "create", content: "x" }] }), false);
     for (const selector of ["pre.decision-command:not(.decision-arguments)", ".decision-file-path"]) expect(card.querySelector(selector)?.classList.contains("decision-logical"), selector).toBe(true);
@@ -95,7 +97,6 @@ describe("renderApproval's command run options", () => {
   it("warns about a command outside the sandbox, with the shared text, and says how it runs", async () => {
     state.canApprove = true;
     const { outsideSandboxWarning } = await import("@multicode/protocol");
-    const { chatViewStyles } = await import("../chat-view-styles.js");
     expect(chatViewStyles).toContain(".decision-danger {");
     const runNotes = ["Runs in the background: it keeps running while the agent carries on.", "Time limit: 10 min"];
     const card = renderApproval(item({ outsideSandbox: true, runNotes }), false);
@@ -114,7 +115,6 @@ describe("renderApproval's command run options", () => {
 describe("renderApproval's permission requests", () => {
   it("lists every permission on its own wrapped line, in logical order, instead of one cut summary", async () => {
     state.canApprove = true;
-    const { chatViewStyles } = await import("../chat-view-styles.js");
     expect(chatViewStyles).toMatch(/\.decision-permissions li \{ white-space: pre-wrap; overflow-wrap: anywhere; \}/);
     const permissions = ["Network access", "Write: /w/.git/hooks", "Read: /w/a very long folder name/".padEnd(300, "x"), "Write: /w/שלום/last"];
     const card = renderApproval(item({ approvalKind: "item/permissions/requestApproval", kind: "permissions", heading: "Allow Codex more access?", title: "Allow Codex more access?", command: undefined, permissions, summary: permissions.join("; ") }), false);

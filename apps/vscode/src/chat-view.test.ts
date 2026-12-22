@@ -71,6 +71,26 @@ describe("MultiCodeChatView", () => {
     expect(html).toContain('data-logo="vscode-webview:/media/multicode-square.svg"');
   });
 
+  it("styles the page from its stylesheet alone, with no inline styles allowed", () => {
+    const fakeView = { webview: { cspSource: "vscode-webview:", html: "", options: {} as unknown, asWebviewUri: (uri: unknown) => `vscode-webview:/${String(uri)}`, onDidReceiveMessage: () => ({ dispose: () => undefined }), postMessage: () => Promise.resolve(true) }, onDidDispose: () => ({ dispose: () => undefined }) };
+    new MultiCodeChatView({} as never, actions).resolveWebviewView(fakeView as never);
+    const html = fakeView.webview.html;
+    const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html)?.[1] ?? "";
+    expect(csp.split("; ").find((directive) => directive.startsWith("style-src"))).toBe("style-src vscode-webview:");
+    expect(html).toContain('<link rel="stylesheet" href="vscode-webview:/dist/webview/chat.css">');
+    expect(html).not.toMatch(/<style|\sstyle=/);
+    // The webview reads only the bundle's folder and the logo's.
+    expect(fakeView.webview.options).toEqual({ enableScripts: true, localResourceRoots: ["dist/webview", "media"] });
+  });
+
+  it("writes the header's icons with the webview's own markup", async () => {
+    const { iconMarkup } = await import("./webview/icons.js");
+    const view = new MultiCodeChatView({} as never, actions);
+    const html = (view as unknown as { html(webview: { cspSource: string; asWebviewUri(uri: unknown): string }): string }).html({ cspSource: "vscode-webview:", asWebviewUri: String });
+    for (const name of ["back", "invite", "more", "search", "logs", "stop", "up", "down", "x", "mention", "slash", "gauge", "send"]) expect(html, name).toContain(iconMarkup(name));
+    expect(iconMarkup("stop")).toContain('<rect x="4.5" y="4.5" width="7" height="7" rx="1.25"/>');
+  });
+
   it("opens scheme-less workspace links in the editor and web links externally", async () => {
     const opened: string[] = [];
     const view = new MultiCodeChatView({} as never, { ...actions, openWorkspaceFile: (reference) => { opened.push(reference); } });
@@ -81,6 +101,42 @@ describe("MultiCodeChatView", () => {
     await receive({ type: "openLink", href: "https://example.com" });
     expect(opened).toEqual(["src/view.ts#L12C4", "/repo/src/view.ts:8", "package.json:12"]);
     expect(vscodeMock.openExternal).toHaveBeenCalledWith({ value: "https://example.com" });
+  });
+
+  it("ignores webview fields of the wrong type instead of failing on them", async () => {
+    const calls: unknown[][] = [];
+    const record = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
+    const view = new MultiCodeChatView({} as never, {
+      ...actions, join: record("join"), undoTurn: record("undoTurn"), rewindTurn: record("rewindTurn"), rewindToPrompt: record("rewindToPrompt"),
+      revertFile: record("revertFile"), acceptFile: record("acceptFile"), openChangedFile: record("openChangedFile"), answer: record("answer"),
+      submit: record("submit"), updateAgentSettings: record("updateAgentSettings"), updateQueuedPrompt: record("updateQueuedPrompt"),
+      removeQueuedPrompt: record("removeQueuedPrompt"), steerQueuedPrompt: record("steerQueuedPrompt"),
+    });
+    const receive = (view as unknown as { receive(message: unknown): Promise<void> }).receive.bind(view);
+    vscodeMock.showErrorMessage.mockClear();
+    for (const message of [
+      { type: "join", token: 42 }, { type: "undoTurn", turnId: 7 }, { type: "rewindTurn", turnId: { id: "t" } }, { type: "rewindToPrompt", promptId: ["p"] },
+      { type: "revertFile", file: 1 }, { type: "acceptFile", file: true }, { type: "openChangedFile", file: {} }, { type: "openLink", href: 5 },
+      { type: "input", requestId: 3, answers: null }, { type: "submit", text: 9 }, { type: "agentSettings", model: 1, effort: "high" },
+      { type: "queueUpdate", promptId: 2, text: "x" }, { type: "queueRemove", promptId: 2 }, { type: "queueSteer", promptId: false },
+    ]) await receive(message);
+    expect(vscodeMock.showErrorMessage).not.toHaveBeenCalled();
+    expect(calls).toEqual([["join", undefined]]);
+  });
+
+  it("still passes well-formed webview fields on, trimmed where they were before", async () => {
+    const calls: unknown[][] = [];
+    const record = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
+    const view = new MultiCodeChatView({} as never, { ...actions, join: record("join"), undoTurn: record("undoTurn"), rewindToPrompt: record("rewindToPrompt"), submit: record("submit"), updateQueuedPrompt: record("updateQueuedPrompt") });
+    const receive = (view as unknown as { receive(message: unknown): Promise<void> }).receive.bind(view);
+    await receive({ type: "join", token: "  abc.def  " });
+    await receive({ type: "join", token: "   " });
+    await receive({ type: "undoTurn", turnId: "turn-1" });
+    await receive({ type: "undoTurn", turnId: "" });
+    await receive({ type: "rewindToPrompt", promptId: "p1" });
+    await receive({ type: "submit", text: " fix it ", model: " gpt ", effort: "" });
+    await receive({ type: "queueUpdate", promptId: " q1 ", text: "later", effort: "high" });
+    expect(calls).toEqual([["join", "abc.def"], ["join", undefined], ["undoTurn", "turn-1"], ["rewindToPrompt", "p1"], ["submit", "fix it", { model: "gpt" }], ["updateQueuedPrompt", "q1", "later", { effort: "high" }]]);
   });
 
   it("forwards the acknowledgement for a request the user couldn't see all of, only on an accept", async () => {

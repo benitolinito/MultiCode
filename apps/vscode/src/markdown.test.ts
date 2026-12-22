@@ -13,6 +13,15 @@ describe("renderChatMarkdown", () => {
     expect(html).toContain('<span class="tok-constant">true</span>');
   });
 
+  it("aligns table columns with classes, not style attributes the page's CSP refuses", () => {
+    const html = renderChatMarkdown("| a | b | c | d |\n|:--|:-:|--:|---|\n| 1 | 2 | 3 | 4 |");
+    expect(html).not.toContain("style=");
+    expect(html).toContain('<th class="align-left">a</th>');
+    expect(html).toContain('<td class="align-center">2</td>');
+    expect(html).toContain('<td class="align-right">3</td>');
+    expect(html).toContain("<td>4</td>");
+  });
+
   it("does not activate raw HTML or unsafe links", () => {
     const html = renderChatMarkdown('<script>alert(1)</script>\n\n[open](javascript:alert(1))');
 

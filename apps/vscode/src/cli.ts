@@ -86,6 +86,22 @@ async function workspaceSettingsFiles(): Promise<string[]> {
   }));
 }
 
+/** A CLI command that did not finish in time. It has been stopped. */
+export class CliTimeoutError extends Error {
+  override name = "CliTimeoutError";
+}
+
+export interface RunOptions {
+  /** What goes to the MultiCode channel: all output (the default), stderr only, or nothing. */
+  echo?: "all" | "stderr" | "none";
+  /** The credentials for the command's environment, as environment() takes them. */
+  credentials?: AgentCredentials;
+  /** Stop the command, rejecting with CliTimeoutError, when it has not finished by then. No limit when unset. */
+  timeoutMs?: number;
+  /** The most of each stream kept, in bytes; more stdout stops the command. No limit when unset. */
+  maxBytes?: number;
+}
+
 export class MultiCodeCli {
   /**
    * `hostControlPaths` are directories no agent may use, such as the
@@ -131,16 +147,45 @@ export class MultiCodeCli {
     return { program: configured, prefixArgs: [] };
   }
 
-  /** Run a short CLI command, echoing its output to the MultiCode channel (stderr only, without `echo`). Resolves with stdout; rejects with the error text. */
-  run(args: string[], cwd: string, { echo = true }: { echo?: boolean } = {}): Promise<string> {
+  /**
+   * Run a short CLI command. Resolves with stdout; rejects with the error text, or with CliTimeoutError once
+   * `timeoutMs` has passed and the command has been stopped. Output is echoed to the MultiCode channel: all of it by
+   * default, stderr only, or none. Only the first `maxBytes` of each stream are kept, and more stdout than that
+   * stops the command, since its answer would be cut short.
+   */
+  run(args: string[], cwd: string, { echo = "all", credentials, timeoutMs, maxBytes = Infinity }: RunOptions = {}): Promise<string> {
     return new Promise((resolve, reject) => {
       const command = this.command();
-      const child = spawn(command.executable, [...command.prefixArgs, ...args], { cwd, env: this.environment() });
+      const child = spawn(command.executable, [...command.prefixArgs, ...args], { cwd, env: this.environment(credentials) });
       let stdout = ""; let stderr = "";
-      child.stdout.on("data", (data: Buffer) => { const text = data.toString(); stdout += text; if (echo) this.output.append(text); });
-      child.stderr.on("data", (data: Buffer) => { const text = data.toString(); stderr += text; this.output.append(text); });
-      child.once("error", reject);
-      child.once("close", (code) => code === 0 ? resolve(stdout) : reject(new Error((stderr || stdout || `MultiCode exited with code ${code ?? "unknown"}`).trim())));
+      let stdoutBytes = 0; let stderrBytes = 0;
+      let settled = false;
+      const finish = (callback: () => void): void => { if (settled) return; settled = true; clearTimeout(timer); callback(); };
+      const stop = (error: Error): void => finish(() => {
+        // Close the pipes too, so nothing the CLI started can keep them open, and make sure it stops.
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.kill("SIGTERM");
+        setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }, 2_000).unref();
+        reject(error);
+      });
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => stop(new CliTimeoutError(`MultiCode did not answer within ${Math.round(timeoutMs / 1000)}s`)), timeoutMs);
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (text: string) => {
+        if (echo === "all") this.output.append(text);
+        stdoutBytes += Buffer.byteLength(text);
+        if (stdoutBytes > maxBytes) { stop(new Error(`MultiCode printed more than ${maxBytes} bytes`)); return; }
+        stdout += text;
+      });
+      child.stderr.on("data", (text: string) => {
+        if (echo !== "none") this.output.append(text);
+        if (stderrBytes >= maxBytes) return;
+        const kept = Buffer.byteLength(text) <= maxBytes - stderrBytes ? text : Buffer.from(text).subarray(0, maxBytes - stderrBytes).toString();
+        stderr += kept; stderrBytes += Buffer.byteLength(kept);
+      });
+      child.once("error", (error) => finish(() => reject(error)));
+      child.once("close", (code) => finish(() => code === 0 ? resolve(stdout) : reject(new Error((stderr || stdout || `MultiCode exited with code ${code ?? "unknown"}`).trim()))));
     });
   }
 

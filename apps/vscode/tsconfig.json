@@ -14,5 +14,7 @@
     { "path": "../../packages/workspace" }
   ],
   "include": ["src/**/*.ts"],
-  "exclude": ["src/webview/**"]
+  "exclude": ["src/webview/**"],
+  // Pure data the page header shares with the webview; the rest of src/webview has its own DOM program.
+  "files": ["src/webview/icons.ts"]
 }

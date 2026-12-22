@@ -715,7 +715,7 @@ describe("HostedRoom", () => {
     }
   });
 
-  it("(relay wait) reports waiting for an unavailable relay to create the room as reconnecting, and no relay status", { timeout: 20_000 }, async () => {
+  it("(relay wait) reports waiting for an unavailable relay to create the room as reconnecting until it answers, and no relay status", { timeout: 20_000 }, async () => {
     await freshRepo();
     const proxy = await cuttableProxy(relayUrl);
     try {
@@ -724,7 +724,7 @@ describe("HostedRoom", () => {
       await vi.waitFor(() => expect(connections).toEqual(["reconnecting"]), { timeout: 5_000 });
       proxy.restore();
       await opening;
-      expect(connections).toEqual(["reconnecting"]);
+      expect(connections).toEqual(["reconnecting", "connected"]);
       // VS Code's relay status is about a room that exists; there was none yet.
       expect(statuses.filter((event) => event.kind === "relay")).toEqual([]);
     } finally {
