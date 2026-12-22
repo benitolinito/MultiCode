@@ -336,7 +336,7 @@ export interface MirrorCheckoutLimits { maxEntries: number; maxBytes: number; ma
  * objects expand to, and the path cap 64 MiB, more than twice what the paths
  * of a repository of 250,000 files usually add up to.
  */
-export const mirrorCheckoutLimits: Readonly<Required<MirrorCheckoutLimits>> = Object.freeze({ maxEntries: 250_000, maxBytes: 32 * maxCheckpointBytes, maxPackBytes: 32 * maxCheckpointBytes, maxPathBytes: 64 * 1024 * 1024 });
+const mirrorCheckoutLimits: Readonly<Required<MirrorCheckoutLimits>> = Object.freeze({ maxEntries: 250_000, maxBytes: 32 * maxCheckpointBytes, maxPackBytes: 32 * maxCheckpointBytes, maxPathBytes: 64 * 1024 * 1024 });
 
 /** Thrown, before anything is checked out, when a received checkpoint's tree, or its base's tree, exceeds the mirror's checkout limits. */
 export class MirrorCheckoutTooLargeError extends Error {

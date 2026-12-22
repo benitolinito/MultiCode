@@ -5,13 +5,13 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 /**
  * Small files that spend most of their time waiting on a local Cloudflare
- * Worker (its startup, close handshakes, a stalled reader, a hibernation idle)
- * rather than on the CPU. CI has no results cache, so vitest orders files by
- * size, largest first, and would start these last, after every CPU-bound file,
- * where they add their whole duration to the run. Started first, they overlap
- * with the rest.
+ * Worker (its startup, close handshakes, a stalled reader, a hibernation idle,
+ * a room outliving its network claim) rather than on the CPU. CI has no
+ * results cache, so vitest orders files by size, largest first, and would
+ * start these last, after every CPU-bound file, where they add their whole
+ * duration to the run. Started first, they overlap with the rest.
  */
-const waitBoundFiles = ["apps/relay-worker/test/worker.test.ts", "apps/relay-worker/test/hibernation.test.ts"];
+const waitBoundFiles = ["apps/relay-worker/test/worker.test.ts", "apps/relay-worker/test/hibernation.test.ts", "apps/relay-worker/test/network.test.ts"];
 
 /**
  * How long each test file took on each CI platform, in ms (scripts/test-durations.json, written by

@@ -57,6 +57,8 @@ interface WorkerOptions {
   hostResumeWindowMs?: number;
   maxRoomsPerIp?: number;
   maxParticipantsPerRoom?: number;
+  /** Worker only: how long a network keeps a room's claim that nobody refreshes (`NETWORK_CLAIM_MS`). */
+  networkClaimMs?: number;
 }
 
 export interface TestWorker {
@@ -90,6 +92,7 @@ export async function startWorker(options: WorkerOptions = {}): Promise<TestWork
     MAX_ROOMS_PER_IP: options.maxRoomsPerIp,
     MAX_PARTICIPANTS_PER_ROOM: options.maxParticipantsPerRoom,
     HOST_RESUME_WINDOW_MS: options.hostResumeWindowMs,
+    NETWORK_CLAIM_MS: options.networkClaimMs,
   };
   // --inspector-port 0: the devtools socket gets a port from the OS. wrangler's default probes 9229 and
   // takes it if free, so two Workers starting at once (the Worker suite's files run in parallel) both

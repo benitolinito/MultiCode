@@ -207,7 +207,7 @@ export function openFrame(key: Buffer, bytes: Uint8Array): SessionFrame {
 }
 
 /** Accepts each channel's counter only if it is higher than any seen before. */
-export class ReplayGuard {
+class ReplayGuard {
   private readonly last = new Map<string, number>();
   accept(channel: string, n: number): boolean {
     if (n <= (this.last.get(channel) ?? 0)) return false;
@@ -330,7 +330,7 @@ export function reviewerChannelKey(credential: ReviewerCredential, challenge: st
 }
 
 /** Whether `hello` proves the v1 reviewer invite. It must also carry a verified rejoin key. */
-export function verifyReviewerProof(hello: SessionHello, credential: ReviewerCredential): boolean {
+function verifyReviewerProof(hello: SessionHello, credential: ReviewerCredential): boolean {
   const rejoinKey = verifiedRejoinKey(hello);
   if (!hello.reviewer || "v" in hello.reviewer || !rejoinKey) return false;
   const expected = Buffer.from(reviewerProof(credential, hello.challenge, hello.sid, rejoinKey, hello.name), "base64url");
@@ -379,7 +379,7 @@ export function newReviewerInvite(createdAt = new Date()): { segment: string; ke
 /** The host's X25519 key for one challenge. Its public half travels as `SessionChallenge.reviewerDh`. */
 export interface ReviewerExchange { publicKey: string; privateKey: KeyObject }
 
-export function newReviewerExchange(): ReviewerExchange {
+function newReviewerExchange(): ReviewerExchange {
   const { privateKey } = generateKeyPairSync("x25519");
   return { privateKey, publicKey: rawPublicKey(privateKey) };
 }

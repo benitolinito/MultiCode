@@ -7,8 +7,9 @@
  * connection are recorded in arrival order, so the record is one global
  * timeline across every connection.
  */
-import WebSocket, { WebSocketServer, type RawData } from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { maxPipeFrameBytes } from "@multicode/protocol";
+import { rawBytes } from "@multicode/protocol/node";
 
 /** `up` travels toward the relay, `down` toward the host or participant. */
 export type ProxyDirection = "up" | "down";
@@ -26,12 +27,6 @@ interface RecordingProxy {
   url: string;
   events: ProxyEvent[];
   close(): Promise<void>;
-}
-
-function bytesOf(data: RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data;
-  if (Array.isArray(data)) return Buffer.concat(data);
-  return Buffer.from(data);
 }
 
 /** Codes that may be sent in a close frame; 1005 and 1006 only describe what happened. */
@@ -70,7 +65,7 @@ export async function startRecordingProxy(relayUrl: string): Promise<RecordingPr
     };
 
     downstream.on("message", (raw, binary) => {
-      const data = bytesOf(raw);
+      const data = rawBytes(raw);
       record("up", data, binary);
       if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary });
       else pending.push({ data, binary });
@@ -79,7 +74,7 @@ export async function startRecordingProxy(relayUrl: string): Promise<RecordingPr
       for (const { data, binary } of pending.splice(0)) upstream.send(data, { binary });
     });
     upstream.on("message", (raw, binary) => {
-      const data = bytesOf(raw);
+      const data = rawBytes(raw);
       record("down", data, binary);
       if (downstream.readyState === WebSocket.OPEN) downstream.send(data, { binary });
     });

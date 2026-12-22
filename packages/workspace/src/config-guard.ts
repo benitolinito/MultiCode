@@ -24,7 +24,7 @@ const riskyKeyPatterns: readonly RegExp[] = [
   /^lfs\./,
 ];
 
-export function isRiskyGitConfigKey(key: string): boolean {
+function isRiskyGitConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
   return riskyKeyPatterns.some((pattern) => pattern.test(lower));
 }

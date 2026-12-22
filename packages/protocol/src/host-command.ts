@@ -47,7 +47,7 @@ export const agentInputAnswersSchema = z.record(z.string().min(1).max(512), z.un
   z.array(z.string().max(1_000)).max(20),
 ]));
 /** The capabilities a host may grant or revoke; `host` is never one of them. */
-export const grantableCapabilitySchema = z.enum(["viewer", "prompter", "reviewer"]);
+const grantableCapabilitySchema = z.enum(["viewer", "prompter", "reviewer"]);
 export type GrantableCapability = z.infer<typeof grantableCapabilitySchema>;
 
 /** A host fills a missing undo-turn id with its most recent turn. */

@@ -16,7 +16,7 @@ import type { AgentEvent, RoomServerMessage, TranscriptEntry } from "./index.js"
  * nothing is stripped or reordered and decision digests stay the same.
  */
 
-export const workspaceCheckpointSchema = z.object({
+const workspaceCheckpointSchema = z.object({
   sequence: z.number().int().positive(),
   baseCommit: z.string().min(1).max(128),
   commit: z.string().min(1).max(128),

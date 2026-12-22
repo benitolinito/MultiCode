@@ -19,6 +19,7 @@ import {
   type RoomServerMessage,
 } from "@multicode/protocol";
 import { closeCode, closeDisposition, controlDisposition, type Disposition } from "@multicode/protocol/pipe";
+import { rawBytes } from "@multicode/protocol/node";
 import WebSocket from "ws";
 
 /**
@@ -376,10 +377,4 @@ function parseControl(raw: string): ParticipantControl | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function rawBytes(data: WebSocket.RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data;
-  if (Array.isArray(data)) return Buffer.concat(data);
-  return Buffer.from(data);
 }

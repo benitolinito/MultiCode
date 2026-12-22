@@ -19,7 +19,7 @@ export interface AlertContext {
 }
 
 /** Waits shorter than this are not worth interrupting someone for. */
-export const alertDelayMs = 15_000;
+const alertDelayMs = 15_000;
 
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const preview = (text: string, max = 80) => {

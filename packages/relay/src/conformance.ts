@@ -948,6 +948,53 @@ export function relayConformance(start: StartRelay): void {
     expect(decodePipeData(await host.binary())).toEqual({ op: pipeOp.direct, conn: bobConn, payload: bytes(4) });
   });
 
+  it("refuses a participant's text frame as text before its size, whatever its size", async () => {
+    // One check order on every relay (`participantFrameRefusal`): the Worker used to check the size first, and closed
+    // a text frame this large as too large, so the client reconnected instead of being told it is broken.
+    const { open, host: createHost } = await relay();
+    const { host, created } = await createHost();
+    const alice = await open(`/v3/rooms/${created.code}`);
+    const aliceConn = await openConn(host);
+    alice.socket.send("x".repeat(maxSealedPayloadBytes + 1));
+    expect(await alice.control("error")).toEqual({ t: "error", message: "Room messages must be binary", fatal: true, code: closeCode.binaryOnly });
+    expect(await alice.closed).toEqual({ code: closeCode.binaryOnly, reason: "Room messages must be binary" });
+    await expectOldClientsUnchanged(alice, "binary");
+    expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: aliceConn });
+  });
+
+  it("closes a participant that sends more than any frame may carry, and keeps the room", async () => {
+    // Over `maxPipeFrameBytes` the relay's own check never runs on the Node relay: `ws` refuses the frame first, with
+    // 1009 and no reason. The Worker runtime takes larger frames, so the Worker's check closes it as too large. Both
+    // closes reconnect old and new clients alike.
+    const { open, host: createHost } = await relay();
+    const { host, created } = await createHost();
+    const alice = await open(`/v3/rooms/${created.code}`);
+    const aliceConn = await openConn(host);
+    alice.socket.send(new Uint8Array(maxPipeFrameBytes + 1));
+    expect([{ code: 1009, reason: "" }, { code: closeCode.tooLarge, reason: "Message is too large" }]).toContainEqual(await alice.closed);
+    expect(errors(alice)).toEqual([]);
+    expect(await host.control<Extract<RelayControl, { t: "close" }>>("close")).toEqual({ t: "close", conn: aliceConn });
+    const bob = await open(`/v3/rooms/${created.code}`);
+    const bobConn = await openConn(host);
+    bob.socket.send(bytes(6));
+    expect(decodePipeData(await host.binary())).toEqual({ op: pipeOp.direct, conn: bobConn, payload: bytes(6) });
+  });
+
+  it("lets a host connection that names a room only resume it, even when the name is not a room code", async () => {
+    // The Worker used to treat a malformed `?room=` as no room at all, and created a room for it.
+    const { open, host: createHost } = await relay();
+    const { created } = await createHost();
+    for (const query of ["?room=not-a-code", "?room=", `?room=${created.code.slice(0, 5)}`]) {
+      const creator = await open(`/v3/host${query}`);
+      creator.send({ t: "create" });
+      expect(await creator.control("error"), query).toEqual({ t: "error", message: "Could not create the room; try again", fatal: true, code: closeCode.busy });
+      expect((await creator.closed).code, query).toBe(closeCode.busy);
+      const resumer = await open(`/v3/host${query}`);
+      resumer.send({ t: "resume", code: query.slice("?room=".length), resumeToken: created.resumeToken });
+      expect(await resumer.control("error"), query).toEqual({ t: "error", message: "This room has closed or the resume credentials are invalid", fatal: true, code: closeCode.notFound });
+    }
+  });
+
   it("refuses a JSON null from a host and keeps serving rooms", async () => {
     const { open, host: createHost } = await relay();
     const hello = await open("/v3/host");

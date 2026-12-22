@@ -29,7 +29,7 @@ export const hostControlPathsVariable = "MULTICODE_HOST_CONTROL_PATHS";
 /** The longest `error` event message; a longer error is cut to this. */
 export const sessionErrorMaxLength = 1_000;
 
-export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
+const sessionStatusEventSchema = z.discriminatedUnion("kind", [
   /** Host: the checkout the agent works in, and the session id `multicode` subcommands take. */
   z.object({ kind: z.literal("workspace"), path: z.string().min(1), sessionId: z.string().min(1) }),
   /**
