@@ -136,8 +136,10 @@ ${chat}
 <h2>Terminal UI</h2><ul>${terminal}</ul>`;
 }
 
-function run(command, args, env = {}) {
-  const result = spawnSync(command, args, { cwd: root, stdio: "inherit", env: { ...process.env, ...env }, shell: process.platform === "win32" });
+export function run(command, args, env = {}) {
+  // Only npm needs a shell on Windows, where it is a .cmd; through one, node's own path would split at the space in "C:\Program Files".
+  const shell = process.platform === "win32" && command === "npm";
+  const result = spawnSync(command, args, { cwd: root, stdio: "inherit", env: { ...process.env, ...env }, shell });
   if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed`);
 }
 
