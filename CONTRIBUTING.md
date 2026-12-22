@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, fixes, docs and tests are all welcome. For a la
 
 ## Report a security problem privately
 
-Don't describe a vulnerability in a public issue. [Ask for a private contact](https://github.com/benitolinito/MultiCode/issues/new?template=private_contact.yml) instead, with no details, and the maintainer will reply to arrange a private way to share them. Never post a full room token in an issue, a log or a screenshot. Anyone who has one can join that room.
+Don't describe a vulnerability in a public issue. [Report it privately](https://github.com/benitolinito/MultiCode/security/advisories/new) instead: only you and the maintainers can see the report. If that form does not work for you, [ask for a private contact](https://github.com/benitolinito/MultiCode/issues/new?template=private_contact.yml), with no details. Never post a full room token in an issue, a log or a screenshot. Anyone who has one can join that room.
 
 ## Set up
 

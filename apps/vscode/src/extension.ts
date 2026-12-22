@@ -21,7 +21,7 @@ import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publish
 import { RoomActions, type ActionResult } from "./room-actions.js";
 import { RoomProcess, type RoomProcessExit, claudeCommandArguments, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
-import { shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
+import { samePath, shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
 import { parseInvite, publicRelayUrl, validDisplayName } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, RoomAlert, SessionStatusEvent, TransferOffer } from "@multicode/protocol";
@@ -63,7 +63,6 @@ const mirrorTrustNoticeKey = "multicode.mirrorTrustNoticeShown";
 /** How long `multicode conversations` may take before Host gives up on it. */
 const conversationsTimeoutMs = 15_000;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
-const samePath = (left: string, right: string) => process.platform === "win32" ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase() : path.resolve(left) === path.resolve(right);
 
 export class MultiCodeController implements vscode.Disposable {
   readonly output = vscode.window.createOutputChannel("MultiCode");
@@ -825,7 +824,7 @@ export class MultiCodeController implements vscode.Disposable {
   private async workspaceSynchronized(workspace: SynchronizedWorkspace): Promise<void> {
     const state = this.state;
     if (state.mode !== "join") return;
-    if (state.workspace && path.resolve(state.workspace) !== path.resolve(workspace.root)) await this.handoffs.forget(state.workspace);
+    if (state.workspace && !samePath(state.workspace, workspace.root)) await this.handoffs.forget(state.workspace);
     Object.assign(state, { workspace: workspace.root, sessionId: workspace.roomId, ready: true } satisfies Partial<RoomSessionState>);
     await this.persistHandoff();
     this.setStatus(`$(check) MultiCode: synced ${workspace.commit.slice(0, 8)}`, `Shared workspace synchronized at version ${workspace.sequence}${workspace.controlFilesNote ? `\n${workspace.controlFilesNote}` : ""}`);
@@ -934,7 +933,7 @@ export class MultiCodeController implements vscode.Disposable {
   private async ensureDirectWorkspace(directory: string): Promise<string | undefined> {
     const managed = await inspectManagedRoomWorktree(directory).catch(() => null);
     const original = managed?.repositoryRoot ?? directory;
-    if (path.resolve(original) === path.resolve(directory)) return original;
+    if (samePath(original, directory)) return original;
     if (managed?.version === 2) {
       try {
         await this.cli.run(["cleanup", managed.roomId, "--force"], original);

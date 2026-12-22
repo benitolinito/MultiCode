@@ -214,6 +214,27 @@ describe("HandoffStore", () => {
     expect(stored[workspaceHandoffId(host.workspace)]).toMatchObject({ mode: "host", roomLabel: "Hq7vR2mXk9P", relay: "wss://relay.example.test" });
   });
 
+  it("on Windows finds a join saved as C:\\… from the c:\\… VS Code opens it as, and keeps one record for both", async () => {
+    const state = new FakeMemento();
+    const secrets = new FakeSecrets();
+    const store = new HandoffStore(state, secrets, "win32");
+    const [saved, opened] = ["C:\\Users\\ada\\mirrors\\workspace", "c:\\Users\\ada\\mirrors\\workspace"];
+    await store.persist(input(saved, "join"));
+    expect(await store.get(opened)).toEqual({ handoff: expect.objectContaining({ mode: "join", workspace: saved }), token: input(saved, "join").token });
+    await store.setProvider(opened, "claude");
+    expect((await store.get(saved))?.handoff.provider).toBe("claude");
+    await store.persist(input(opened, "join", 2));
+    expect(Object.keys(store.all())).toHaveLength(1);
+    expect(secrets.values.size).toBe(1);
+    await store.forget(saved);
+    expect(store.all()).toEqual({});
+    expect(secrets.values.size).toBe(0);
+    // Elsewhere case matters.
+    const linux = new HandoffStore(new FakeMemento(), new FakeSecrets(), "linux");
+    await linux.persist(input("/home/ada/Demo", "join"));
+    expect(await linux.get("/home/ada/demo")).toBeUndefined();
+  });
+
   it("a host persist stores no secret and removes one an older version stored", async () => {
     const { secrets, store } = setup();
     secrets.values.set(workspaceHandoffSecretKey(host.workspace), "stale.reviewer.token");

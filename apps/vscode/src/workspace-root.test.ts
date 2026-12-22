@@ -16,4 +16,9 @@ describe("shouldOpenAsSoleWorkspaceRoot", () => {
       "/rooms/one/workspace",
     )).toBe(true);
   });
+
+  it("on Windows knows the folder it opened by either spelling of the drive letter", () => {
+    expect(shouldOpenAsSoleWorkspaceRoot(["c:\\mirrors\\workspace"], "C:\\mirrors\\workspace", "win32")).toBe(false);
+    expect(shouldOpenAsSoleWorkspaceRoot(["/mirrors/Workspace"], "/mirrors/workspace", "linux")).toBe(true);
+  });
 });

@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { samePath } from "./workspace-root.js";
 
 /** globalState key holding `Record<workspaceHandoffId, WorkspaceHandoff>`. */
 export const workspaceHandoffsKey = "multicode.workspace-handoffs.v1";
@@ -161,43 +162,59 @@ interface HandoffSecrets { get(key: string): PromiseLike<string | undefined>; st
 
 /** Every read and write of the handoffs, validated on read whatever an older or newer extension wrote. */
 export class HandoffStore {
-  constructor(private readonly state: HandoffState, private readonly secrets: HandoffSecrets) {}
+  constructor(private readonly state: HandoffState, private readonly secrets: HandoffSecrets, private readonly platform: NodeJS.Platform = process.platform) {}
 
   all(): Record<string, WorkspaceHandoff> {
     return readWorkspaceHandoffs(this.state.get(workspaceHandoffsKey));
   }
 
+  /**
+   * The spellings of `workspace` that have a record, the most recent first. A record's ID hashes the path as it was
+   * spelled, and on Windows a room's mirror is saved as C:\… but looked up as the c:\… VS Code opens it as.
+   */
+  private spellings(workspace: string): WorkspaceHandoff[] {
+    return Object.entries(this.all())
+      .filter(([id, handoff]) => id === workspaceHandoffId(handoff.workspace) && samePath(handoff.workspace, workspace, this.platform))
+      .map(([, handoff]) => handoff)
+      .sort((left, right) => right.updatedAt - left.updatedAt);
+  }
+
   /** This workspace's handoff and, for a join, its token. Host mode never reads a secret: resuming needs only roomLabel. */
   async get(workspace: string): Promise<{ handoff: WorkspaceHandoff; token?: string | undefined } | undefined> {
-    const handoff = this.all()[workspaceHandoffId(workspace)];
-    if (!handoff || path.resolve(handoff.workspace) !== path.resolve(workspace)) return undefined;
-    return handoff.mode === "host" ? { handoff } : { handoff, token: await this.secrets.get(workspaceHandoffSecretKey(workspace)) };
+    const [handoff] = this.spellings(workspace);
+    if (!handoff) return undefined;
+    return handoff.mode === "host" ? { handoff } : { handoff, token: await this.secrets.get(workspaceHandoffSecretKey(handoff.workspace)) };
   }
 
   /** A join keeps its token; a host keeps none, and deletes the reviewer-granting one older versions stored and never read. */
   async persist(input: WorkspaceHandoffInput): Promise<void> {
     const handoff = buildWorkspaceHandoff(input);
     const secretKey = workspaceHandoffSecretKey(input.workspace);
+    // One record per workspace: an older one under another spelling would otherwise outlive this one.
+    for (const { workspace } of this.spellings(input.workspace)) if (workspaceHandoffId(workspace) !== workspaceHandoffId(input.workspace)) await this.remove(workspace);
     if (handoff.mode === "join" && input.token) await this.secrets.store(secretKey, input.token);
     else await this.secrets.delete(secretKey);
     await this.state.update(workspaceHandoffsKey, withWorkspaceHandoff(this.all(), handoff));
   }
 
   async forget(workspace: string): Promise<void> {
+    for (const handoff of this.spellings(workspace)) await this.remove(handoff.workspace);
+    await this.secrets.delete(workspaceHandoffSecretKey(workspace));
+  }
+
+  private async remove(workspace: string): Promise<void> {
     const { [workspaceHandoffId(workspace)]: removed, ...remaining } = this.all();
     if (removed) await this.state.update(workspaceHandoffsKey, remaining);
     await this.secrets.delete(workspaceHandoffSecretKey(workspace));
   }
 
   async setProvider(workspace: string, provider: HandoffProvider): Promise<void> {
-    if (this.all()[workspaceHandoffId(workspace)]?.provider !== provider) await this.touch(workspace, { provider });
+    if (this.spellings(workspace)[0]?.provider !== provider) await this.touch(workspace, { provider });
   }
 
   /** Marks an existing handoff alive, so a reload can tell a room it just paused from an old one, applying `changes`. */
   async touch(workspace: string, changes: Partial<WorkspaceHandoff> = {}): Promise<void> {
-    const id = workspaceHandoffId(workspace);
-    const existing = this.all();
-    const handoff = existing[id];
-    if (handoff) await this.state.update(workspaceHandoffsKey, { ...existing, [id]: { ...handoff, ...changes, updatedAt: Date.now() } });
+    const [handoff] = this.spellings(workspace);
+    if (handoff) await this.state.update(workspaceHandoffsKey, { ...this.all(), [workspaceHandoffId(handoff.workspace)]: { ...handoff, ...changes, updatedAt: Date.now() } });
   }
 }
