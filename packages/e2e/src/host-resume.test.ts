@@ -136,14 +136,15 @@ async function reloadScenario(signal: "SIGTERM" | "SIGHUP"): Promise<void> {
   const hangingTurn = (agentEvent(started) as Extract<AgentEventMessage["event"], { type: "turn.started" }>).turnId;
   for (const { who } of everyone) await who.messages.waitFor((message) => agentEvent(message)?.type === "turn.started", { what: `${who.name} to see the turn start` });
 
-  // Bob's prompt is queued behind it, less than 5 s before the pause, so only the final pause save holds it.
+  // Bob's prompt is queued behind it, just before the pause.
   const bobText = "say hello from Bob";
   const queued = submit(bob.who, bobText);
   for (const { who } of everyone) {
     await who.messages.waitFor((message) => message.type === "prompt.queued" && message.prompt.promptId === queued, { what: `${who.name} to see Bob's prompt queued` });
   }
+  // It is saved without waiting for the pause: a host that is killed instead, as on Windows, never gets to save.
+  await expect.poll(async () => (await readSavedRoom(machine))?.room.queue.map((prompt) => prompt.promptId) ?? [], poll).toContain(queued);
   const beforePause = await readSavedRoom(machine);
-  expect(beforePause?.room.queue.map((prompt) => prompt.promptId) ?? []).not.toContain(queued);
   const seenSeq = Object.fromEntries(everyone.map(({ who }) => [who.name, lastSeq(who.messages.items)]));
   const pausedAt = Object.fromEntries(everyone.map(({ who }) => [who.name, who.messages.items.length]));
   const savedCheckpoint = Math.max(beforePause?.checkpoint.sequence ?? 0, ...everyone.flatMap(({ who }) => checkpointSequences(who.messages.items)));
