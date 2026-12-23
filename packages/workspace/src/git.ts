@@ -134,7 +134,7 @@ interface GitOptions {
   /** `latin1` keeps every byte, one per character: for a patch to write back out, whose files may not be UTF-8. Default `utf8`. */
   encoding?: "utf8" | "latin1";
   /** Written to git's standard input. */
-  input?: string;
+  input?: string | Buffer;
   /** Stop git, and outside Windows the programs it started too (see `killProcessTree`), once it has run this long, and reject. */
   timeoutMs?: number;
 }
@@ -298,10 +298,9 @@ export const gitlinkMode = "160000";
 
 /**
  * `git add -A` for the whole working tree, or for one `file`, that never runs git inside a submodule: `add` has no flag
- * against it, and would run the submodule's own filters there (see `gitStatusArgs`). So with submodules, `add` only
- * updates the other tracked files, and `update-index` adds the new ones and records the commit each submodule is at,
- * which it reads without looking at the files. (`add -A` refuses to leave out a submodule in an ignored folder.) Filters
- * for the other files come from HEAD's attributes (see `committedAttributesArgs`). `env` names another index.
+ * against it, and would run the submodule's own filters there (see `gitStatusArgs`). So submodules are left out of the
+ * `add`, and `update-index` records the commit each is at, which it reads without looking at the files. Filters for the
+ * other files come from HEAD's attributes (see `committedAttributesArgs`). `env` names another index.
  */
 export async function addWorkingTree(root: string, options: { file?: string; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
   const { file } = options, run = { ...(options.env ? { env: options.env } : {}), maxBuffer: 40 * 1024 * 1024 };
@@ -320,13 +319,25 @@ export async function addWorkingTree(root: string, options: { file?: string; env
   for (const gitlink of gitlinks) (await inRealFolders(root, gitlink) ? kept : gone).push(gitlink);
   await updateIndex(["--force-remove"], gone);
   if (file === undefined) {
-    const pathspecs = [".", ...kept.map((gitlink) => `:(exclude,literal)${gitlink}`)];
-    await gitRaw(root, [...committedAttributesArgs, "add", "-u", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...run, input: `${pathspecs.join("\0")}\0` });
-    // A repository inside this one is listed as `folder/`.
-    const added = (await gitRaw(root, ["ls-files", "-o", "-z", "--exclude-standard"], run)).split("\0").filter(Boolean).map((entry) => entry.replace(/\/$/, ""));
-    await updateIndex(["--add", "--replace", "--remove"], added);
+    const input = Buffer.concat([Buffer.from(".\0"), ...kept.flatMap((gitlink) => [excluding(gitlink), Buffer.from("\0")])]);
+    await gitRaw(root, [...committedAttributesArgs, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...run, input });
   }
   await updateIndex(["--add", "--remove"], kept);
+}
+
+/**
+ * A pathspec that leaves out exactly `file`. Git refuses an `add` that names a path in an ignored folder, even to leave it
+ * out, but takes only the part before the first wildcard for the name: so the first byte is a `[v]` class of its own.
+ */
+function excluding(file: string): Buffer {
+  const parts = [...Buffer.from(file)].map((byte, index) => {
+    const character = String.fromCharCode(byte);
+    if (index > 0 && !"*?[\\".includes(character)) return Buffer.from([byte]);
+    // `[!` and `[^` would negate; a class never matches the slash put first instead. A backslash escapes the next byte.
+    const start = index === 0 && "!^".includes(character) ? "[/" : character === "\\" ? "[\\" : "[";
+    return Buffer.concat([Buffer.from(start), Buffer.from([byte]), Buffer.from("]")]);
+  });
+  return Buffer.concat([Buffer.from(":(exclude,glob)"), ...parts]);
 }
 
 /** Whether every folder on the way to `file` is a folder, not a link to one. */

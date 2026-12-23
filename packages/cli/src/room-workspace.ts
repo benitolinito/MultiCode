@@ -28,7 +28,8 @@ async function untrackedFileSummary(cwd: string, file: string, budget: { bytes: 
     // Its folder can be a link by now too, so what was opened is checked as well.
     const { target } = safeRoomFile(cwd, file);
     const [root, folder] = await Promise.all([realpath(cwd), realpath(path.dirname(target))]);
-    if (folder !== root && !folder.startsWith(`${root}${path.sep}`)) return binary;
+    const inside = path.relative(root, folder);
+    if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) return binary;
     const real = path.join(folder, path.basename(target));
     const handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {

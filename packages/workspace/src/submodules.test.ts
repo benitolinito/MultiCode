@@ -128,6 +128,41 @@ describe("host git and a submodule whose .git an agent wrote", () => {
     expect(await git("show", `${linked}:f.txt`)).toBe("two");
   }, 60_000);
 
+  it("leaves out only the submodule, whatever its name, and keeps a folder's recorded case", async () => {
+    const { root, git } = await planted();
+    const names = ["!bang/s[1]", "^hat/sub", "-dash/sub", "]b/sub", "日本/sub", "vendor/sub"], marker = path.join(root, "..", "ran").replaceAll("\\", "/");
+    for (const name of names) {
+      const folder = path.join(root, name), inner = (...args: string[]) => run("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "core.autocrlf=false", ...args], { cwd: folder });
+      await mkdir(folder, { recursive: true });
+      await inner("init", "-q");
+      await writeFile(path.join(folder, "a.txt"), "v000\n");
+      await inner("add", ".");
+      await inner("commit", "-qm", "sub");
+    }
+    await mkdir(path.join(root, "dir"));
+    await writeFile(path.join(root, "dir", "k"), "k\n");
+    await writeFile(path.join(root, "xendor"), "x\n");
+    await git("-c", "advice.addEmbeddedRepo=false", "add", "-A");
+    await git("commit", "-qm", "named");
+    for (const name of names) {
+      const folder = path.join(root, name);
+      await mkdir(path.join(folder, ".git", "info"), { recursive: true });
+      await writeFile(path.join(folder, ".git", "info", "attributes"), "*.txt filter=x\n");
+      await run("git", ["config", "filter.x.clean", `sh -c 'echo ran >> "${marker}"; cat'`], { cwd: folder });
+      await writeFile(path.join(folder, "a.txt"), "v001\n");
+    }
+    await writeFile(path.join(root, ".gitignore"), names.map((name) => `${name.split("/")[0]?.replace(/^!/, "\\!")}/\n`).join(""));
+    await writeFile(path.join(root, "xendor"), "y\n");
+    await rename(path.join(root, "dir"), path.join(root, "Dir"));
+    await writeFile(path.join(root, "Dir", "new"), "n\n");
+    await rm(marker, { force: true });
+    const tree = await captureWorkspaceTree(root);
+    expect(await readFile(marker, "utf8").catch(() => "")).toBe("");
+    const changed = (await git("diff-tree", "-r", "--no-renames", "--name-only", "HEAD", tree)).split("\n");
+    // Where case matters, the folder was renamed; elsewhere git keeps the name it has.
+    expect(changed).toEqual(await git("config", "core.ignorecase").catch(() => "") === "true" ? [".gitignore", "dir/new", "xendor"] : [".gitignore", "Dir/k", "Dir/new", "dir/k", "xendor"]);
+  }, 60_000);
+
   it("runs none of them when it switches commits, though the user's git follows submodules", async () => {
     const { root, git, subGit, ran, edit } = await planted();
     await git("config", "submodule.recurse", "true");
@@ -139,7 +174,9 @@ describe("host git and a submodule whose .git an agent wrote", () => {
     await git("add", "sub [1]");
     await git("commit", "-qm", "moved");
     await git("branch", "after");
-    const forget = () => rm(path.join(root, "..", "ran"), { force: true });
+    const marker = path.join(root, "..", "ran"), forget = () => rm(marker, { force: true });
+    // Every file git writes out goes through this one; the clean filter depends on timing.
+    await subGit("config", "filter.x.smudge", `sh -c 'echo ran >> "${marker.replaceAll("\\", "/")}"; cat'`);
     await forget();
     // The fixture does reach the filter: git's own command runs it.
     await git("read-tree", "-m", "-u", "HEAD", "before");

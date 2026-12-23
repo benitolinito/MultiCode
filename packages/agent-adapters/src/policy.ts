@@ -187,8 +187,9 @@ export async function openedTarget(handle: FileHandle, target: string): Promise<
   try {
     // Linux says which file is open, whatever has happened to the path since.
     if (process.platform === "linux" && await realpath(`/proc/self/fd/${handle.fd}`) !== target) return false;
+    // macOS keeps an accent as it was written, and git may name the file with the other spelling of it.
     const [opened, named] = await Promise.all([handle.stat({ bigint: true }), stat(target, { bigint: true })]);
-    return opened.dev === named.dev && opened.ino === named.ino && await resolveRealTarget(target) === target;
+    return opened.dev === named.dev && opened.ino === named.ino && (await resolveRealTarget(target)).normalize() === target.normalize();
   } catch { return false; }
 }
 
