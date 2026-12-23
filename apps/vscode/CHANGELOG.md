@@ -2,8 +2,15 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.7.12
 
+- Security: update if you host rooms, above all with people you don't fully trust. This release closes five ways a guest, or text the agent reads, could get around the room's limits:
+  - The People panel gave a role to everyone using the same name. Each connection now has its own row, so a role goes to one of them. Someone who joins under your name no longer hides behind your row.
+  - In the terminal, a command could hide part of itself from the person approving it. Control characters are now spelled out, and allowing such a request takes a second step, in the terminal and in VS Code.
+  - MultiCode's own git checks could run a program that the agent had set up inside a submodule, outside the agent's sandbox. They no longer look inside submodules.
+  - Claude could read and search files outside the workspace without asking when a path began with a space.
+  - An `@` mention could attach a file from outside the workspace if a folder was swapped for a link at the right moment.
+- A prompt sent while Claude was replying about a finished background command gets its own answer. The room took that reply as the answer and started the next prompt, and the real answer belonged to no prompt. Stopping such a prompt keeps it from running.
 - Files the agent names in its answers are links: click `src/app.ts:42` to open the file at that line. A name without its folder, such as `session.ts`, opens the file in the room's workspace with that name, or asks which one.
 
 ## 0.7.11
