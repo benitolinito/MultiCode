@@ -1,0 +1,78 @@
+[
+  {
+    "kind": "approval",
+    "requestId": "approval-38460-1",
+    "digest": "2GhxchNhCZ8zmyJv37TvrbMQugx3fwSQVPnZgArKsQ0",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "approval-38460-1",
+      "approvalKind": "item/commandExecution/requestApproval",
+      "details": {
+        "threadId": "thr-38460-1",
+        "turnId": "turn-38460-3",
+        "itemId": "cmd-turn-38460-3",
+        "command": "echo approved",
+        "cwd": "C:\\ProgramData\\mc-capture\\mc-repo-ukLlui",
+        "reason": "e2e approval"
+      },
+      "request": {
+        "kind": "command",
+        "title": "Allow Codex to run a command?",
+        "command": "echo approved",
+        "cwd": "C:\\ProgramData\\mc-capture\\mc-repo-ukLlui",
+        "reason": "e2e approval",
+        "options": [
+          {
+            "id": "accept",
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "accept-session",
+            "decision": "accept",
+            "label": "Allow for this session",
+            "description": "This exact command in C:\\ProgramData\\mc-capture\\mc-repo-ukLlui, until the session ends or the host revokes it"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "kind": "approval",
+    "requestId": "approval-38460-1",
+    "digest": "2GhxchNhCZ8zmyJv37TvrbMQugx3fwSQVPnZgArKsQ0",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "approval-38460-1",
+      "approvalKind": "item/commandExecution/requestApproval",
+      "details": {
+        "threadId": "thr-38460-1",
+        "turnId": "turn-38460-3",
+        "itemId": "cmd-turn-38460-3",
+        "command": "echo approved",
+        "cwd": "C:\\ProgramData\\mc-capture\\mc-repo-ukLlui",
+        "reason": "e2e approval"
+      },
+      "request": {
+        "kind": "command",
+        "title": "Allow Codex to run a command?",
+        "command": "echo approved",
+        "cwd": "C:\\ProgramData\\mc-capture\\mc-repo-ukLlui",
+        "reason": "e2e approval",
+        "options": [
+          {
+            "id": "accept",
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "accept-session",
+            "decision": "accept",
+            "label": "Allow for this session",
+            "description": "This exact command in C:\\ProgramData\\mc-capture\\mc-repo-ukLlui, until the session ends or the host revokes it"
+          }
+        ]
+      }
+    }
+  }
+]
