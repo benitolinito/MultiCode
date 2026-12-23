@@ -749,6 +749,16 @@ export function relayConformance(start: StartRelay): void {
     });
   }
 
+  /**
+   * Once the relay has handled everything the host sent so far: an invalid frame's error comes back behind it. A reader
+   * stalled until then has fallen behind by all of it, however slowly a busy machine passed it on; one stalled for a
+   * fixed time could be reading again before the burst came, was then never closed, and the test waited forever.
+   */
+  async function handled(host: Peer): Promise<void> {
+    host.socket.send(bytes(pipeOp.direct));
+    expect(await host.control("error")).toMatchObject({ message: "Invalid data frame" });
+  }
+
   /** A recognizable payload: its index up front, then bytes that depend on it. */
   function streamFrame(index: number, size: number): Uint8Array {
     const frame = new Uint8Array(size);
@@ -818,10 +828,13 @@ export function relayConformance(start: StartRelay): void {
     const { host, created } = await createHost();
     const alice = await open(`/v3/rooms/${created.code}`);
     const aliceConn = await openConn(host);
-    const stalling = stall(alice, 5_000);
+    let release!: () => void;
+    const stalling = stall(alice, new Promise<void>((resolve) => { release = resolve; }));
     // 24 MiB: well past anything loopback socket buffers absorb, and well under the host's 96 MiB burst allowance.
     const size = 170 * 1024;
     for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.direct, aliceConn, randomBytes(size)));
+    await handled(host);
+    release();
     await stalling;
 
     const closed = await alice.closed;
@@ -840,9 +853,13 @@ export function relayConformance(start: StartRelay): void {
       const reader = await open(`/v3/rooms/${created.code}`);
       readers.push({ reader, conn: await openConn(host) });
     }
-    const stalling = Promise.all(readers.map(({ reader }) => stall(reader, 5_000)));
+    let release!: () => void;
+    const over = new Promise<void>((resolve) => { release = resolve; });
+    const stalling = Promise.all(readers.map(({ reader }) => stall(reader, over)));
     const size = 170 * 1024;
     for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.broadcast, 0, randomBytes(size)));
+    await handled(host);
+    release();
     await stalling;
 
     for (const { reader } of readers) {
@@ -876,14 +893,17 @@ export function relayConformance(start: StartRelay): void {
       const participant = await open(`/v3/rooms/${created.code}`);
       participants.push({ participant, conn: await openConn(host) });
     }
-    const stalling = stall(host, 5_000);
+    let release!: () => void;
+    const stalling = stall(host, new Promise<void>((resolve) => { release = resolve; }));
     // Each participant sends its whole 2 MiB burst allowance, 32 MiB in all, so none is rate-limited.
     const size = 170 * 1024;
     for (const { participant } of participants) for (let index = 0; index < 12; index += 1) participant.socket.send(randomBytes(size));
+    // Told as the relay closes the host, so it stays stalled until it has been, as for `handled`.
+    for (const { participant } of participants) expect(await participant.control("host")).toMatchObject({ t: "host", status: "away" });
+    release();
     await stalling;
 
     expect(await host.closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
-    for (const { participant } of participants) expect(await participant.control("host")).toMatchObject({ t: "host", status: "away" });
     await expect.poll(viewerStatus).toBe(404);
     // A close the host's client reconnects on: the room waits for it, with everyone still in it.
     const { host: resumed, resumed: confirmation } = await resumeHost(created);
@@ -927,9 +947,8 @@ export function relayConformance(start: StartRelay): void {
       const stalling = stall(alice, new Promise<void>((resolve) => { release = resolve; }));
       const size = 170 * 1024;
       for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.direct, aliceConn, randomBytes(size)));
-      // An invalid frame's error comes back after the relay has handled every frame before it, so alice is closed by now.
-      host.socket.send(bytes(pipeOp.direct));
-      expect(await host.control("error")).toMatchObject({ message: "Invalid data frame" });
+      // Alice is closed by now.
+      await handled(host);
       if (answers) {
         // A close frame written straight to the socket: alice still reads nothing, and her TCP connection stays open.
         (alice.socket as unknown as { _sender: { close(code: number, reason: string, mask: boolean, done: () => void): void } })._sender.close(4000, "bye", true, () => {});

@@ -26,7 +26,6 @@ process.on("SIGTERM", () => { process.stdout.write("got SIGTERM\\n"); process.ex
 setInterval(() => {}, 1000);
 process.stdout.write("ready\\n");
 `);
-// Windows keeps a folder while a process that has just been let go still runs in it.
 afterAll(() => rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 
 const running: RoomProcess[] = [];
@@ -45,7 +44,8 @@ function launch(args: string[], env?: NodeJS.ProcessEnv, mode: "host" = "host") 
     { onStatus: (event) => statuses.push(event), onExit: (exit) => exits.push(exit), onError: (error) => { throw error; } },
   );
   running.push(room);
-  room.start(mode, args, directory, env ? { env } : {});
+  // Not in `directory`: Windows can't delete a folder a process still runs in, and one just let go may take a while to end.
+  room.start(mode, args, tmpdir(), env ? { env } : {});
   // Polls with setImmediate, which the stop() test leaves real while it fakes setTimeout.
   const until = async (done: () => boolean) => {
     const deadline = Date.now() + 10_000;
@@ -147,7 +147,7 @@ describe("RoomProcess.start", () => {
       { append: (text) => { output += text; } },
       { onStatus: () => undefined, onExit: (exit) => events.push(exit), onError: (error) => events.push(error) },
     );
-    room.start("host", ["host"], directory);
+    room.start("host", ["host"], tmpdir());
     // After start returns, as spawn reports it, so the caller has finished setting up the room its exit clears.
     expect(events).toEqual([]);
     expect(room.running).toBe(false);
