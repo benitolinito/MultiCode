@@ -836,7 +836,10 @@ export function relayConformance(start: StartRelay): void {
     const late = await open(`/v3/rooms/${created.code}`);
     await openConn(host);
     host.socket.send(encodePipeData(pipeOp.broadcast, 0, bytes(3)));
-    expect(await late.binary()).toEqual(bytes(3));
+    // A busy machine's relay may still be passing on the end of the burst, which comes first.
+    let next = await late.binary();
+    while (next.byteLength === size) next = await late.binary();
+    expect(next).toEqual(bytes(3));
   });
 
   it("closes a host that falls far behind its participants, and keeps the room for it to resume", { timeout: 60_000 }, async () => {

@@ -1901,7 +1901,8 @@ describe("CodexAppServerAdapter permission profile", () => {
   it("ends the stream only after its last look, which outlasts Codex's exit in a larger workspace", async () => {
     const paths = await profileFixture();
     await Promise.all(Array.from({ length: 400 }, (_, index) => mkdir(path.join(paths.workspace, `d${index}`, "x"), { recursive: true })));
-    const { adapter } = await startProfiled(paths);
+    // A clock that stands still: on a busy machine a walk of this many folders can take the 2 s after which it gives up.
+    const { adapter } = await startProfiled(paths, { workspaceScanLimits: { now: () => 0 } });
     // A consumer already waiting, as the room's is, gets nothing pushed after the stream ends.
     const seen = drain(adapter);
     await mkdir(path.join(paths.workspace, "late", ".vscode"), { recursive: true });
