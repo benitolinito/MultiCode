@@ -70,6 +70,7 @@ class WaitBoundFirst extends BaseSequencer {
 export default defineConfig({
   test: {
     sequence: { sequencer: WaitBoundFirst },
+    globalSetup: ["./scripts/test-temp-files.mjs"],
     projects: [
       {
         extends: true,
