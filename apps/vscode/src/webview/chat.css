@@ -479,6 +479,7 @@ details.plain pre { margin: 0; padding: 8px 10px; max-height: 280px; overflow: a
 .room-guide { margin-top: clamp(24px, 10vh, 120px); text-align: center; justify-items: center; max-width: 255px; }
 .room-guide > svg.i { width: 28px; height: 28px; color: var(--accent); margin-bottom: 5px; }
 .room-guide h2 { font-size: var(--text-heading); }
+.guide-invite { display: none; min-width: 112px; margin-top: 10px; font-weight: 500; }
 /* An ended room says what comes next under its last line, not only in the header's back arrow. */
 .room-end { display: flex; justify-content: center; margin-top: 14px; }
 
@@ -719,6 +720,7 @@ button.send:disabled { color: var(--muted); background: color-mix(in srgb, var(-
 @container (max-width: 315px) {
   #copy span { display: none; }
   #copy { width: 27px; padding: 0; }
+  .guide-invite { display: inline-flex; }
 }
 /* A sidebar dragged nearly shut (about 260px and less): typing / opens the commands, the model takes a line of its own
    beside a cost chip, and a queued prompt is told by its author's disc. */

@@ -434,10 +434,11 @@ describe("start screen", () => {
   it("points a solo host to Invite until the first prompt", async () => {
     const m = await mountRoom();
     expect(text($(".room-guide p"))).toBe("They can steer Claude with you, or watch from a browser.");
-    // One Invite: the header's, not a second button in the guide.
-    expect($$(".room-guide button")).toHaveLength(0);
     await click(byId("copy"));
     expect(m.actions.copyInvite).toHaveBeenCalledTimes(1);
+    // The guide's own Invite, shown where the sidebar is too narrow for the header's label.
+    await click($(".guide-invite"));
+    expect(m.actions.copyInvite).toHaveBeenCalledTimes(2);
     await m.room(promptStarted(queuedPrompt("one", "Start")));
     expect($$(".room-guide")).toHaveLength(0);
   });

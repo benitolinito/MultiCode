@@ -279,11 +279,16 @@ function roomGuide() {
   guide.dataset.timelineKey = 'guide';
   signElement(guide, [host, alone, state.canManageQueue, agentName()]);
   const title = host && alone ? 'Invite a teammate' : 'Your shared session';
-  // Invite lives in the header, the one place it is; the guide says what it's for rather than repeating the button.
+  // Invite lives in the header. Where a narrow sidebar folds that to an icon, chat.css shows this labelled one instead.
   const hint = host && alone ? 'They can steer ' + agentName() + ' with you, or watch from a browser.'
     : state.canManageQueue ? 'Send the first prompt. Everyone here can follow ' + agentName() + ' as it works.'
     : 'You can follow the conversation and inspect files as they change.';
   guide.append(icon('people'), node('h2', '', title), node('p', '', hint));
+  if (host && alone) {
+    const invite = node('button', 'guide-invite', 'Invite');
+    invite.addEventListener('click', () => post('copyInvite'));
+    guide.append(invite);
+  }
   return guide;
 }
 // After a room stops or fails: the way back to Host and Join, where the conversation ends.

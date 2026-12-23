@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- In a narrow sidebar, which is how VS Code opens it, a new room's "Invite a teammate" has an Invite button below it. The only one was a small icon in the header.
+
 ## 0.7.10
 
 - Choosing an agent for a room lists the one you have installed first, and says which isn't. Hosting with a missing one now says so, with buttons to install it or set its path. A missing Codex failed with advice for the terminal, and with Claude Code missing you could be asked for an API key first.
