@@ -1,7 +1,13 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import { RelayServer } from "@multicode/relay";
+import { sessionEndpoint } from "@multicode/session-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { conversationAge } from "./agent-session.js";
-import { conversationLines, serveRelay } from "./session-commands.js";
+import { conversationLines, exportRoom, serveRelay } from "./session-commands.js";
 
 const validLimits = { host: "127.0.0.1", port: "0", maxRooms: "100", roomsPerIp: "5", maxParticipantsPerRoom: "32" };
 
@@ -39,6 +45,65 @@ describe("serveRelay", () => {
     const listen = vi.spyOn(RelayServer.prototype, "listen").mockRejectedValue(new Error("listen reached"));
     await expect(serveRelay({ ...validLimits, trustProxy: "cloudflare" })).rejects.toThrow("listen reached");
     expect(listen).toHaveBeenCalledOnce();
+  });
+});
+
+describe("exportRoom", () => {
+  const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", args, { cwd, encoding: "latin1" })).stdout.trim();
+  let root = "";
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  /** A room on a repository with one commit, and the files it changed since: one committed, one not, one new, one private. */
+  async function room() {
+    root = await mkdtemp(path.join(tmpdir(), "multicode-export-"));
+    // The room's marker is under ~/.multicode: a temporary home, never the real one. os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("USERPROFILE", root);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const work = path.join(root, "work");
+    await mkdir(work);
+    await git(work, "init", "-q", "-b", "main");
+    for (const [key, value] of [["user.name", "Ada"], ["user.email", "ada@example.com"], ["core.autocrlf", "false"]] as const) await git(work, "config", key, value);
+    await writeFile(path.join(work, "old.txt"), Buffer.from("caf\u00e9\nline 2\n", "latin1"));
+    await writeFile(path.join(work, "logo.bin"), Buffer.from([0, 1, 2, 255]));
+    await git(work, "add", "-A");
+    await git(work, "commit", "-qm", "Initial");
+    const base = await git(work, "rev-parse", "HEAD");
+    await writeFile(path.join(work, "logo.bin"), Buffer.from([0, 9, 255, 254]));
+    await git(work, "commit", "-qam", "New logo");
+    await writeFile(path.join(work, "old.txt"), Buffer.from("caf\u00e9\nna\u00efve\n", "latin1"));
+    await writeFile(path.join(work, "new.txt"), "日本\n");
+    await writeFile(path.join(work, ".env"), "SECRET=1\n");
+    const { directory } = sessionEndpoint("ABCDE-23456");
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, ".multicode-session.json"), JSON.stringify({ version: 4, repositoryRoot: work, workspacePath: work, baseCommit: base }));
+    return { work, base };
+  }
+
+  it("writes a patch that gives the room's files back byte for byte, whatever the host's git config does to diffs", async () => {
+    const { work, base } = await room();
+    for (const [key, value] of [["color.ui", "always"], ["diff.noprefix", "true"]] as const) await git(work, "config", key, value);
+    const output = path.join(root, "room.patch");
+    await exportRoom("ABCDE-23456", { format: "patch", output });
+
+    const clone = path.join(root, "clone");
+    await git(root, "-c", "core.autocrlf=false", "clone", "-q", "-c", "core.autocrlf=false", work, clone);
+    await git(clone, "checkout", "-q", base);
+    await git(clone, "apply", output);
+    for (const file of ["old.txt", "logo.bin", "new.txt"]) expect(await readFile(path.join(clone, file))).toEqual(await readFile(path.join(work, file)));
+    await expect(readFile(path.join(clone, ".env"))).rejects.toThrow();
+  });
+
+  it("makes a branch holding the room's files on the commit it started from", async () => {
+    const { work, base } = await room();
+    await exportRoom("ABCDE-23456", { format: "branch", branch: "from-room" });
+    expect(await git(work, "rev-parse", "from-room^")).toBe(base);
+    expect((await git(work, "ls-tree", "-r", "--name-only", "from-room")).split("\n")).toEqual(["logo.bin", "new.txt", "old.txt"]);
+    expect(await git(work, "branch", "--show-current")).toBe("main");
   });
 });
 

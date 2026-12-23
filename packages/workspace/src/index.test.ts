@@ -87,6 +87,18 @@ describe("discardFileHunk", () => {
     expect(await readFile(path.join(host, "café.txt"), "utf8")).toBe(original.replace("line 28\n", "line twenty-eight\n"));
   });
 
+  it("discards a hunk in a file that is not UTF-8, whatever the host's git config does to diffs", async () => {
+    const text = (value: string) => Buffer.from(value, "latin1");
+    const { host } = await initHostRepository("multicode-hunk-latin1-", { "notes.txt": "x\n" });
+    await writeFile(path.join(host, "notes.txt"), text(`caf\u00e9\n${original}`));
+    await execFileAsync("git", ["-C", host, "commit", "-qam", "latin1"]);
+    await writeFile(path.join(host, "notes.txt"), text(`caf\u00e9\n${edited}na\u00efve\n`));
+    const hunks = await hunksOf(host);
+    for (const [key, value] of [["color.ui", "always"], ["diff.noprefix", "true"]] as const) await execFileAsync("git", ["-C", host, "config", key, value]);
+    await discardFileHunk(host, "notes.txt", hunks[0]!.id);
+    expect(await readFile(path.join(host, "notes.txt"), "latin1")).toBe(`caf\u00e9\n${edited.replace("line two\n", "line 2\n")}na\u00efve\n`);
+  });
+
   it("refuses a hunk that is no longer in the file", async () => {
     const { host } = await initHostRepository("multicode-hunk-gone-", { "notes.txt": original });
     await writeFile(path.join(host, "notes.txt"), edited);

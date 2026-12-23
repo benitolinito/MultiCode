@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- `multicode export` writes a patch that applies when a changed file isn't UTF-8, such as one saved as Windows-1252, or when your git config colours diffs or changes their `a/` and `b/`. Undoing a single change in such a file works too.
+
 ## 0.7.6
 
 - Opening a pull request works when the agent has already committed its changes. It said there were no changes to propose.

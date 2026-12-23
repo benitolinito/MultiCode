@@ -140,12 +140,13 @@ export async function discardFileHunk(cwd: string, file: string, hunkId: string)
   const relative = assertRepositoryPath(file);
   const repository = await inspectRepository(cwd);
   await assertSingleFile(repository.root, relative, await treeEntries(cwd, "HEAD", [relative]));
-  // The same diff as the room's preview, with the prefixes and blank lines `git apply` expects whatever the host's config says.
+  // The same diff as the room's preview, with the blank lines `git apply` expects whatever the host's config says, byte for byte.
   const diff = await gitRaw(repository.root, [
     ...committedAttributesArgs, "-c", "diff.suppressBlankEmpty=false", "--no-optional-locks", "--literal-pathspecs",
-    ...gitDiffArgs(["--unified=3", "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--", relative]),
-  ], { maxBuffer: 32 * 1024 * 1024 });
-  const hunk = diffHunks(diff).find((candidate) => candidate.path === relative && candidate.id === hunkId);
+    ...gitDiffArgs(["--unified=3", "HEAD", "--", relative]),
+  ], { maxBuffer: 32 * 1024 * 1024, encoding: "latin1" });
+  // The room named the hunk by its text as UTF-8, which has the same lines.
+  const hunk = diffHunks(Buffer.from(diff, "latin1").toString("utf8")).find((candidate) => candidate.path === relative && candidate.id === hunkId);
   if (!hunk) throw new Error(`That change is no longer in ${relative}: the file changed since the room saw it.`);
   const lines = diff.split("\n");
   // A mode change belongs to the whole file, not to this hunk: leave it as it is.
@@ -155,7 +156,7 @@ export async function discardFileHunk(cwd: string, file: string, hunkId: string)
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-hunk-"));
   try {
     const patch = path.join(temporaryDirectory, "hunk.patch");
-    await writeFile(patch, `${[...header, ...body].join("\n")}\n`, { mode: 0o600 });
+    await writeFile(patch, `${[...header, ...body].join("\n")}\n`, { encoding: "latin1", mode: 0o600 });
     // `git apply` on the working tree crashes with attr.tree set (git 2.50) and would otherwise pick filters from the
     // working tree's .gitattributes. So the hunk is undone in a scratch index holding the file as it is now, and the
     // result written back with checkout-index, both with HEAD's attributes, as restoreWorkspacePaths does.

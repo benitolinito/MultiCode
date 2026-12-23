@@ -82,9 +82,9 @@ export async function exportRoom(roomId: string, options: { format: "patch" | "b
     console.log(out.success(`${out.label("Exported branch")} ${out.value(branch)}`));
     return;
   }
-  const patchText = await gitRaw(marker.repositoryRoot, gitDiffArgs(["--binary", marker.baseCommit, checkpoint.commit]), { maxBuffer: 32 * 1024 * 1024 });
+  const patchText = await gitRaw(marker.repositoryRoot, gitDiffArgs(["--binary", marker.baseCommit, checkpoint.commit]), { maxBuffer: 32 * 1024 * 1024, encoding: "latin1" });
   const output = path.resolve(options.output ?? `multicode-${session.roomId}.patch`);
-  await writeFile(output, patchText, "utf8");
+  await writeFile(output, patchText, "latin1");
   console.log(out.success(`${out.label("Exported patch")} ${out.value(output)}`));
 }
 

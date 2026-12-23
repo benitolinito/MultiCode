@@ -57,8 +57,13 @@ export function noHooksPath(platform: NodeJS.Platform = process.platform, home =
  */
 export const committedAttributesArgs: readonly string[] = ["-c", "attr.tree=HEAD"];
 
-/** `git diff` arguments that never run external diff programs or textconv filters from the repository's config. */
-export function gitDiffArgs(args: string[]): string[] { return ["diff", "--no-ext-diff", "--no-textconv", ...args]; }
+/**
+ * `git diff` arguments that never run external diff programs or textconv filters from the repository's config, and give
+ * the patch `git apply` and `parseDiff` read whatever that config says of colours, `a/` and `b/`, or submodules.
+ */
+export function gitDiffArgs(args: string[]): string[] {
+  return ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", ...args];
+}
 
 /** Something that can tell whether a repository's local git config changed since the room started; see config-guard.ts. */
 export interface GitConfigCheck {
@@ -117,6 +122,8 @@ async function assertConfigUnchanged(cwd: string): Promise<void> {
 interface GitOptions {
   env?: NodeJS.ProcessEnv;
   maxBuffer?: number;
+  /** `latin1` keeps every byte, one per character: for a patch to write back out, whose files may not be UTF-8. Default `utf8`. */
+  encoding?: "utf8" | "latin1";
   /** Stop git, and outside Windows the programs it started too (see `killProcessTree`), once it has run this long, and reject. */
   timeoutMs?: number;
 }
@@ -192,7 +199,7 @@ async function runGit(cwd: string, args: string[], options: GitOptions & { guard
       const run = execFileAsync(programPath("git"), [...hardenedGitArgs, ...args], {
         cwd,
         ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
-        encoding: "utf8",
+        encoding: options.encoding ?? "utf8",
         maxBuffer: options.maxBuffer ?? 10 * 1024 * 1024,
       });
       tracked(run.child);
