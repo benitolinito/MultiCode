@@ -18,7 +18,7 @@ import {
   type RoomClientMessage,
   type RoomServerMessage,
 } from "@multicode/protocol";
-import { closeCode, closeDisposition, controlDisposition, type Disposition, messageBytes } from "@multicode/protocol/pipe";
+import { closeCode, closeDisposition, connectTimeoutMs, controlDisposition, type Disposition, messageBytes } from "@multicode/protocol/pipe";
 import WebSocket from "ws";
 
 /**
@@ -63,6 +63,8 @@ export interface RoomClientOptions {
   onError?: (error: Error) => void;
   onDiagnostic?: (event: string, details: Record<string, unknown>) => void;
   reconnectDelayMs?: number;
+  /** How long a connection attempt may go unanswered before it is given up and tried again. */
+  connectTimeoutMs?: number;
 }
 
 export const oversizedMessage = "That message is too large to send to the room. Shorten it and try again.";
@@ -167,7 +169,7 @@ export class RoomClient {
     const generation = ++this.generation;
     const history = this.historyEpoch ? { epoch: this.historyEpoch, after: this.historySeq } : {};
     const session = new ParticipantSession(this.key, { ...this.hello, history });
-    const socket = new WebSocket(this.options.invite.joinUrl, { maxPayload: maxPipeFrameBytes });
+    const socket = new WebSocket(this.options.invite.joinUrl, { maxPayload: maxPipeFrameBytes, handshakeTimeout: this.options.connectTimeoutMs ?? connectTimeoutMs });
     socket.binaryType = "nodebuffer";
     this.socket = socket;
     this.session = session;

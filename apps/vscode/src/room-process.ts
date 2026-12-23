@@ -57,6 +57,21 @@ export function claudeCommandArguments(commands: unknown, workspace: string, exi
 
 export interface RoomProcessExit { code: number | null; signal: NodeJS.Signals | null; stopping: boolean }
 
+/** How long a host asked on its stdin to end the room may take before it is stopped. */
+const endGraceMs = 5_000;
+
+/**
+ * Ends the room of a `multicode host` child: SIGINT, not SIGTERM, which pauses a room for a restart. On Windows Node
+ * kills the process outright for any signal, so the room isn't ended and its participants wait out the host's away
+ * window; there the host is told to end it on its stdin, and killed only if it hasn't by the time the grace runs out.
+ */
+function endRoom(child: ChildProcess): void {
+  if (process.platform !== "win32" || !child.stdin?.writable) { child.kill("SIGINT"); return; }
+  child.stdin.end("/end\n");
+  const timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGINT"); }, endGraceMs);
+  child.once("exit", () => clearTimeout(timer));
+}
+
 /** The `multicode host` child of the current room (a window joins rooms itself). Imports nothing from vscode. */
 export class RoomProcess {
   private child: ChildProcess | undefined;
@@ -99,6 +114,8 @@ export class RoomProcess {
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
     this.child = child;
+    // A host that exits as it is written to breaks the pipe; its exit is what gets reported.
+    child.stdin?.on("error", () => undefined);
     const log = (data: Buffer) => this.output.append(data.toString());
     let refusedOption: string | undefined;
     child.stdout?.on("data", log);
@@ -120,13 +137,12 @@ export class RoomProcess {
     });
   }
 
-  /** Ends the room: SIGINT, then SIGKILL after 10 s if the same child is still running. */
+  /** Ends the room, then SIGKILL after 10 s if the same child is still running. */
   stop(): void {
     const child = this.child;
     if (!child) return;
     this.stopping = true;
-    // Not SIGTERM: that pauses a room for a restart, and Stop means end it.
-    child.kill("SIGINT");
+    endRoom(child);
     setTimeout(() => { if (this.child === child) child.kill("SIGKILL"); }, 10_000);
   }
 
@@ -137,6 +153,7 @@ export class RoomProcess {
   pause(signal: NodeJS.Signals = "SIGTERM"): void {
     const child = this.child;
     this.child = undefined;
-    child?.kill(signal);
+    if (signal === "SIGINT" && child) endRoom(child);
+    else child?.kill(signal);
   }
 }

@@ -2,7 +2,7 @@
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 import { renderChanges, renderPlainDiff } from "./changes.js";
 import { answerByKey, renderApproval, renderInput, updatePendingPill } from "./decisions.js";
-import { actionButton, chevron, elements, enterOnce, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, renderSignature, signElement, smoothScrollToBottom, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
+import { actionButton, chevron, elements, enterOnce, follower, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, renderSignature, signElement, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
 import { activitySummary, agentStatusLabel, clock, isActivity, isFailure, messageTime, plural, shortDuration, stepPresentation } from "./format.js";
 import { agentName, agentStatus, state, type AgentStatusView } from "./state.js";
 import { post } from "./vscode-api.js";
@@ -322,7 +322,7 @@ export function renderConversation() {
   rememberActivityScrollState(box);
   const renderVersion = ++conversationRenderVersion;
   const previousScrollTop = box.scrollTop;
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const following = follower.hold();
   const children = () => [...box.children] as HTMLElement[];
   const previousRects = new Map(children().filter(child => child.dataset.timelineKey).map(child => [child.dataset.timelineKey, child.getBoundingClientRect()]));
   const anchor = children().find(child => child.offsetTop + child.offsetHeight > previousScrollTop);
@@ -404,16 +404,16 @@ export function renderConversation() {
   }
   syncActivityScrollers();
   const restoreScroll = () => {
-    if (renderVersion !== conversationRenderVersion || nearBottom) return;
+    if (renderVersion !== conversationRenderVersion || following) return;
     const restoredAnchor = anchorKey ? children().find(child => child.dataset.timelineKey === anchorKey) : undefined;
     box.scrollTop = restoredAnchor ? restoredAnchor.offsetTop - anchorOffset : previousScrollTop;
   };
   restoreScroll();
   requestAnimationFrame(() => {
     if (renderVersion !== conversationRenderVersion) return;
-    if (nearBottom) {
-      if (structureChanged) smoothScrollToBottom(box);
-      else box.scrollTop = box.scrollHeight;
+    if (following) {
+      // Someone who scrolled up since the content changed stays where they went.
+      if (follower.held()) follower.scroll(structureChanged);
       updatePendingPill();
       return;
     }
@@ -430,11 +430,13 @@ export function renderConversation() {
   });
 }
 export function installConversationListeners() {
+  follower.installListeners();
   elements.pending.addEventListener('click', () => {
     const target = elements.conversation.querySelector<HTMLElement>('[data-decision="pending"]');
     if (!target) return;
     const actions = target.querySelector<HTMLElement>('.decision-actions');
     const destination = actions && target.offsetHeight > elements.conversation.clientHeight ? actions : target;
+    follower.release();
     destination.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
     target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash');
     destination.querySelector<HTMLElement>('button, input, textarea')?.focus({ preventScroll: true });

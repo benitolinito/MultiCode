@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { createServer, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { helloFloorRefusal, hostFeatures, newReviewerInvite, parseInvite, roomContentKeys, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
@@ -7,7 +8,7 @@ import { startTestHost, testRoomCode, testWelcome } from "./test-host.js";
 
 const secret = randomBytes(32).toString("base64url");
 
-function client(url: string, inviteSecret = secret, options: { messageDelayMs?: number; clientVersion?: string } = {}) {
+function client(url: string, inviteSecret = secret, options: { messageDelayMs?: number; clientVersion?: string; connectTimeoutMs?: number } = {}) {
   const messages: RoomServerMessage[] = [];
   const statuses: RoomClientStatus[] = [];
   const notices: RoomClientNotice[] = [];
@@ -29,6 +30,7 @@ function client(url: string, inviteSecret = secret, options: { messageDelayMs?: 
     onFatal: (message, info) => { fatal.push(message); fatalInfo.push(info); events.push("fatal"); },
     onDiagnostic: (event) => diagnostics.push(event),
     reconnectDelayMs: 20,
+    ...(options.connectTimeoutMs ? { connectTimeoutMs: options.connectTimeoutMs } : {}),
   });
   cleanups.push(() => room.close());
   return { room, messages, statuses, notices, fatal, fatalInfo, diagnostics, events };
@@ -55,6 +57,17 @@ describe("RoomClient", () => {
 
     expect(room.send({ type: "prompt.submit", promptId: "p1", text: "fix the bug" })).toBe(true);
     await vi.waitFor(() => expect(host.received).toEqual([{ type: "prompt.submit", promptId: "p1", text: "fix the bug" }]));
+  });
+
+  it("gives up on a connection attempt nothing answers, and tries again", async () => {
+    let attempts = 0;
+    const silent = createServer((socket) => { attempts += 1; socket.on("error", () => undefined); });
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => silent.close());
+    const { room, fatal } = client(`ws://127.0.0.1:${(silent.address() as AddressInfo).port}`, secret, { connectTimeoutMs: 50 });
+    room.start();
+    await vi.waitFor(() => expect(attempts).toBeGreaterThan(1), { timeout: 5_000 });
+    expect(fatal).toEqual([]);
   });
 
   it("says in its hello what the host's floor needs, its version and its features, and reads the host's back", async () => {

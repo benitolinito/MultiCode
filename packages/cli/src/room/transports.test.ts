@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { connect } from "node:net";
+import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { closeCode, decodePipeData, encodePipeData, maxSealedPayloadBytes, parseInvite, pipeOp, roomJoinUrl, type HostControl, type KickKind } from "@multicode/protocol";
+import { RelayServer } from "@multicode/relay";
 import { RoomClient } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -30,6 +31,28 @@ async function flushed(socket: WebSocket): Promise<void> {
 }
 
 describe("DirectTransport participant limits", () => {
+  it("survives a malformed frame on a connection past the limit", async () => {
+    transport = new DirectTransport(code, { maxConnections: 0 });
+    transport.attach({ open: () => {}, data: () => {}, close: () => {} });
+    const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });
+    const uncaught: Error[] = [];
+    const record = (error: Error) => { uncaught.push(error); };
+    process.on("uncaughtException", record);
+    try {
+      const socket = connect(port, "127.0.0.1");
+      const closed = new Promise<void>((resolve) => { socket.once("close", () => resolve()); });
+      socket.on("error", () => undefined);
+      const { pathname } = new URL(roomJoinUrl(`ws://127.0.0.1:${port}`, code));
+      socket.write(`GET ${pathname} HTTP/1.1\r\nHost: host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.alloc(16).toString("base64")}\r\n\r\n`);
+      const answer = await new Promise<Buffer>((resolve) => socket.once("data", resolve));
+      expect(answer.toString()).toContain("101 Switching Protocols");
+      // No mask, which no client may send.
+      socket.write(Buffer.from([0x82, 0x01, 0x00]));
+      await closed;
+    } finally { process.off("uncaughtException", record); }
+    expect(uncaught).toEqual([]);
+  });
+
   it("closes a participant that bursts past the relay byte budget", async () => {
     const { socket, delivered, closed } = await directRoom();
     for (let index = 0; index < 12; index += 1) socket.send(new Uint8Array(200 * 1024));
@@ -321,4 +344,39 @@ describe("checkpoint pacing hooks", () => {
     handlers[0]?.(() => true);
     expect([affected[0]?.(viaRelay), affected[0]?.(viaLoopback)]).toEqual([true, false]);
   });
+});
+
+describe("RelayTransport reconnecting", () => {
+  it("gives up on a resume nothing answers, and tries again", async () => {
+    const relay = new RelayServer({ logger: () => undefined });
+    const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
+    // A network path to the relay whose second connection is accepted and then never answered.
+    const open: Socket[] = [];
+    let connections = 0;
+    const network = createServer((socket) => {
+      open.push(socket);
+      socket.on("error", () => undefined);
+      if (++connections === 2) return;
+      const upstream = connect(port, "127.0.0.1");
+      upstream.on("error", () => socket.destroy());
+      upstream.on("close", () => socket.destroy());
+      socket.on("close", () => upstream.destroy());
+      socket.pipe(upstream).pipe(socket);
+    });
+    await new Promise<void>((resolve) => network.listen(0, "127.0.0.1", resolve));
+    const host = new RelayTransport(`ws://127.0.0.1:${(network.address() as AddressInfo).port}`, () => undefined, 30_000, 100);
+    const states: string[] = [];
+    host.onConnectionChange((state) => { states.push(state); });
+    try {
+      await host.open();
+      for (const socket of open) socket.destroy();
+      await vi.waitFor(() => expect(states).toEqual(["reconnecting", "connected"]), { timeout: 15_000 });
+      expect(connections).toBe(3);
+    } finally {
+      await host.close();
+      for (const socket of open) socket.destroy();
+      network.close();
+      await relay.close();
+    }
+  }, 20_000);
 });

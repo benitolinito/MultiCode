@@ -2,6 +2,15 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.7.3
+
+- Security: a malformed message no longer stops a self-hosted relay (`multicode relay serve`), which ended every room on it, or a host whose direct room is full. If you run your own relay, update it. The public relay was not affected.
+- On Windows, **Stop** in VS Code ends the room for everyone at once. It used to stop only your side: people in the room were told you were away, for up to 10 minutes.
+- Reconnecting no longer gets stuck when the network accepts a connection and then goes silent, as after sleep, behind a captive portal or through a proxy. The attempt is given up after 15 seconds and tried again.
+- On Windows, the shared files of a room no longer stop updating once the host, on a Mac or Linux, makes a file executable or adds a link.
+- On Windows, a room whose files have very long paths syncs.
+- The chat keeps up with a busy agent. When several updates arrived within a fraction of a second, it could stop following and leave the newest message, or a request waiting for your approval, out of sight below. Scrolling up still stops it following, now even while it is moving.
+
 ## 0.7.2
 
 - On Windows, joining a room from VS Code no longer drops you as the shared workspace opens. The window didn't recognize the folder it had just saved the room for, because VS Code spells the drive letter in lower case (`c:`), so it reopened disconnected and you had to join again. The status bar also no longer stays on "opening shared workspace" once it has opened.
