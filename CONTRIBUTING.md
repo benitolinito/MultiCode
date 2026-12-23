@@ -29,7 +29,7 @@ npm run lint       # Build, then oxlint with type-aware rules
 npm test           # Build, then run the Vitest suite
 ```
 
-To run one test file, build first, then run `npx vitest run <file>`. `npm test` includes the end-to-end tests in `packages/e2e`, which are skipped on Windows; run only those with `npx vitest run packages/e2e`. `npm run clean` removes the TypeScript build output.
+To run one test file, build first, then run `npx vitest run <file>`. `npm test` includes the end-to-end tests in `packages/e2e`; run only those with `npx vitest run packages/e2e`. `npm run clean` removes the TypeScript build output.
 
 CI runs `npm run typecheck` and `npm run lint`, then packages the VSIX, while the
 suite runs in jobs of its own: two shards on Linux and three each on macOS and

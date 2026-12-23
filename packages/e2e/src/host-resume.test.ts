@@ -37,6 +37,9 @@ import {
 
 const repeats = Number(process.env.MULTICODE_E2E_REPEAT ?? 0) || 0;
 const poll = { interval: 50, timeout: 10_000 };
+const windows = process.platform === "win32";
+/** How a host exits once SIGTERM paused it. On Windows that ends the process at once, as a VS Code reload does there: the room lives on in its last save. */
+const pausedExit = windows ? { code: null, signal: "SIGTERM" } : { code: 0, signal: null };
 
 afterEach(cleanup);
 
@@ -85,13 +88,13 @@ async function noSavedRoom(machine: Machine): Promise<void> {
   await expect.poll(async () => savedRoomFiles(machine), poll).toEqual({ states: [], pointers: [] });
 }
 
-/** Host a room with Alice in it, then pause it (SIGTERM) and wait for the host to exit. */
+/** Host a room with Alice in it, then pause it (SIGTERM) once Alice is saved with it, and wait for the host to exit. */
 async function pausedRoom() {
   const hosted = await hostedRoom();
   const alice = await join(hosted.invite.token, "Alice", hosted.relay);
-  await savedRoomOnDisk(hosted.machine);
+  await expect.poll(async () => (await readSavedRoom(hosted.machine))?.room.returning?.length, poll).toBe(1);
   hosted.host.signal("SIGTERM");
-  await expect(hosted.host.exited).resolves.toEqual({ code: 0, signal: null });
+  await expect(hosted.host.exited).resolves.toEqual(pausedExit);
   await alice.who.notices.waitFor((notice) => notice.kind === "host-away", { what: "the host to be away" });
   const [file] = (await savedRoomFiles(hosted.machine)).states;
   expect(file).toBeDefined();
@@ -142,8 +145,8 @@ async function reloadScenario(signal: "SIGTERM" | "SIGHUP"): Promise<void> {
   for (const { who } of everyone) {
     await who.messages.waitFor((message) => message.type === "prompt.queued" && message.prompt.promptId === queued, { what: `${who.name} to see Bob's prompt queued` });
   }
-  // It is saved without waiting for the pause: a host that is killed instead, as on Windows, never gets to save.
-  await expect.poll(async () => (await readSavedRoom(machine))?.room.queue.map((prompt) => prompt.promptId) ?? [], poll).toContain(queued);
+  // It is saved at once, not with the save 5 s after any change: a host that is killed, as on Windows, never gets to that one.
+  await expect.poll(async () => (await readSavedRoom(machine))?.room.queue.map((prompt) => prompt.promptId) ?? [], { ...poll, timeout: 4_000 }).toContain(queued);
   const beforePause = await readSavedRoom(machine);
   const seenSeq = Object.fromEntries(everyone.map(({ who }) => [who.name, lastSeq(who.messages.items)]));
   const pausedAt = Object.fromEntries(everyone.map(({ who }) => [who.name, who.messages.items.length]));
@@ -152,7 +155,7 @@ async function reloadScenario(signal: "SIGTERM" | "SIGHUP"): Promise<void> {
   // Reload: pause, and relaunch at once.
   oldHost.signal(signal);
   const newHost = spawnHost([...vscodeHostArgs("codex", "Hana", relay.url), "--resume", "--resume-room-only"], { machine, cwd: repo });
-  await expect(oldHost.exited).resolves.toEqual({ code: 0, signal: null });
+  await expect(oldHost.exited).resolves.toEqual(pausedExit);
 
   const resumed = await newHost.invite();
   expect(resumed).toMatchObject({ token: invite.token, relayUrl: relay.url, resumed: true });
@@ -213,12 +216,12 @@ async function reloadScenario(signal: "SIGTERM" | "SIGHUP"): Promise<void> {
   expect(Math.min(...checkpointSequences(alice.who.messages.items.slice(pausedAt.Alice)))).toBeGreaterThanOrEqual(savedCheckpoint + 1_000);
 }
 
-describe.skipIf(process.platform === "win32")("host pause and resume (process-level)", () => {
+describe("host pause and resume (process-level)", () => {
   it("1. a VS Code reload (SIGTERM) pauses the room and the relaunched host resumes it", { repeats }, async () => {
     await reloadScenario("SIGTERM");
   });
 
-  it("2. a closed terminal (SIGHUP) pauses the room the same way", { repeats }, async () => {
+  it.skipIf(windows)("2. a closed terminal (SIGHUP) pauses the room the same way", { repeats }, async () => {
     await reloadScenario("SIGHUP");
   });
 
@@ -231,7 +234,7 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
     // The turn's end is saved at once, with both participants' rejoin keys.
     await expect.poll(async () => {
       const saved = await readSavedRoom(machine);
-      const returning = (saved?.room as { returning?: unknown[] } | undefined)?.returning ?? [];
+      const returning = saved?.room.returning ?? [];
       const ended = JSON.stringify(saved?.room.transcript ?? "").includes("\"turn.completed\"");
       return returning.length === 2 && ended;
     }, poll).toBe(true);
@@ -274,7 +277,7 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
     await savedRoomOnDisk(machine);
 
     host.signal("SIGTERM");
-    await expect(host.exited).resolves.toEqual({ code: 0, signal: null });
+    await expect(host.exited).resolves.toEqual(pausedExit);
     await alice.who.notices.waitFor((notice) => notice.kind === "host-away", { what: "the host to be away" });
     expect((await savedRoomFiles(machine)).states).toHaveLength(1);
 
@@ -295,7 +298,7 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
     host.signal("SIGTERM");
     const fresh = spawnHost(vscodeHostArgs("codex", "Hana", relay.url), { machine, cwd: repo });
     await expect(alice.who.fatal.waitFor(() => true, { what: "the paused room to end" })).resolves.toMatch(/The host ended the room/);
-    await expect(host.exited).resolves.toEqual({ code: 0, signal: null });
+    await expect(host.exited).resolves.toEqual(pausedExit);
     const next = await fresh.invite();
     expect(next.resumed).toBeUndefined();
     expect(next.token.split(".")[0]).not.toBe(invite.token.split(".")[0]);
@@ -322,7 +325,7 @@ describe.skipIf(process.platform === "win32")("host pause and resume (process-le
     await savedRoomOnDisk(machine);
 
     host.signal("SIGTERM");
-    await expect(host.exited).resolves.toEqual({ code: 0, signal: null });
+    await expect(host.exited).resolves.toEqual(pausedExit);
     await sleep(700);
     await expect(alice.who.fatal.waitFor(() => true, { what: "the relay to close the room" })).resolves.toMatch(/did not reconnect/);
 

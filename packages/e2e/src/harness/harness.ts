@@ -286,7 +286,7 @@ interface SavedRoomFile {
   pid: number;
   checkpoint: { sequence: number; parent: string };
   agent: { provider: string; threadId?: string };
-  room: { epoch: string; queue: Array<{ promptId: string; text: string }>; transcript: unknown };
+  room: { epoch: string; queue: Array<{ promptId: string; text: string }>; transcript: unknown; returning?: unknown[] };
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +376,11 @@ export function spawnHost(
     stderr: () => stderr,
     stdin: child.stdin as Writable,
     exited,
-    signal: (signal) => { child.kill(signal); },
+    signal: (signal) => {
+      // On Windows any signal ends the process at once, so its room is ended as VS Code ends it: over stdin.
+      if (process.platform === "win32" && signal === "SIGINT") child.stdin?.write("/end\n");
+      else child.kill(signal);
+    },
     invite: async (waitOptions = {}) => {
       const what = `the host's invite (stderr: ${stderr.slice(-500)})`;
       return await status.waitFor((event) => event.kind === "invite", { timeoutMs: waitOptions.timeoutMs ?? 20_000, what }) as Extract<SessionStatusEvent, { kind: "invite" }>;
