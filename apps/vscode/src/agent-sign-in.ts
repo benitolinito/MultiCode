@@ -69,6 +69,13 @@ export function agentLoginFailure(provider: AgentProvider, message: string): str
   return message.replace(terminalRunAdvice, `Install ${name}, or set ${setting} in your User settings to the full path of its executable.`);
 }
 
+/** The CLI could not run the agent at all: nothing about its sign-in is worth asking. */
+class AgentNotRunError extends Error {
+  constructor(message: string, readonly notFound: boolean) { super(message); }
+}
+
+const installGuides: Record<AgentProvider, string> = { claude: "https://code.claude.com/docs/en/setup", codex: "https://github.com/openai/codex" };
+
 /** API-key mode: the Claude CLI is signed in with an Anthropic Console account, so it has API-billed credentials and there is no key to pass. */
 export function claudeHasConsoleLogin(status: ClaudeAuthStatus | undefined): boolean {
   return status?.loggedIn === true && status.authMethod === "api_key";
@@ -102,8 +109,27 @@ export class AgentSignIn {
 
   /** Checks the agent's sign-in before hosting. Undefined means the host backed out or must sign in first. */
   async prepareHost(provider: AgentProvider, configuredExecutable: string | undefined): Promise<HostLaunch | undefined> {
-    if (provider === "codex") return this.prepareCodex(configuredExecutable);
-    return this.prepareClaude(configuredExecutable);
+    try {
+      return await (provider === "codex" ? this.prepareCodex(configuredExecutable) : this.prepareClaude(configuredExecutable));
+    } catch (error) {
+      if (!(error instanceof AgentNotRunError)) throw error;
+      this.output.appendLine(error.message);
+      this.reportNotRun(provider, error, configuredExecutable);
+      return undefined;
+    }
+  }
+
+  /** The agent isn't installed, or its setting names a file that can't run: say what to do, with a way to do it. */
+  private reportNotRun(provider: AgentProvider, error: AgentNotRunError, configuredExecutable: string | undefined): void {
+    const [name, setting] = provider === "claude" ? ["Claude Code", "multicode.claudeExecutable"] : ["Codex", "multicode.codexExecutable"];
+    const message = error.notFound && !configuredExecutable
+      ? `${name} isn't installed, or VS Code can't find it. Install it and restart VS Code, or set ${setting} to its full path.`
+      : error.message;
+    const install = `Install ${name}`, openSettings = "Open Settings";
+    void vscode.window.showErrorMessage(message, install, openSettings).then((choice) => {
+      if (choice === install) void vscode.env.openExternal(vscode.Uri.parse(installGuides[provider]));
+      if (choice === openSettings) void vscode.commands.executeCommand("workbench.action.openSettings", setting);
+    });
   }
 
   /** The `--claude-auth` arguments and credentials `multicode doctor` should check with. */
@@ -205,7 +231,9 @@ export class AgentSignIn {
       stdout = await this.cli.run(args, this.workspaceDirectory(), { echo: "none", credentials: { passThrough: options.passThrough ?? true }, timeoutMs: this.agentLoginTimeoutMs, maxBytes: 64 * 1024 });
     } catch (error) {
       if (!(error instanceof Error) || error instanceof CliTimeoutError || "code" in error) throw error;
-      throw new Error(agentLoginFailure(provider, error.message.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim()) || error.message);
+      const said = error.message.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim();
+      const message = agentLoginFailure(provider, said) || error.message;
+      throw said.includes(terminalRunAdvice) ? new AgentNotRunError(message, said.includes("(ENOENT)")) : new Error(message);
     }
     const report = parseAgentLoginReport(stdout.trim().split("\n").at(-1) ?? "", provider);
     if (report) return report;
@@ -246,6 +274,7 @@ export class AgentSignIn {
     try {
       login = await this.agentLogin("claude", configuredExecutable);
     } catch (error) {
+      if (error instanceof AgentNotRunError) throw error;
       void vscode.window.showErrorMessage(`Could not check how Claude is signed in: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;
     }
@@ -299,12 +328,13 @@ export class AgentSignIn {
     });
   }
 
-  /** Codex is never blocked: a signed-out CLI may still use a custom model provider. */
+  /** Codex is never blocked for its sign-in, as a signed-out CLI may still use a custom model provider; only when it can't run. */
   private async prepareCodex(configuredExecutable: string | undefined): Promise<HostLaunch | undefined> {
     let login: AgentLoginReport;
     try {
       login = await this.agentLogin("codex", configuredExecutable);
     } catch (error) {
+      if (error instanceof AgentNotRunError) throw error;
       this.output.appendLine(`Could not check how Codex is signed in: ${error instanceof Error ? error.message : String(error)}`);
       return { credentials: {} };
     }
@@ -345,7 +375,10 @@ export class AgentSignIn {
   private async prepareClaudeApiKey(configuredExecutable: string | undefined): Promise<{ key?: string } | undefined> {
     const existing = await this.existingClaudeApiKey();
     if (existing) return { key: existing };
-    const status = await this.readClaudeStatus(configuredExecutable).catch(() => undefined);
+    const status = await this.readClaudeStatus(configuredExecutable).catch((error: unknown) => {
+      if (error instanceof AgentNotRunError) throw error;
+      return undefined;
+    });
     if (claudeHasConsoleLogin(status)) return {};
     const choice = await vscode.window.showWarningMessage(
       "MultiCode needs an Anthropic API key to host Claude.",
@@ -365,6 +398,7 @@ export class AgentSignIn {
     try {
       ({ status, plan = "" } = await this.readClaudeLogin(configuredExecutable));
     } catch (error) {
+      if (error instanceof AgentNotRunError) throw error;
       const selection = await vscode.window.showWarningMessage(
         `MultiCode could not verify the local Claude login: ${error instanceof Error ? error.message : String(error)}`,
         { modal: true, detail: "You can continue and let the Agent SDK validate the login, or open a terminal to sign in first." },

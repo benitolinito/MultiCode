@@ -83,13 +83,16 @@ export function askRoomToken(): Thenable<string | undefined> {
   });
 }
 
-/** Host: which agent, with the configured default first. */
-export async function pickHostAgent(): Promise<AgentProvider | undefined> {
+/** Host: which agent, with an installed one first, then the configured default. One that isn't installed says so. */
+export async function pickHostAgent(installed: (provider: AgentProvider) => boolean): Promise<AgentProvider | undefined> {
   const configured = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex");
   const providers = [
     { label: "Codex", description: "OpenAI Codex app-server", provider: "codex" as const },
     { label: "Claude", description: "Claude Code CLI", provider: "claude" as const },
-  ].sort((left, right) => Number(right.provider === configured) - Number(left.provider === configured));
+  ].map((agent) => {
+    const missing = !installed(agent.provider);
+    return { ...agent, missing, ...(missing ? { description: "Not installed" } : {}) };
+  }).sort((left, right) => Number(left.missing) - Number(right.missing) || Number(right.provider === configured) - Number(left.provider === configured));
   return (await vscode.window.showQuickPick(providers, { placeHolder: "Choose the coding agent for this room", ignoreFocusOut: true }))?.provider;
 }
 

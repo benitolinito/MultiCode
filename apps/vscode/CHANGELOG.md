@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Choosing an agent for a room lists the one you have installed first, and says which isn't. Hosting with a missing one now says so, with buttons to install it or set its path. A missing Codex failed with advice for the terminal, and with Claude Code missing you could be asked for an API key first.
+- `multicode host` checks that Claude Code is installed before it opens a room when it uses an API key. It opened the room, then failed.
+
 ## 0.7.9
 
 - `multicode host` uses Claude Code when Codex isn't installed. It opened a room for Codex, which then failed with `spawn codex ENOENT`. With neither installed, it says so.

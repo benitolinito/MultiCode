@@ -22,7 +22,7 @@ import { createInterface } from "node:readline/promises";
 import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
 import { execAgentFile } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
-import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
+import { agentRunError, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
   claudeAuthDetail,
   claudeAuthMode,
@@ -69,12 +69,15 @@ export async function resolveExecutable(command: string, environment: NodeJS.Pro
   return command;
 }
 
-/** The agents installed here, Codex first: those whose executable is a file, found on PATH or named in the environment. */
+/** Whether an agent's executable is there to run: the file it names, or one of that name on PATH. */
+async function executableExists(executable: string, environment: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const resolved = await resolveExecutable(executable, environment);
+  return path.isAbsolute(resolved) && await access(resolved).then(() => true, () => false);
+}
+
+/** The agents installed here, Codex first: those whose executable is on PATH or named in the environment. */
 export async function installedAgents(environment: NodeJS.ProcessEnv = process.env): Promise<AgentProvider[]> {
-  const found = await Promise.all((["codex", "claude"] as const).map(async (provider) => {
-    const executable = await resolveExecutable(agentExecutable(provider), environment);
-    return path.isAbsolute(executable) && await access(executable).then(() => true, () => false) ? [provider] : [];
-  }));
+  const found = await Promise.all((["codex", "claude"] as const).map(async (provider) => await executableExists(agentExecutable(provider), environment) ? [provider] : []));
   return found.flat();
 }
 
@@ -472,6 +475,8 @@ export async function preflightAgentAuthentication(
   const executable = agentExecutable(provider, executablePath);
   const explicit = provider === "claude" ? explicitClaudeAuthMode(authModeValue) : undefined;
   if (explicit) {
+    // An API key in the environment, and "auto", are taken without running Claude: a missing one would only show once the room is open.
+    if (!await executableExists(executable)) throw agentRunError(executable, "ENOENT");
     const status = await preflightClaudeAuthentication(executable, explicit, process.env);
     if (status) console.log(out.success(`${out.label("Claude sign-in")} ${out.muted(claudeAuthDetail(status.source, status.source === "api-key" ? status.authMethod : status.subscriptionType))}`));
     if (explicit === "subscription" && !await hasPlanConsent("claude", dataDirectory)) console.error(err.warning(claudeSubscriptionNotice));

@@ -1,6 +1,6 @@
 import { pullRequestHiddenCharactersWarning, type HostCommandResult } from "@multicode/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cancelHandoff, conversationAge, copyInvite, handOffRoom, handoffConfirmation, handoffTargetItems, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHandoffConversation, saveTranscript } from "./commands.js";
+import { cancelHandoff, conversationAge, copyInvite, handOffRoom, handoffConfirmation, handoffTargetItems, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHandoffConversation, pickHostAgent, saveTranscript } from "./commands.js";
 import type { MultiCodeController } from "./extension.js";
 
 const { showWarningMessage } = vi.hoisted(() => ({ showWarningMessage: vi.fn((_message: string, _options?: unknown, ..._items: string[]): Promise<string | undefined> => Promise.resolve(undefined)) }));
@@ -17,6 +17,31 @@ vi.mock("vscode", () => ({
   ProgressLocation: { Notification: 15 },
   QuickPickItemKind: { Separator: -1, Default: 0 },
 }));
+
+describe("pickHostAgent", () => {
+  beforeEach(() => { showQuickPick.mockReset(); settings.clear(); });
+
+  /** The picker's rows when only these agents are installed. */
+  async function rows(...installed: string[]): Promise<string[]> {
+    showQuickPick.mockResolvedValueOnce(undefined);
+    await pickHostAgent((agent) => installed.includes(agent));
+    return (showQuickPick.mock.lastCall?.[0] as Array<{ label: string; description: string }>).map(({ label, description }) => `${label}: ${description}`);
+  }
+
+  it("lists an installed agent first and says which isn't, then follows the default", async () => {
+    expect(await rows("codex", "claude")).toEqual(["Codex: OpenAI Codex app-server", "Claude: Claude Code CLI"]);
+    expect(await rows("claude")).toEqual(["Claude: Claude Code CLI", "Codex: Not installed"]);
+    expect(await rows()).toEqual(["Codex: Not installed", "Claude: Not installed"]);
+    settings.set("defaultAgent", "claude");
+    expect(await rows("codex", "claude")).toEqual(["Claude: Claude Code CLI", "Codex: OpenAI Codex app-server"]);
+    expect(await rows("codex")).toEqual(["Codex: OpenAI Codex app-server", "Claude: Not installed"]);
+  });
+
+  it("still takes one it couldn't find, which hosting then checks", async () => {
+    showQuickPick.mockImplementationOnce((items: Array<{ label: string }>) => Promise.resolve(items.find(({ label }) => label === "Codex")));
+    expect(await pickHostAgent(() => false)).toBe("codex");
+  });
+});
 
 describe("pickConversation", () => {
   beforeEach(() => { showQuickPick.mockReset(); });

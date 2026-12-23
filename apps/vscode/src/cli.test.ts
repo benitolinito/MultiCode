@@ -159,6 +159,29 @@ describe("command", () => {
   });
 });
 
+describe("agentInstalled", () => {
+  const cli = (platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, ...found: string[]) => new MultiCodeCli("/nonexistent/extension", output, [], { platform, environment, exists: (candidate) => found.includes(candidate) });
+
+  it("finds an agent on PATH as npm installs it on Windows, never one in the workspace", () => {
+    const environment = { Path: ".;C:\\npm", PATHEXT: ".EXE;.CMD" };
+    const windows = cli("win32", environment, "C:\\npm\\claude.cmd", "codex.cmd", ".\\codex.cmd");
+    expect(windows.agentInstalled("claude")).toBe(true);
+    expect(windows.agentInstalled("codex")).toBe(false);
+  });
+
+  it("finds an agent on PATH elsewhere", () => {
+    const mac = cli("darwin", { PATH: "/usr/bin:/opt/homebrew/bin" }, "/opt/homebrew/bin/codex");
+    expect(mac.agentInstalled("codex")).toBe(true);
+    expect(mac.agentInstalled("claude")).toBe(false);
+  });
+
+  it("looks at the executable set in User settings instead", () => {
+    set("claudeExecutable", { globalValue: "/opt/claude" });
+    expect(cli("linux", { PATH: "/usr/bin" }, "/opt/claude").agentInstalled("claude")).toBe(true);
+    expect(cli("linux", { PATH: "/usr/bin" }, "/usr/bin/claude").agentInstalled("claude")).toBe(false);
+  });
+});
+
 describe("run", () => {
   // A stand-in CLI, run by this Node.js as multicode.executable: it does what its first argument says.
   const directory = mkdtempSync(path.join(tmpdir(), "multicode-cli-run-"));

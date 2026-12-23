@@ -584,6 +584,17 @@ describe("preflightAgentAuthentication", () => {
   });
 });
 
+describe("preflightAgentAuthentication with a sign-in named", () => {
+  it.each(["api-key", "auto", "subscription"])("refuses to host with a Claude that isn't there (%s), key or not", async (mode) => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+    try {
+      await expect(preflightAgentAuthentication("claude", path.join(tmpdir(), "no-such-claude"), mode)).rejects.toMatchObject({ code: "ENOENT", message: expect.stringMatching(/^Could not run .*no-such-claude \(ENOENT\)/) as string });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe("denyUnsupportedStructuredInput", () => {
   const question = { type: "input.requested" as const, requestId: "codex:7", toolUseId: "item_1", questions: [] };
 

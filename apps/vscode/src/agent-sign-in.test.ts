@@ -6,15 +6,20 @@ import type { ExtensionContext, OutputChannel } from "vscode";
 import { AgentSignIn, agentLoginFailure, loginBilling, claudeAuthStatus, claudeHasConsoleLogin, claudeSubscriptionProblem } from "./agent-sign-in.js";
 import { type AgentCredentials, MultiCodeCli } from "./cli.js";
 
-const { settings, showWarningMessage, showErrorMessage, createTerminal } = vi.hoisted(() => ({
+const { settings, showWarningMessage, showErrorMessage, createTerminal, openExternal, executeCommand } = vi.hoisted(() => ({
   settings: new Map<string, unknown>(),
   showWarningMessage: vi.fn((..._args: unknown[]) => Promise.resolve<string | undefined>(undefined)),
   showErrorMessage: vi.fn((..._args: unknown[]) => Promise.resolve<string | undefined>(undefined)),
   createTerminal: vi.fn((..._args: unknown[]) => ({ show: () => undefined })),
+  openExternal: vi.fn(),
+  executeCommand: vi.fn(),
 }));
 
 vi.mock("vscode", () => ({
   ConfigurationTarget: { Global: 1 },
+  Uri: { parse: (value: string) => value },
+  env: { openExternal },
+  commands: { executeCommand },
   window: {
     showWarningMessage,
     showErrorMessage,
@@ -181,15 +186,6 @@ describe("fixed Claude authentication checks", () => {
       expect(showWarningMessage).toHaveBeenNthCalledWith(1, expect.stringMatching(/^MultiCode could not verify the local Claude login: .*too old/), expect.anything(), "Continue", "Open Sign-In Terminal");
     });
 
-    it("names multicode.claudeExecutable, not --agent-executable, when Claude is not installed", async () => {
-      const signIn = await fakeCli({ fail: "Could not run claude (ENOENT). Install it or pass --agent-executable." });
-      await expect(signIn.prepareHost("claude", undefined)).resolves.toBeUndefined();
-      expect(showWarningMessage).toHaveBeenCalledWith(
-        "MultiCode could not verify the local Claude login: Could not run claude (ENOENT). Install Claude Code, or set multicode.claudeExecutable in your User settings to the full path of its executable.",
-        expect.anything(), "Continue", "Open Sign-In Terminal",
-      );
-    });
-
     it("stops a CLI that never answers and reports it as unverified", async () => {
       const signIn = await fakeCli({ hang: true });
       await expect(signIn.prepareHost("claude", undefined)).resolves.toBeUndefined();
@@ -197,6 +193,40 @@ describe("fixed Claude authentication checks", () => {
       const pid = (await calls())[0]?.pid ?? 0;
       expect(pid).toBeGreaterThan(0);
       await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 });
+    });
+  });
+
+  describe("an agent that can't be run", () => {
+    const missing = (name: string) => ({ fail: `Could not run ${name} (ENOENT). Install it or pass --agent-executable.` });
+
+    it.each(["auto", "apiKey", "subscription"])("says Claude Code isn't installed, whatever the sign-in setting (%s), and asks nothing else", async (authentication) => {
+      settings.set("claudeAuthentication", authentication);
+      const signIn = await fakeCli(missing("claude"));
+      await expect(signIn.prepareHost("claude", undefined)).resolves.toBeUndefined();
+      expect(showErrorMessage).toHaveBeenCalledExactlyOnceWith("Claude Code isn't installed, or VS Code can't find it. Install it and restart VS Code, or set multicode.claudeExecutable to its full path.", "Install Claude Code", "Open Settings");
+      expect(showWarningMessage).not.toHaveBeenCalled();
+    });
+
+    it("stops for a missing Codex too, and opens its install page or the setting", async () => {
+      showErrorMessage.mockResolvedValueOnce("Install Codex").mockResolvedValueOnce("Open Settings");
+      const signIn = await fakeCli(missing("codex"));
+      await expect(signIn.prepareHost("codex", undefined)).resolves.toBeUndefined();
+      expect(showErrorMessage).toHaveBeenCalledWith(expect.stringMatching(/^Codex isn't installed/), "Install Codex", "Open Settings");
+      await vi.waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://github.com/openai/codex"));
+      await signIn.prepareHost("codex", undefined);
+      await vi.waitFor(() => expect(executeCommand).toHaveBeenCalledWith("workbench.action.openSettings", "multicode.codexExecutable"));
+    });
+
+    it("names the file when a setting points at one that can't run", async () => {
+      const signIn = await fakeCli(missing("/opt/codex"));
+      await expect(signIn.prepareHost("codex", "/opt/codex")).resolves.toBeUndefined();
+      expect(showErrorMessage).toHaveBeenCalledWith("Could not run /opt/codex (ENOENT). Install Codex, or set multicode.codexExecutable in your User settings to the full path of its executable.", "Install Codex", "Open Settings");
+    });
+
+    it("still hosts with a Codex whose sign-in couldn't be read", async () => {
+      const signIn = await fakeCli({ fail: "codex did not answer within 10s" });
+      await expect(signIn.prepareHost("codex", undefined)).resolves.toEqual({ credentials: {} });
+      expect(showErrorMessage).not.toHaveBeenCalled();
     });
   });
 

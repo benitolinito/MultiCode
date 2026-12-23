@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
-import { AgentSignIn, type HostBilling } from "./agent-sign-in.js";
+import { AgentSignIn, agentLoginFailure, type HostBilling } from "./agent-sign-in.js";
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, CliTimeoutError, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
@@ -206,7 +206,7 @@ export class MultiCodeController implements vscode.Disposable {
       void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
       return;
     }
-    const provider = await pickHostAgent();
+    const provider = await pickHostAgent((agent) => this.cli.agentInstalled(agent));
     if (!provider) return;
     this.agentProvider = provider;
     const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
@@ -738,7 +738,7 @@ export class MultiCodeController implements vscode.Disposable {
       this.showConnection();
       if (event.state !== "connected") this.chat.handle({ type: "room.error", message: event.state === "lost" ? "The relay closed the room, so participants can't reach it." : "Participants can't reach the room; reconnecting to the relay." });
     } else if (event.kind === "error") {
-      state.failure = event.message;
+      state.failure = agentLoginFailure(this.agentProvider, event.message);
     } else if (event.kind === "handoff") {
       this.hostHandoffStatus(event);
     } else if (event.kind === "resume-failed") {
