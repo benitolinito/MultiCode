@@ -22,6 +22,18 @@ describe("renderChatMarkdown", () => {
     expect(html).toContain("<td>4</td>");
   });
 
+  it("links the files an agent names", () => {
+    const render = (source: string) => renderChatMarkdown(source).trim();
+    expect(render("See `src/app.ts:42`.")).toBe('<p>See <a href="src/app.ts#L42"><code>src/app.ts:42</code></a>.</p>');
+    expect(render("Fixed in src/lib.rs:10 (and docs/a.md:3-5).")).toBe('<p>Fixed in <a href="src/lib.rs#L10">src/lib.rs:10</a> (and <a href="docs/a.md#L3-5">docs/a.md:3-5</a>).</p>');
+    // A name alone in plain text, a link's own text and code blocks stay as written.
+    expect(render("Updated README.md with `npm test`")).toBe("<p>Updated README.md with <code>npm test</code></p>");
+    expect(render("[`app.ts`](https://example.com/x)")).toBe('<p><a href="https://example.com/x"><code>app.ts</code></a></p>');
+    expect(render("https://x.dev/a.ts:12")).toBe('<p><a href="https://x.dev/a.ts:12">https://x.dev/a.ts:12</a></p>');
+    expect(render("```\nsrc/app.ts:42\n```")).not.toContain("<a");
+    expect(render("`//attacker.example/share/a.ts:1` \\\\\\\\attacker\\share\\c.ts:1")).not.toContain("<a");
+  });
+
   it("does not activate raw HTML or unsafe links", () => {
     const html = renderChatMarkdown('<script>alert(1)</script>\n\n[open](javascript:alert(1))');
 

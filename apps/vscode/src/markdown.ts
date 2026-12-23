@@ -1,5 +1,5 @@
-import MarkdownIt from "markdown-it";
-import { isNetworkPath, isSchemeLikeFilePath } from "./file-link.js";
+import MarkdownIt, { type Token } from "markdown-it";
+import { fileReferenceHref, isNetworkPath, isSchemeLikeFilePath, textFileReferences } from "./file-link.js";
 import { highlightCode } from "./syntax-highlight.js";
 
 const parser = new MarkdownIt({
@@ -34,6 +34,41 @@ parser.validateLink = (url) => {
   if (!scheme) return !isNetworkPath(href);
   return linkSchemes.has(scheme) || isSchemeLikeFilePath(href);
 };
+
+// Agents name files as `src/app.ts:42`, which their own apps make clickable: link the ones written as code, and
+// `path:line` in plain text, to the file. The href goes through validateLink like any other.
+parser.core.ruler.push("file_references", (state) => {
+  const linked = (href: string, content: Token): Token[] => {
+    const open = new state.Token("link_open", "a", 1);
+    open.attrSet("href", href);
+    return [open, content, new state.Token("link_close", "a", -1)];
+  };
+  const text = (content: string): Token => { const token = new state.Token("text", "", 0); token.content = content; return token; };
+  for (const block of state.tokens) {
+    if (block.type !== "inline" || !block.children) continue;
+    let links = 0;
+    block.children = block.children.flatMap((token) => {
+      links += token.type === "link_open" ? 1 : token.type === "link_close" ? -1 : 0;
+      if (links > 0) return [token];
+      if (token.type === "code_inline") {
+        const href = fileReferenceHref(token.content);
+        return href && parser.validateLink(href) ? linked(href, token) : [token];
+      }
+      if (token.type !== "text") return [token];
+      const parts: Token[] = [];
+      let end = 0;
+      for (const { index, reference, href } of textFileReferences(token.content)) {
+        if (!parser.validateLink(href)) continue;
+        if (index > end) parts.push(text(token.content.slice(end, index)));
+        parts.push(...linked(href, text(reference)));
+        end = index + reference.length;
+      }
+      if (!end) return [token];
+      if (end < token.content.length) parts.push(text(token.content.slice(end)));
+      return parts;
+    });
+  }
+});
 
 /** Render untrusted chat Markdown. Raw HTML and unsafe link schemes stay inert. */
 export function renderChatMarkdown(source: string): string {

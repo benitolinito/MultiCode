@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
@@ -8,7 +8,7 @@ import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, CliTimeoutError, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { askContinueConversation, askRoomToken, cancelHandoff, copyInvite, doctor, handOffRoom, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, saveTranscript, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
-import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
+import { filesNamed, parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
@@ -590,13 +590,18 @@ export class MultiCodeController implements vscode.Disposable {
 
   /** Repository-relative paths for the composer's @ picker, best matches first. */
   async searchWorkspaceFiles(query: string): Promise<string[]> {
+    return rankFileMatches(await this.workspaceFiles(), query);
+  }
+
+  /** The room workspace's files, listed again after 30 seconds, or now when `refresh` is set. */
+  private async workspaceFiles(refresh = false): Promise<string[]> {
     const root = this.roomRoot();
-    if (!this.fileIndex || this.fileIndex.root !== root || Date.now() - this.fileIndex.at > 30_000) {
+    if (refresh || !this.fileIndex || this.fileIndex.root !== root || Date.now() - this.fileIndex.at > 30_000) {
       const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), "{**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/out/**,**/coverage/**,**/.next/**}", 20_000);
       const files = uris.flatMap((uri) => roomRelativePath(root, uri.fsPath) ?? []).sort();
       this.fileIndex = { root, files, at: Date.now() };
     }
-    return rankFileMatches(this.fileIndex.files, query);
+    return this.fileIndex.files;
   }
 
   /** "Add Selection to Prompt": mention the selected lines as `@file#L10-20`, or the whole file when nothing is selected. */
@@ -646,8 +651,16 @@ export class MultiCodeController implements vscode.Disposable {
     const parsed = parseWorkspaceFileReference(reference);
     if (!parsed) return;
     const root = this.roomRoot();
+    let file = parsed.file;
     try {
-      const realTarget = resolveWorkspaceFile(root, parsed.file, realpathSync.native);
+      if (!path.isAbsolute(file) && roomRelativePath(root, file) && !existsSync(path.resolve(root, file))) {
+        // Agents often name a file without its folder.
+        const named = filesNamed(await this.workspaceFiles(true), file);
+        const chosen = named.length > 1 ? await vscode.window.showQuickPick(named, { placeHolder: `Which ${plainNotice(file)}?` }) : named[0];
+        if (named.length > 1 && !chosen) return;
+        file = chosen ?? file;
+      }
+      const realTarget = resolveWorkspaceFile(root, file, realpathSync.native);
       if (!realTarget) {
         void vscode.window.showWarningMessage("MultiCode refused to open a link outside the room workspace.");
         return;

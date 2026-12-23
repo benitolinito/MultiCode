@@ -38,6 +38,45 @@ export function isNetworkPath(href: string): boolean {
   return /^[\\/]{2}/.test(target);
 }
 
+/** File types an agent's answer names; a list, so `console.log` or `process.env` isn't taken for a file. */
+const fileTypes = new Set(("astro bash bat c cc cfg cjs clj cmake conf cpp cs css csv cts cxx dart diff ex exs fs go gql gradle graphql h hbs hpp hs htm html ini "
+  + "ipynb java jl js json json5 jsonc jsx kt kts less lock lua m md mdx mjs ml mm mts patch php pl prisma proto ps1 py pyi r rb rs rst sass scala scss sh sol "
+  + "sql svelte svg swift tex tf toml ts tsv tsx txt vb vue xml yaml yml zig zsh").split(" "));
+/** Libraries named like a file. */
+const libraryNames = /^(?:node|next|nuxt|vue|react|express|three|d3|chart|discord|moment|p5|ember|backbone|alpine|ext|socket\.io)\.js$/i;
+const lineSuffix = String.raw`:(\d{1,7})(?:([:-])(\d{1,7}))?`;
+const codeReference = new RegExp(String.raw`^((?:[A-Za-z]:[\\/]|[\\/])?(?:[\w@.+$()[\]-]+[\\/])*[\w@.+$()[\]-]+)(?:${lineSuffix})?$`);
+const textReference = new RegExp(String.raw`(?<![\w@.+$\\/:-])((?:[A-Za-z]:[\\/]|[\\/])?(?:[\w@.+$-]+[\\/])*[\w@.+$-]+)${lineSuffix}(?![\w:/\\-])`, "g");
+
+function referenceHref(file: string, line: string | undefined, separator: string | undefined, second: string | undefined): string | undefined {
+  const name = file.slice(Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")) + 1);
+  const type = /[^.]\.([A-Za-z0-9]+)$/.exec(name)?.[1]?.toLowerCase();
+  if (!type || !fileTypes.has(type) || (!line && libraryNames.test(file))) return undefined;
+  const path = file.replaceAll("\\", "/").split("/").map((part, index) => index === 0 && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)).join("/");
+  return path + (line ? `#L${line}${second ? (separator === ":" ? "C" : "-") + second : ""}` : "");
+}
+
+/** The link for inline code that is a file's name or path, with or without a line (`src/app.ts:42`), as agents write them. */
+export function fileReferenceHref(code: string): string | undefined {
+  if (code.length > 300) return undefined;
+  const match = codeReference.exec(code);
+  return match ? referenceHref(match[1] as string, match[2], match[3], match[4]) : undefined;
+}
+
+/** The `path:line` references in plain text. A name without a line stays text. */
+export function textFileReferences(text: string): Array<{ index: number; reference: string; href: string }> {
+  return [...text.matchAll(textReference)].flatMap((match) => {
+    const href = referenceHref(match[1] as string, match[2], match[3], match[4]);
+    return href ? [{ index: match.index, reference: match[0], href }] : [];
+  });
+}
+
+/** The workspace files a short name such as `session.ts` or `auth/session.ts` can mean, shortest path first. */
+export function filesNamed(files: readonly string[], name: string): string[] {
+  const wanted = name.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
+  return files.filter((file) => file === wanted || file.endsWith(`/${wanted}`)).sort((a, b) => a.length - b.length);
+}
+
 /** Parse a Markdown link target that may point at a workspace file and location. */
 export function parseWorkspaceFileReference(href: string): WorkspaceFileReference | undefined {
   const input = href.trim();

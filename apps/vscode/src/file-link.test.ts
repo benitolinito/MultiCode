@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
+import { fileReferenceHref, filesNamed, parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines, textFileReferences } from "./file-link.js";
 
 describe("selectionLines", () => {
   const at = (startLine: number, endLine: number, endCharacter: number, isEmpty = false) => ({ isEmpty, start: { line: startLine }, end: { line: endLine, character: endCharacter } });
@@ -10,6 +10,37 @@ describe("selectionLines", () => {
     // Whole lines selected by dragging to the start of the next line.
     expect(selectionLines(at(9, 12, 0))).toBe("L10-12");
     expect(selectionLines(at(3, 3, 0, true))).toBeUndefined();
+  });
+});
+
+describe("fileReferenceHref", () => {
+  it.each([
+    ["src/app.ts", "src/app.ts"], ["session.ts", "session.ts"], ["package.json", "package.json"], ["src/app.ts:42", "src/app.ts#L42"], ["src/app.ts:42:5", "src/app.ts#L42C5"],
+    ["src/app.ts:10-20", "src/app.ts#L10-20"], ["src\\app.ts:3", "src/app.ts#L3"], ["C:\\repo\\src\\app.ts:3", "C:/repo/src/app.ts#L3"], ["/repo/a.py", "/repo/a.py"],
+    ["../notes.md", "../notes.md"], ["app/[id]/page.tsx", "app/%5Bid%5D/page.tsx"], ["node.js:4", "node.js#L4"],
+  ])("links %s", (code, href) => {
+    expect(fileReferenceHref(code)).toBe(href);
+    // What the extension opens is the file that was written.
+    expect(parseWorkspaceFileReference(href)?.file).toBe(code.replaceAll("\\", "/").replace(/:\d.*$/, ""));
+  });
+
+  it.each(["npm test", "console.log", "process.env", "Array.from", "maxAge", "node.js", "Next.js", "example.com:8080", "127.0.0.1:3000", "v1.2.3", "*.ts", ".ts", "src/", "https://x.dev/a.ts", "//host/share/a.ts", "\\\\host\\share\\a.ts", "command:a.ts"])("leaves %s alone", (code) => {
+    expect(fileReferenceHref(code)).toBeUndefined();
+  });
+
+  it("stays quick on a long run of path characters", () => {
+    const started = performance.now();
+    textFileReferences("a/".repeat(50_000)); textFileReferences("a".repeat(100_000)); textFileReferences("a.".repeat(50_000) + ":");
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe("filesNamed", () => {
+  it("finds the files a name without its folder can mean", () => {
+    const files = ["src/auth/session.ts", "test/session.ts", "src/auth/user-session.ts", "session.tsx"];
+    expect(filesNamed(files, "session.ts")).toEqual(["test/session.ts", "src/auth/session.ts"]);
+    expect(filesNamed(files, "./auth/session.ts")).toEqual(["src/auth/session.ts"]);
+    expect(filesNamed(files, "missing.ts")).toEqual([]);
   });
 });
 

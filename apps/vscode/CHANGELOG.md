@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Files the agent names in its answers are links: click `src/app.ts:42` to open the file at that line. A name without its folder, such as `session.ts`, opens the file in the room's workspace with that name, or asks which one.
+
 ## 0.7.11
 
 - Security: in a Claude room, Claude can no longer list the host's other Claude Code sessions or send them messages. Claude Code allows both without asking, so anyone who could prompt the room could have had another session on the host's computer act on their instructions, with that session's own permissions. If you host Claude rooms with people you don't fully trust, update.

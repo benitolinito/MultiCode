@@ -253,6 +253,7 @@ details.thought[open] > summary .chev { transform: rotate(90deg); }
 .markdown pre { margin: 8px 0 10px; padding: 9px 11px; max-height: 320px; overflow: auto; border: 1px solid var(--hc); border-radius: 8px; background: var(--well); }
 .markdown pre code { padding: 0; background: transparent; white-space: pre; color: var(--vscode-editor-foreground, var(--fg)); }
 .markdown a { color: var(--vscode-textLink-foreground); text-decoration: none; }
+.markdown a code { color: inherit; }
 .markdown a:hover { color: var(--vscode-textLink-activeForeground); text-decoration: underline; }
 .markdown hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 8px 0; font-size: var(--text-small); }
