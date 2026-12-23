@@ -2,7 +2,7 @@
   "name": "multicode",
   "displayName": "MultiCode — Multiplayer Codex & Claude Code",
   "description": "Share one Codex or Claude Code session with your team. Multiplayer pair programming: steer the agent together and review live diffs. End-to-end encrypted.",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "private": true,
   "publisher": "benitolinito",
   "license": "MIT",
