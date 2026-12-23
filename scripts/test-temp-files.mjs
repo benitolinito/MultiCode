@@ -12,7 +12,15 @@ function remove(folder) {
   try { rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Still in use. */ }
 }
 
-/** Points `env` at a new folder in `parent`, and returns what removes it. Folders of runs that were killed go after a day. */
+/** Names the run's folder to the workers, for test-temp-setup.mjs. */
+export const runFolderVariable = "MULTICODE_TEST_TEMP";
+
+/**
+ * Makes a new folder in `parent`, names it in `env`, and returns what removes it. Folders of runs that were killed go after a day.
+ *
+ * TEMP and TMP stay as they are. Git Bash takes its /tmp from whichever of its programs started first, for every one running, so a
+ * shell a test started would give them all this folder, and removing it would leave shells outside the tests without a /tmp.
+ */
 export function useRunFolder(env, parent, now = Date.now()) {
   for (const name of readdirSync(parent)) {
     if (!name.startsWith(prefix)) continue;
@@ -20,17 +28,15 @@ export function useRunFolder(env, parent, now = Date.now()) {
     try { if (now - statSync(folder).mtimeMs > dayMs) remove(folder); } catch { /* Another run removed it. */ }
   }
   const folder = mkdtempSync(path.join(parent, prefix));
-  const previous = { TEMP: env.TEMP, TMP: env.TMP };
-  // os.tmpdir() reads TEMP, then TMP; the workers and the processes tests start inherit both.
-  env.TEMP = env.TMP = folder;
+  env[runFolderVariable] = folder;
   return () => {
-    for (const [key, value] of Object.entries(previous)) if (value === undefined) delete env[key]; else env[key] = value;
+    delete env[runFolderVariable];
     remove(folder);
   };
 }
 
 export default function setup() {
   // vitest calls this for the whole run and again for a project that extends its config.
-  if (process.platform !== "win32" || path.basename(tmpdir()).startsWith(prefix)) return undefined;
+  if (process.platform !== "win32" || process.env[runFolderVariable]) return undefined;
   return useRunFolder(process.env, tmpdir());
 }

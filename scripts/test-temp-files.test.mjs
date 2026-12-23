@@ -1,8 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { useRunFolder } from "./test-temp-files.mjs";
+import { runFolderVariable, useRunFolder } from "./test-temp-files.mjs";
 
 let parent = "";
 afterEach(() => rmSync(parent, { recursive: true, force: true }));
@@ -17,16 +18,16 @@ it("gives a run its own temporary folder and removes it, with folders left by ru
 
   const env = { TEMP: parent };
   const finish = useRunFolder(env, parent);
-  expect(path.dirname(env.TEMP)).toBe(parent);
-  expect(env.TMP).toBe(env.TEMP);
-  mkdirSync(path.join(env.TEMP, "left", "behind"), { recursive: true });
-  const folder = env.TEMP;
+  const folder = env[runFolderVariable];
+  expect(path.dirname(folder)).toBe(parent);
+  mkdirSync(path.join(folder, "left", "behind"), { recursive: true });
   finish();
   expect(existsSync(folder)).toBe(false);
   expect(env).toEqual({ TEMP: parent });
   expect(readdirSync(parent).sort()).toEqual(["mc-tests-running", "someone-elses"]);
 });
 
-it.runIf(process.platform === "win32")("runs the tests in that folder", () => {
+it.runIf(process.platform === "win32")("gives the tests that folder, and the programs they start the usual one", () => {
   expect(path.basename(tmpdir())).toMatch(/^mc-tests-/);
+  expect(execFileSync(process.execPath, ["-p", "os.tmpdir()"], { encoding: "utf8" }).trim()).toBe(path.dirname(tmpdir()));
 });

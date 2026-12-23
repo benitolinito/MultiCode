@@ -76,6 +76,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
+          setupFiles: ["./scripts/test-temp-setup.mjs"],
           // Many unit tests drive real git processes, which take several seconds once the machine
           // or a CI runner is busy. The 5 s default made them flaky there; a real hang still fails.
           testTimeout: 20_000,

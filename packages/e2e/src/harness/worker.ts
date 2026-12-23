@@ -129,7 +129,8 @@ export async function startWorker(options: WorkerOptions = {}): Promise<TestWork
   for (const [name, value] of Object.entries(vars)) if (value !== undefined) args.push("--var", `${name}:${value}`);
   const child: ChildProcess = spawn(process.execPath, args, {
     cwd: workerDirectory,
-    env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" },
+    // Its temporary files go with the state directory: on Windows it is ended without the chance to remove them.
+    env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", ...(process.platform === "win32" ? { TEMP: state, TMP: state } : {}) },
     // The IPC channel carries wrangler's ready message with its port (wrangler's launcher passes it on).
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,

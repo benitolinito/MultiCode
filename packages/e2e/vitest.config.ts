@@ -10,6 +10,7 @@ import { defineProject } from "vitest/config";
 export default defineProject({
   test: {
     name: "e2e",
+    setupFiles: ["../../scripts/test-temp-setup.mjs"],
     include: ["src/**/*.test.ts"],
     fileParallelism: false,
     testTimeout: 60_000,
