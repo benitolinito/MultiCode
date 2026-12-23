@@ -454,6 +454,32 @@ describe("RoomHost over the relay", () => {
       expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
     });
 
+    it("says nothing more when the reset timer fires a little before the reset time", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const { room, calls, join } = await setUp();
+        const grace = await join("Grace");
+        grace.send({ type: "prompt.submit", promptId: "g1", text: "First" });
+        await grace.next("prompt.started");
+        grace.send({ type: "prompt.submit", promptId: "g2", text: "Second" });
+        await grace.next("prompt.queued", (message) => message.prompt.promptId === "g2");
+        room.publishAgentEvent(agentStatus("t", "rate-limited", "Claude usage limit reached", { transient: true, tone: "warning", until: Date.now() + 60_000 }));
+        room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "turn-1", status: "failed" });
+        await notice(grace, "queue-paused");
+        // Windows timers can fire a little early: the clock still reads before the reset when the timer runs.
+        vi.setSystemTime(Date.now() - 1_000);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(room.queueHoldState()).toMatchObject({ reason: "rate-limited" });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect((await notice(grace, "queue-resumed")).event).toMatchObject({ text: "The usage limit has reset, so the queue is running again." });
+        await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
+        expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1", "g2"]);
+        expect(grace.messages.filter((message) => message.type === "agent.event" && message.event.type === "agent.status" && message.event.kind === "queue-paused")).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("tries again after a usage limit with no reset time, waiting longer while it holds", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
