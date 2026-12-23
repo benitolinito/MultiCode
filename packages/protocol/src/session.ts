@@ -656,6 +656,9 @@ const inviteUrlPattern = /wss?:\/\/[^\s'"`<>]+/gi;
 /** `CODE.secret` or `CODE.secret.reviewerSecret`, not touching other token characters. A sentence's final dot may follow. */
 const inviteTokenPattern = /(?<![A-Za-z0-9_.-])[A-Za-z0-9]{5}-?[A-Za-z0-9]{5}(?:\.[A-Za-z0-9_-]{40,}){1,2}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])/g;
 
+/** A read-only browser link: `https://multicode.party/watch/#v1/CODE/id/key`, or the same page on another relay. */
+const browserLinkPattern = /https?:\/\/\S+\/watch\/?#v1\//i;
+
 /**
  * The one invite in pasted text: a whole invite message, a `multicode join`
  * line, a direct invite URL, or a bare token. Returns that token or URL, for
@@ -682,6 +685,8 @@ export function extractInvite(text: string): string {
   const invites = [...found.values()];
   if (invites.length > 1) throw new Error("That text has more than one room token. Paste one invite at a time.");
   if (invites[0]) return invites[0].candidate;
+  if (browserLinkPattern.test(trimmed)) throw new Error("That is a browser link, for watching only: open it in your browser. To join the room, ask the host for an invite.");
+  if (/^https?:\/\/\S+$/i.test(trimmed)) throw new Error("That link has no room token in it. Paste the whole invite message, or just the token.");
   if (trimmed && !/\s/.test(trimmed)) return trimmed;
   // A bare token that a terminal or chat app wrapped across lines.
   const unwrapped = trimmed.replace(/\s+/g, "");

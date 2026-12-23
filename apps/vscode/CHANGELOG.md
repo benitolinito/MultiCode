@@ -6,6 +6,8 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 - Choosing an agent for a room lists the one you have installed first, and says which isn't. Hosting with a missing one now says so, with buttons to install it or set its path. A missing Codex failed with advice for the terminal, and with Claude Code missing you could be asked for an API key first.
 - `multicode host` checks that Claude Code is installed before it opens a room when it uses an API key. It opened the room, then failed.
+- On Node.js 18 or older, `multicode` says it needs Node.js 22.5 or newer. Every command stopped with an error about a regular expression. On Node.js 20 to 22.4 it still runs, with a warning.
+- Pasting a read-only browser link into Join says what it is and what to ask the host for. It said "Invalid room code".
 
 ## 0.7.9
 

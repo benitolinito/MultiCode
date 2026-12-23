@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { runInNewContext } from "node:vm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { nodeVersionCheck } from "../apps/vscode/scripts/bundle.mjs";
 import { binPath, buildPackage, checkPackage, npmManifest, packPackage, productVersionOf, removeOldTarballs, repositoryUrl } from "./pack-cli.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -134,6 +136,33 @@ describe("removeOldTarballs", () => {
   });
 });
 
+describe("the Node.js version check at the top of the bin", () => {
+  /** What the check does on `version`: what it prints, and whether it stops. */
+  function check(version, isTTY = true) {
+    const printed = [];
+    let exit;
+    runInNewContext(nodeVersionCheck, { process: { versions: { node: version }, stderr: { isTTY }, exit: (code) => { exit = code; } }, console: { error: (line) => printed.push(line) } });
+    return { printed, exit };
+  }
+
+  it("stops on a Node.js that can't load the CLI, saying which one it needs", () => {
+    for (const version of ["16.20.2", "18.20.8"]) {
+      expect(check(version, false)).toEqual({ printed: [`✗ Error MultiCode needs Node.js 22.5 or newer, and this is ${version}. Install it from https://nodejs.org/, then run this again.`], exit: 1 });
+    }
+  });
+
+  it("only warns, and only at a terminal, on one that loads it but is too old", () => {
+    for (const version of ["20.19.0", "22.4.1"]) {
+      expect(check(version)).toEqual({ printed: [expect.stringContaining(`needs Node.js 22.5 or newer, and this is ${version}, so parts of it may not work`)], exit: undefined });
+      expect(check(version, false)).toEqual({ printed: [], exit: undefined });
+    }
+  });
+
+  it("says nothing on a supported one", () => {
+    for (const version of ["22.5.0", "24.12.0", "25.0.0"]) expect(check(version)).toEqual({ printed: [], exit: undefined });
+  });
+});
+
 // Builds the real package (an esbuild bundle of the tsc output, which the test
 // run's build has just written) and runs its bin.
 describe("buildPackage", () => {
@@ -147,6 +176,10 @@ describe("buildPackage", () => {
 
   it("writes a package that passes checkPackage at the product version", () => {
     expect(checkPackage(dir, productVersion)).toEqual([]);
+    // Ahead of the CLI's own code, which an old Node.js fails on.
+    const at = readFileSync(join(dir, binPath), "utf8").indexOf(nodeVersionCheck);
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(300);
     expect(JSON.parse(readFileSync(join(dir, "package.json"), "utf8"))).toEqual(npmManifest(productVersion));
     expect(readFileSync(join(dir, "README.md"), "utf8")).toBe(read("packages/cli/README.md"));
     expect(readFileSync(join(dir, "LICENSE"), "utf8")).toBe(read("packages/cli/LICENSE"));

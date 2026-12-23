@@ -220,6 +220,7 @@ describe("extractInvite", () => {
     expect(() => extractInvite("")).toThrow(/Paste the invite message or the room token/);
     expect(() => extractInvite("   \n ")).toThrow(/Paste the invite message/);
     expect(() => extractInvite("Join my MultiCode room: https://multicode.party/join/")).toThrow(/No room token found/);
+    expect(() => extractInvite("https://multicode.party/join/")).toThrow(/That link has no room token in it/);
     // A truncated token inside a message is not an invite.
     expect(() => extractInvite(message.replace(token, token.slice(0, 30)))).toThrow(/No room token found/);
     // Letters a room code never uses.
@@ -230,6 +231,14 @@ describe("extractInvite", () => {
     expect(() => parseInvite(extractInvite("invalid-token"), publicRelayUrl)).toThrow(/Invalid room code/);
     expect(() => parseInvite(extractInvite(`${token}.extra`), publicRelayUrl)).toThrow(/reviewer invite/);
     expect(() => parseInvite(extractInvite("ws://192.168.1.5:7337/v3/rooms/K7MNP-4XQ2R"), publicRelayUrl)).toThrow(/missing its room token/);
+  });
+
+  it("says a browser link is for watching, alone or in a message, and still finds an invite beside one", () => {
+    const link = `https://multicode.party/watch/#v1/${code}/${"i".repeat(22)}/${"k".repeat(43)}`;
+    expect(() => extractInvite(link)).toThrow(/browser link, for watching only: open it in your browser/);
+    expect(() => extractInvite(`Watch here:\n${link}`)).toThrow(/browser link/);
+    expect(() => extractInvite(link.replace("https://multicode.party", "http://localhost:7337"))).toThrow(/browser link/);
+    expect(extractInvite(`${link}\n${token}`)).toBe(token);
   });
 
   it("never finds a token inside a longer run of token characters", () => {

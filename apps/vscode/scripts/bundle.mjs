@@ -54,6 +54,23 @@ function fail(message) {
 const cliDistributions = ["vscode", "npm"];
 
 /**
+ * Runs before anything else in a CLI bundle, whose own code throws a SyntaxError about a regular expression as it loads
+ * on Node.js 18. Below 20 it can't start, so this says why and exits. From 20 to 22.4 it starts, unsupported: someone at
+ * a terminal is told, and a program reading its output isn't. Plain JavaScript in a block, so an old Node.js can parse
+ * it and its names stay out of the bundle.
+ */
+export const nodeVersionCheck = `{
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  const needs = "MultiCode needs Node.js 22.5 or newer, and this is " + process.versions.node;
+  if (major < 20) {
+    console.error("✗ Error " + needs + ". Install it from https://nodejs.org/, then run this again.");
+    process.exit(1);
+  } else if ((major < 22 || (major === 22 && minor < 5)) && process.stderr.isTTY) {
+    console.error("! " + needs + ", so parts of it may not work. Get a newer one from https://nodejs.org/");
+  }
+}`;
+
+/**
  * esbuild options for one self-contained CLI bundle: packages/cli/src/index.ts
  * and every npm dependency in one ESM file, with the source's `#!/usr/bin/env
  * node` line kept first. Only Node built-ins stay external, plus ws's optional
@@ -80,7 +97,7 @@ export function cliBuildOptions({ outfile, distribution, dev = false, logLevel =
     alias: { "react-devtools-core": join(appDir, "src/ink-devtools-shim.ts") },
     define: { MULTICODE_DISTRIBUTION: JSON.stringify(distribution) },
     banner: {
-      js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+      js: `import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\n${nodeVersionCheck}`,
     },
   };
 }
