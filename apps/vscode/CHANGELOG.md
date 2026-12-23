@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.7.7
 
 - `multicode export` writes a patch that applies when a changed file isn't UTF-8, such as one saved as Windows-1252, or when your git config colours diffs or changes their `a/` and `b/`. Undoing a single change in such a file works too.
 - The page that `multicode share` saves is easier to read, above all on a phone. Added and removed lines have a coloured background, with each file under its path. Long code wraps instead of scrolling sideways, quotes stand apart from the text, and paths in tables no longer break mid-word.
