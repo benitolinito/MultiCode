@@ -20,6 +20,8 @@
   let after = "";
   let previous;
   let missingSince = 0;
+  let shown = "";
+  let changedAt = Date.now();
 
   function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -30,7 +32,7 @@
 
   function notice(message, hint) {
     previous = undefined;
-    after = "";
+    after = shown = "";
     byId("room").hidden = true;
     byId("busy").toggleAttribute("hidden", finished);
     byId("lock").toggleAttribute("hidden", !finished);
@@ -285,13 +287,26 @@
       if (Date.now() >= expires) expired();
       else notice("Reconnecting…", "Waiting for a fresh update from the host.");
     }, validUntil - now);
+    // The host sends a quiet room again every few seconds, to keep it fresh.
+    const content = JSON.stringify({ ...data, revision: 0, issued: 0 });
+    if (content !== shown) changedAt = now;
+    shown = content;
     render(data);
+  }
+
+  // Every check is a request to the relay, which allows only so many a day for all rooms together. Follow a busy room
+  // closely and check a quiet one, or a hidden tab, less often. Even the longest wait, on top of the 8 seconds a host
+  // takes to send a quiet room again, is within `freshness`.
+  function pace() {
+    if (document.hidden) return 12_000;
+    const quiet = Date.now() - changedAt;
+    return quiet < 10_000 ? 1200 : quiet < 60_000 ? 2500 : 5000;
   }
 
   async function poll() {
     if (finished) return;
     if (expires && Date.now() >= expires) return expired();
-    let delay = document.hidden ? 5000 : 1200;
+    let delay;
     pending = new AbortController();
     timeout = setTimeout(() => pending.abort(), 7000);
     try {
@@ -334,7 +349,7 @@
     } finally {
       clearTimeout(timeout);
       pending = undefined;
-      if (!finished) nextPoll = setTimeout(poll, delay);
+      if (!finished) nextPoll = setTimeout(poll, delay ?? pace());
     }
   }
 
