@@ -5,7 +5,7 @@ import path from "node:path";
 import { createInflate, inflateSync } from "node:zlib";
 import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
 import { replaceFile, sanitizeSessionId } from "@multicode/session-core";
-import { committedAttributesArgs, git, gitRaw, gitStream, gitWithEnv, inspectRepository } from "./git.js";
+import { addWorkingTree, committedAttributesArgs, git, gitRaw, gitStatusArgs, gitStream, gitWithEnv, inspectRepository } from "./git.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
 /** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
@@ -23,7 +23,7 @@ async function captureTreeAt(root: string, head: string): Promise<string> {
   try {
     const environment = { GIT_INDEX_FILE: indexPath };
     await gitWithEnv(root, ["read-tree", head], environment);
-    await gitWithEnv(root, [...committedAttributesArgs, "add", "-A", "--", "."], environment);
+    await addWorkingTree(root, { env: environment });
     // write-tree rehashes racily clean entries, through the same filters.
     return await gitWithEnv(root, [...committedAttributesArgs, "write-tree"], environment);
   } finally {
@@ -722,7 +722,7 @@ export async function applyPortableWorkspaceCheckpoint(options: {
         return { roomId, root: workspacePath, sequence: marker.sequence, commit: marker.commit };
       }
     } else {
-      const status = await git(workspacePath, ["status", "--porcelain=v1", "--untracked-files=all"]);
+      const status = await git(workspacePath, gitStatusArgs("--untracked-files=all"));
       if (status) throw new Error("Shared workspace mirror has local changes; refusing to overwrite them");
     }
 
@@ -735,7 +735,7 @@ export async function applyPortableWorkspaceCheckpoint(options: {
     // The received ref is what keeps marker.commit reachable; a refused checkpoint puts it back.
     const previousReceived = await git(workspacePath, ["rev-parse", "-q", "--verify", localRef]).catch(() => "");
     // The pack was measured above; one indexing thread and a time limit bound what is left of git's work on it.
-    await gitRaw(workspacePath, ["-c", "pack.threads=1", "fetch", bundlePath, `+${options.checkpoint.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
+    await gitRaw(workspacePath, ["-c", "pack.threads=1", "fetch", "--no-recurse-submodules", bundlePath, `+${options.checkpoint.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
     let receivedCommit: string;
     let receivedBaseCommit: string;
     try {

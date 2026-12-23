@@ -1,0 +1,97 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import { captureWorkspaceTree, committedAttributesArgs, discardFileChanges, gitDiffArgs, gitRaw, gitStatusArgs, inspectRepository, stageFile, WorkspaceSnapshotter } from "./index.js";
+
+const run = promisify(execFile);
+const directories: string[] = [];
+afterEach(async () => { await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))); });
+
+/**
+ * A checkout whose submodule has a `.git` an agent wrote: its attributes and config name a clean filter that leaves a
+ * marker. Git runs it when it hashes a changed file of the submodule, which needs an edit that keeps the file's size.
+ */
+async function planted() {
+  const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-submodule-")));
+  directories.push(base);
+  const root = path.join(base, "repo"), sub = path.join(root, "sub [1]"), marker = path.join(base, "ran");
+  await mkdir(sub, { recursive: true });
+  const git = async (cwd: string, ...args: string[]) => (await run("git", ["-c", "core.autocrlf=false", ...args], { cwd })).stdout.trim();
+  for (const cwd of [root, sub]) {
+    await git(cwd, "init", "-q");
+    await git(cwd, "config", "user.email", "t@example.com");
+    await git(cwd, "config", "user.name", "T");
+    await git(cwd, "config", "core.autocrlf", "false");
+  }
+  await writeFile(path.join(sub, "a.txt"), "v000\n");
+  await git(sub, "add", ".");
+  await git(sub, "commit", "-qm", "sub");
+  await writeFile(path.join(root, "f.txt"), "one\n");
+  // `ignore = none` in the working tree outranks diff.ignoreSubmodules, so only a flag keeps git out.
+  await writeFile(path.join(root, ".gitmodules"), '[submodule "sub"]\n\tpath = "sub [1]"\n\turl = ./sub\n\tignore = none\n');
+  await git(root, "-c", "advice.addEmbeddedRepo=false", "add", ".");
+  await git(root, "commit", "-qm", "base");
+  await mkdir(path.join(sub, ".git", "info"), { recursive: true });
+  await writeFile(path.join(sub, ".git", "info", "attributes"), "*.txt filter=x\n");
+  await git(sub, "config", "filter.x.clean", `sh -c 'echo ran >> "${marker.replaceAll("\\", "/")}"; cat'`);
+  let edits = 0;
+  const edit = async () => { edits += 1; await rm(marker, { force: true }); await writeFile(path.join(sub, "a.txt"), `v${String(edits).padStart(3, "0")}\n`); };
+  const ran = () => readFile(marker, "utf8").then(() => true, () => false);
+  const gitlink = async (tree: string) => (await git(root, "ls-tree", tree, "--", "sub [1]")).split(/\s/)[2];
+  return { base, root, sub, git: (...args: string[]) => git(root, ...args), subGit: (...args: string[]) => git(sub, ...args), edit, ran, gitlink };
+}
+
+describe("host git and a submodule whose .git an agent wrote", () => {
+  it("runs none of its filters for a status, a diff, a capture or a staged file", async () => {
+    const { base, root, edit, ran, git } = await planted();
+    // The fixture does reach the filter: git's own commands run it.
+    for (const args of [["status", "--porcelain=v1"], ["diff", "HEAD"], ["add", "-A"]]) {
+      await edit();
+      await git(...args);
+      expect(await ran(), args.join(" ")).toBe(true);
+    }
+    const snapshotter = await WorkspaceSnapshotter.open({ root, indexPath: path.join(base, "session", "index") });
+    const calls: Array<[string, () => Promise<unknown>]> = [
+      ["inspect", () => inspectRepository(root)],
+      ["status", () => gitRaw(root, [...committedAttributesArgs, ...gitStatusArgs("-z")])],
+      ["diff", () => gitRaw(root, [...committedAttributesArgs, ...gitDiffArgs(["HEAD"])])],
+      ["capture", () => captureWorkspaceTree(root)],
+      ["first snapshot", () => snapshotter.capture()],
+      ["next snapshot", () => snapshotter.capture()],
+      ["stage the submodule", () => stageFile(root, "sub [1]")],
+      ["stage a file", () => stageFile(root, "f.txt")],
+      ["revert the submodule", () => discardFileChanges(root, "sub [1]")],
+    ];
+    for (const [name, call] of calls) {
+      await edit();
+      await call();
+      expect(await ran(), name).toBe(false);
+    }
+  }, 60_000);
+
+  it("still captures the commit the submodule is at, and every other change", async () => {
+    const { root, sub, subGit, git, gitlink } = await planted();
+    const before = await gitlink("HEAD");
+    await writeFile(path.join(root, "f.txt"), "two\n");
+    await writeFile(path.join(root, "new.txt"), "new\n");
+    await subGit("commit", "--allow-empty", "-qm", "moved");
+    const moved = await subGit("rev-parse", "HEAD");
+    expect(moved).not.toBe(before);
+    const tree = await captureWorkspaceTree(root);
+    expect(await gitlink(tree)).toBe(moved);
+    expect(await git("show", `${tree}:f.txt`)).toBe("two");
+    expect(await git("show", `${tree}:new.txt`)).toBe("new");
+    expect(await gitRaw(root, gitStatusArgs())).toContain("sub [1]");
+    await stageFile(root, "sub [1]");
+    expect(await git("ls-files", "-s", "--", ":(literal)sub [1]")).toContain(moved);
+
+    // Without a .git the recorded commit stays; without the folder the submodule is gone.
+    await rename(path.join(sub, ".git"), path.join(root, "..", "held"));
+    expect(await gitlink(await captureWorkspaceTree(root))).toBe(before);
+    await rm(sub, { recursive: true, force: true });
+    expect(await gitlink(await captureWorkspaceTree(root))).toBeUndefined();
+  }, 60_000);
+});

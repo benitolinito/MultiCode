@@ -3,7 +3,7 @@
  * cleanup of workspaces left by older versions. Each concern lives in its own module; this file is the public API.
  */
 export { hostingBlockers, inspectHosting, operationInProgressMessage, sensitiveFilesSummary, uncommittedChangesMessage, type HostingReadiness } from "./hosting.js";
-export { inspectRepository, inspectManagedRoomWorktree, listForMessage, statusPaths, maxListedChanges, git, gitRaw, gitDiffArgs, committedAttributesArgs, hardenedGitArgs, hardenedGitEnv, registerConfigGuard, gitProcessesExited, runningGitProcesses, GitConfigChangedError, type GitConfigCheck } from "./git.js";
+export { inspectRepository, inspectManagedRoomWorktree, listForMessage, statusPaths, maxListedChanges, git, gitRaw, gitDiffArgs, gitStatusArgs, committedAttributesArgs, hardenedGitArgs, hardenedGitEnv, registerConfigGuard, gitProcessesExited, runningGitProcesses, GitConfigChangedError, type GitConfigCheck } from "./git.js";
 export { RepositoryConfigGuard } from "./config-guard.js";
 export type { RepositoryInfo, DirectCheckoutLease, DirectHostedWorkspace, ManagedRoomWorktree, MirroredWorkspaceState, MirrorTreeFilter, WorkspaceCheckpointCommit } from "./types.js";
 export { inspectDirectCheckout, prepareDirectHostedWorkspace, resumeDirectHostedWorkspace, releaseDirectCheckoutLease, isStaleCheckoutLease, closeDirectHostedWorkspace, cleanupLegacyHostedWorkspace } from "./direct-host.js";

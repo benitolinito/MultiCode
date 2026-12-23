@@ -58,11 +58,20 @@ export function noHooksPath(platform: NodeJS.Platform = process.platform, home =
 export const committedAttributesArgs: readonly string[] = ["-c", "attr.tree=HEAD"];
 
 /**
- * `git diff` arguments that never run external diff programs or textconv filters from the repository's config, and give
+ * `git status` arguments that never look inside a submodule's working tree: git would run its own status there, under the
+ * submodule's config and attributes, whose filters are programs an agent can write. A submodule whose commit moved still
+ * shows. The flag has to be on the command line: a `.gitmodules` in the working tree overrides `diff.ignoreSubmodules`.
+ */
+export function gitStatusArgs(...args: string[]): string[] {
+  return ["status", "--porcelain=v1", "--ignore-submodules=dirty", ...args];
+}
+
+/**
+ * `git diff` arguments that never look inside a submodule's working tree (see `gitStatusArgs`), never run external diff programs or textconv filters from the repository's config, and give
  * the patch `git apply` and `parseDiff` read whatever that config says of colours, `a/` and `b/`, or submodules.
  */
 export function gitDiffArgs(args: string[]): string[] {
-  return ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", ...args];
+  return ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--ignore-submodules=dirty", ...args];
 }
 
 /** Something that can tell whether a repository's local git config changed since the room started; see config-guard.ts. */
@@ -124,6 +133,8 @@ interface GitOptions {
   maxBuffer?: number;
   /** `latin1` keeps every byte, one per character: for a patch to write back out, whose files may not be UTF-8. Default `utf8`. */
   encoding?: "utf8" | "latin1";
+  /** Written to git's standard input. */
+  input?: string;
   /** Stop git, and outside Windows the programs it started too (see `killProcessTree`), once it has run this long, and reject. */
   timeoutMs?: number;
 }
@@ -203,6 +214,11 @@ async function runGit(cwd: string, args: string[], options: GitOptions & { guard
         maxBuffer: options.maxBuffer ?? 10 * 1024 * 1024,
       });
       tracked(run.child);
+      if (options.input !== undefined) {
+        // Git may exit before it reads everything; its exit code says why, not the broken pipe.
+        run.child.stdin?.on("error", () => undefined);
+        run.child.stdin?.end(options.input);
+      }
       if (timeoutMs !== undefined) {
         timer = setTimeout(() => {
           timedOut = true;
@@ -277,6 +293,31 @@ export async function gitWithEnv(cwd: string, args: string[], environment: NodeJ
   return (await runGit(cwd, args, { env: environment, maxBuffer: 40 * 1024 * 1024, guarded: true, retry: false })).trim();
 }
 
+/** Index mode of a submodule's commit pointer (a gitlink). */
+export const gitlinkMode = "160000";
+
+/**
+ * `git add -A` for the whole working tree, or for one `file`, that never runs git inside a submodule: `add` has no flag
+ * against it, and would run the submodule's own filters there (see `gitStatusArgs`). So submodules are left out of the
+ * `add`, and `update-index` records the commit each is at, which it reads without looking at the files. Filters for the
+ * other files come from HEAD's attributes (see `committedAttributesArgs`). `env` names another index.
+ */
+export async function addWorkingTree(root: string, options: { file?: string; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
+  const { file } = options, run = { ...(options.env ? { env: options.env } : {}), maxBuffer: 40 * 1024 * 1024 };
+  const only = file === undefined ? [] : ["--", file];
+  const gitlinks = (await gitRaw(root, ["--literal-pathspecs", "ls-files", "-s", "-z", "--full-name", ...only], run)).split("\0")
+    .flatMap((record) => record.startsWith(`${gitlinkMode} `) ? [record.slice(record.indexOf("\t") + 1)] : []);
+  if (!gitlinks.length) {
+    await gitRaw(root, [...committedAttributesArgs, ...(file === undefined ? [] : ["--literal-pathspecs"]), "add", "-A", "--", file ?? "."], run);
+    return;
+  }
+  if (file === undefined) {
+    const pathspecs = [".", ...gitlinks.map((gitlink) => `:(exclude,literal)${gitlink}`)];
+    await gitRaw(root, [...committedAttributesArgs, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...run, input: `${pathspecs.join("\0")}\0` });
+  }
+  await gitRaw(root, [...committedAttributesArgs, "update-index", "--add", "--remove", "-z", "--stdin"], { ...run, input: `${gitlinks.join("\0")}\0` });
+}
+
 export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
   let root: string;
   try {
@@ -295,7 +336,7 @@ export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
     }),
     git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => ""),
     // Status hashes changed files through their clean filters, so it reads attributes as undo and capture do.
-    git(root, [...committedAttributesArgs, "status", "--porcelain=v1"]),
+    git(root, [...committedAttributesArgs, ...gitStatusArgs()]),
     git(root, ["rev-parse", "--git-dir"]),
   ]);
 

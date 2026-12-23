@@ -2,7 +2,7 @@ import { readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { sanitizeSessionId, sessionsRoot } from "@multicode/session-core";
 import { releaseDirectCheckoutLease } from "./direct-host.js";
-import { git, inspectRepository } from "./git.js";
+import { git, gitStatusArgs, inspectRepository } from "./git.js";
 import { type DirectCheckoutLease, type DirectParticipantWorkspaceState, type ParticipantWorkspaceState } from "./types.js";
 
 /**
@@ -132,7 +132,7 @@ async function verifyParticipantWorktree(state: ParticipantWorkspaceState): Prom
 }
 
 async function assertParticipantWorktreeClean(state: ParticipantWorkspaceState): Promise<void> {
-  const status = await git(state.root, ["status", "--porcelain=v1", "--untracked-files=all"]);
+  const status = await git(state.root, gitStatusArgs("--untracked-files=all"));
   if (status) {
     throw new Error(
       "Room workspace has unacknowledged local changes; refusing to reset it. Preserve or export those changes before resynchronizing",

@@ -2,7 +2,7 @@ import { lstat, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { diffHunks } from "@multicode/protocol";
-import { committedAttributesArgs, git, gitDiffArgs, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
+import { addWorkingTree, committedAttributesArgs, git, gitDiffArgs, gitlinkMode, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
 
 /** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
 export function assertRepositoryPath(file: string): string {
@@ -68,9 +68,6 @@ export async function restoreWorkspacePaths(cwd: string, sourceTree: string, pat
   }
 }
 
-/** Index mode of a submodule's commit pointer (a gitlink). */
-const gitlinkMode = "160000";
-
 /**
  * Refuse a path that git would expand to more than itself: a directory on
  * disk, or one in the index or in HEAD (`head`, when reverting; e.g. a
@@ -128,7 +125,7 @@ export async function stageFile(cwd: string, file: string): Promise<void> {
   const repository = await inspectRepository(cwd);
   await assertSingleFile(repository.root, relative);
   // Adding hashes the file through its clean filter, chosen by HEAD's .gitattributes (see committedAttributesArgs).
-  await git(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "add", "-A", "--", relative]);
+  await addWorkingTree(repository.root, { file: relative });
 }
 
 /**
@@ -166,7 +163,7 @@ export async function discardFileHunk(cwd: string, file: string, hunkId: string)
       return (environment ? await gitWithEnv(repository.root, args, environment) : await gitRaw(repository.root, args)).split("\0")[0]?.split("\t")[0] ?? "";
     };
     await gitWithEnv(repository.root, ["read-tree", "HEAD"], scratch);
-    await gitWithEnv(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "add", "-A", "--", relative], scratch);
+    await addWorkingTree(repository.root, { file: relative, env: scratch });
     const before = await entry(scratch);
     await gitWithEnv(repository.root, [...committedAttributesArgs, "apply", "-R", "--cached", "--whitespace=nowarn", patch], scratch);
     const after = await entry(scratch);

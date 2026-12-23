@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, git as workspaceGit, hardenedGitEnv, listForMessage } from "@multicode/workspace";
 import { mayLeaveHost, type PullRequestPreview, type PullRequestResult } from "@multicode/protocol";
 import { programPath } from "@multicode/protocol/windows-command";
@@ -17,11 +19,14 @@ interface PullRequestOptions {
 
 /**
  * Runs the GitHub CLI, passing MultiCode's git overrides to the git it runs. On Windows it is found on PATH only:
- * the repository is the working directory, and a gh.exe an agent wrote there must not run.
+ * the repository is the working directory, and a gh.exe an agent wrote there must not run. gh runs a plain `git status`
+ * to count uncommitted changes, which would run filters a submodule's own config names (see gitStatusArgs): with an index
+ * that isn't there, git has no submodule to look into, and that count is only for a warning nobody sees.
  */
 function gh(args: string[], cwd: string): Promise<string> {
+  const noIndex = { GIT_INDEX_FILE: path.join(tmpdir(), `multicode-no-index-${randomBytes(8).toString("hex")}`), GIT_OPTIONAL_LOCKS: "0" };
   return new Promise((resolve, reject) => {
-    execFile(programPath("gh"), args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...hardenedGitEnv() } }, (error, stdout, stderr) => {
+    execFile(programPath("gh"), args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...hardenedGitEnv(), ...noIndex } }, (error, stdout, stderr) => {
       if (error) {
         const detail = stderr.trim() || stdout.trim() || error.message;
         reject(Object.assign(new Error(detail), { code: (error as NodeJS.ErrnoException).code }));
@@ -188,7 +193,7 @@ export async function openPullRequest(options: PullRequestOptions): Promise<Pull
   });
 
   const branch = `multicode/${slugify(title)}-${randomBytes(3).toString("hex")}`;
-  await git(root, ["push", "--quiet", remote, `${commit}:refs/heads/${branch}`]);
+  await git(root, ["push", "--quiet", "--recurse-submodules=no", remote, `${commit}:refs/heads/${branch}`]);
   const result: PullRequestResult = { branch, base, ...stats };
   const manual = compareUrl(remoteUrl, base, branch);
 

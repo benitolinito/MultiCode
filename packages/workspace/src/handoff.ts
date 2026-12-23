@@ -95,7 +95,7 @@ export async function receiveHandoffBundle(options: { cwd: string; roomId: strin
     const bundlePath = path.join(temporaryDirectory, "handoff.bundle");
     await writeFile(bundlePath, options.bundle);
     await git(repository.root, ["bundle", "verify", bundlePath]);
-    await gitRaw(repository.root, ["-c", "pack.threads=1", "fetch", bundlePath, `+${options.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
+    await gitRaw(repository.root, ["-c", "pack.threads=1", "fetch", "--no-recurse-submodules", bundlePath, `+${options.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
     const received = await git(repository.root, ["rev-parse", localRef]);
     if (received !== options.commit) {
       await git(repository.root, ["update-ref", "-d", localRef]).catch(() => undefined);
