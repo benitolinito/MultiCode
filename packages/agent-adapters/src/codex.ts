@@ -31,6 +31,7 @@ import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName } from "./tools.js";
 import { type LinuxSandboxProblem, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
+import { agentHome } from "./agent-home.js";
 import { AgentPolicy, type AgentPolicyOptions, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, nestedGlobbedNames } from "./policy.js";
 import { scanWorkspaceSensitivePaths, type WorkspaceScanLimits } from "./workspace-scan.js";
 import { WindowsCommandLineTooLong, killProcessTree, windowsLaunch } from "./windows-spawn.js";
@@ -135,7 +136,7 @@ interface PendingInput {
 
 /** The model catalog Codex cached, read from the adapter's own environment so tests never see the developer's. */
 async function cachedCodexModels(environment: NodeJS.ProcessEnv | undefined): Promise<AgentModel[]> {
-  const codexDirectory = environment?.CODEX_HOME?.trim() || process.env.CODEX_HOME?.trim() || path.join(environment?.HOME ?? homedir(), ".codex");
+  const codexDirectory = environment?.CODEX_HOME?.trim() || process.env.CODEX_HOME?.trim() || path.join(agentHome(environment), ".codex");
   try {
     const cache = object(JSON.parse(await readFile(path.join(codexDirectory, "models_cache.json"), "utf8")));
     return cache ? codexModels(cache) : [];

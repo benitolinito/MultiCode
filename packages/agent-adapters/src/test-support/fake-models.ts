@@ -430,7 +430,17 @@ export function parseServerSentEvents(text: string): ServerSentEvent[] {
 
 /** Whether a recorded request's body mentions `text` anywhere (for prompt checks). */
 export function requestMentions(request: RecordedRequest, text: string): boolean {
-  return (typeof request.body === "string" ? request.body : JSON.stringify(request.body) ?? "").includes(text);
+  if (typeof request.body === "string") return request.body.includes(text);
+  const body = JSON.stringify(request.body) ?? "";
+  // Text such as a Windows path is escaped in the body's JSON; text that is already JSON is looked for as it is.
+  return body.includes(text) || body.includes(JSON.stringify(text).slice(1, -1));
+}
+
+/** The plan file Claude Code named in a request, on any platform: a path to a `.md` file in its plans folder. */
+export function namedPlanFile(request: RecordedRequest): string | undefined {
+  // In the body's JSON each backslash of a Windows path is doubled.
+  const named = /(?:[^"\\\s]|\\\\)*(?:\/|\\\\)plans(?:\/|\\\\)[\w.-]+\.md/.exec(JSON.stringify(request.body ?? ""))?.[0];
+  return named?.replaceAll("\\\\", "\\");
 }
 
 /**

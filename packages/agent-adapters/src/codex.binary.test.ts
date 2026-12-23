@@ -115,7 +115,8 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(existsSync(path.join(run.workspace.cwd, "touched.txt"))).toBe(false);
   }, timeout);
 
-  it("runs a command the room approves outside the sandbox under untrusted, so plan declines commands", async () => {
+  // Not on Windows: its commands are POSIX shell, and Codex runs an approved command there once, without the workspace sandbox.
+  it.skipIf(process.platform === "win32")("runs a command the room approves outside the sandbox under untrusted, so plan declines commands", async () => {
     // The workspace sandbox keeps .git read-only: an approved write there proves the command ran unsandboxed.
     // Codex runs it in the sandbox first and again outside once the sandbox blocks it (so runs.txt gets two
     // lines); 0.179 asks again before the second run, which the adapter accepts as the room approved it.
@@ -221,7 +222,13 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
 
   it("keeps the host's environment variables from the commands Codex runs, and the toolchain working", async () => {
     const secrets = { GITHUB_TOKEN: "ghp_multicodeBinaryCanary0001", AWS_SECRET_ACCESS_KEY: "multicode-binary-canary-aws", DATABASE_URL: "postgres://user:multicode-binary-canary-db@127.0.0.1/db", PLAIN_SETTING: "multicode-binary-canary-plain" };
-    const run = await inMode("sandboxed", [exec("env; git status --short && echo git-ok-$((6 * 7)); node -e 'console.log(\"node-ok-\" + 6 * 7)'")], undefined, { environment: secrets });
+    const windows = process.platform === "win32";
+    const command = windows
+      ? `Get-ChildItem env: | ForEach-Object { "$($_.Name.ToUpper())=$($_.Value)" }; git status --short; if ($?) { "git-ok-$(6 * 7)" }; node -p "'node-ok-' + 6 * 7"`
+      : "env; git status --short && echo git-ok-$((6 * 7)); node -e 'console.log(\"node-ok-\" + 6 * 7)'";
+    const run = await inMode("sandboxed", [exec(command)], undefined, { environment: secrets });
+    // Without Codex's own Windows sandbox, Sandboxed mode asks the room about every command.
+    if (windows) await run.agent.adapter.resolveApproval((await run.agent.events.waitFor("approval.requested")).requestId, "accept");
     const completed = await run.completed();
     expect(completed.status, run.failure()).toBe("completed");
     // The command's output goes back to the model in the next request: it ran with PATH, and git and node worked.

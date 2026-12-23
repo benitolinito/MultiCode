@@ -5,9 +5,9 @@
  * takes the files back out when it can't, so the caller falls back to a summary.
  */
 import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { getSessionInfo, importSessionToStore, type SessionKey, type SessionStore, type SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
+import { agentHome } from "./agent-home.js";
 
 /** One transcript file: the main one (no `subpath`) or a subagent's, as JSON entries. */
 export interface ClaudeTranscriptFile { subpath?: string; entries: SessionStoreEntry[] }
@@ -32,9 +32,14 @@ export function claudeProjectKey(directory: string, platform: NodeJS.Platform = 
   return key.length <= maxProjectKeyLength ? key : `${key.slice(0, maxProjectKeyLength)}-${Math.abs(djb2(source)).toString(36)}`;
 }
 
-/** Where the SDK keeps `cwd`'s sessions, under CLAUDE_CONFIG_DIR or ~/.claude. */
+/** Claude Code's own folder: CLAUDE_CONFIG_DIR or ~/.claude. */
+export function claudeConfigDirectory(environment: NodeJS.ProcessEnv = process.env): string {
+  return environment.CLAUDE_CONFIG_DIR?.trim() || path.join(agentHome(environment), ".claude");
+}
+
+/** Where the SDK keeps `cwd`'s sessions, in Claude Code's own folder. */
 export async function claudeProjectDirectory(cwd: string, environment: NodeJS.ProcessEnv = process.env): Promise<string> {
-  const config = environment.CLAUDE_CONFIG_DIR?.trim() || path.join(homedir(), ".claude");
+  const config = claudeConfigDirectory(environment);
   const named = environment.CLAUDE_CONFIG_DIR?.trim() ? environment.CLAUDE_CODE_PROJECT_DIR_NAME?.trim() : undefined;
   const key = named && /^[A-Za-z0-9._-]+$/.test(named) && named !== "." && named !== ".." ? named : claudeProjectKey(await realpath(cwd));
   return path.join(config, "projects", key);

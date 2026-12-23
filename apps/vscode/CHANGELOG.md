@@ -9,6 +9,8 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - Hosting or joining a room when the relay can't be reached, as when you are offline or a firewall blocks it, now says so in the chat and keeps trying. It used to say only that the room was starting.
 - A room hosted from a folder inside a repository comes back after a reload. MultiCode looked for it under the open folder, but had saved it under the repository's top folder. In a terminal, `multicode host --resume`, `multicode end` and the other room commands now work from any folder of the repository too.
 - On Windows, `multicode host --resume` no longer takes a room away from the host still running it.
+- On Windows, a Claude room in Plan mode works when the `HOME` variable names another folder than your user folder, as some Git Bash and company setups do. Claude Code couldn't write its plan there, so it had none to show the room.
+- MultiCode is now tested through Claude Code 2.1.356 and Codex 0.180.0.
 
 ## 0.7.3
 

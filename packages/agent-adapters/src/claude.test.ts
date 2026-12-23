@@ -27,6 +27,7 @@ import {
   grepWithoutSensitiveFiles,
   normalizeClaudeMessage,
 } from "./claude.js";
+import { claudeProjectDirectory } from "./claude-transcript.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { createAgentAdapter } from "./factory.js";
 import { agentPolicySummary, claudeSandboxUnavailableWarning } from "./policy.js";
@@ -1831,6 +1832,28 @@ describe("Claude adapter security and factory", () => {
     await expect(guard?.({ ...hook, tool_name: "Read", tool_input: { file_path: "src/a.ts" } }, "tool-1", { signal })).resolves.toEqual({});
     const denied = fake.options().canUseTool?.("Read", { file_path: "data/sessions/room-state.json" }, { signal, toolUseID: "read-1", requestId: "read-request" });
     await expect(denied).resolves.toMatchObject({ behavior: "deny" });
+    await adapter.stop();
+  });
+
+  it("lets plan mode write the conversation's own plan file, in the home folder Claude Code uses", async () => {
+    const home = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-home-")));
+    const other = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-other-home-")));
+    const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-plan-")));
+    // Claude Code takes its home from USERPROFILE on Windows, whatever HOME says, and from HOME elsewhere.
+    const environment = process.platform === "win32" ? { USERPROFILE: home, HOME: other } : { USERPROFILE: other, HOME: home };
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ permissionMode: "plan", queryFactory: fake.factory, environment });
+    const { threadId } = await adapter.start({ cwd });
+    const sessions = await claudeProjectDirectory(cwd, environment);
+    expect(path.relative(home, sessions).split(path.sep).slice(0, 2)).toEqual([".claude", "projects"]);
+    await mkdir(sessions, { recursive: true });
+    await writeFile(path.join(sessions, `${threadId}.jsonl`), `${JSON.stringify({ type: "user", slug: "calm-yawning-bonbon" })}\n`);
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    const write = (folder: string, name: string) => guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: "Write", tool_input: { file_path: path.join(folder, ".claude", "plans", name), content: "# Plan" } }, "tool-1", { signal: new AbortController().signal });
+    const refused = { hookSpecificOutput: { permissionDecision: "deny" } };
+    expect(await write(home, "calm-yawning-bonbon.md")).toEqual({});
+    expect(await write(home, "another-plan.md")).toMatchObject(refused);
+    expect(await write(other, "calm-yawning-bonbon.md")).toMatchObject(refused);
     await adapter.stop();
   });
 

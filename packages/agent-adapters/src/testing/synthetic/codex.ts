@@ -107,7 +107,7 @@ export function codexThread(id: string, cwd = "{{workspace}}"): Thread {
     status: { type: "idle" },
     path: null,
     cwd,
-    cliVersion: "0.178.0",
+    cliVersion: "0.180.0",
     originator: null,
     source: "appServer",
     canAcceptDirectInput: null,
@@ -140,7 +140,7 @@ export function codexHandshake(options: { threadId: string; models?: readonly Mo
   const approvalPolicy = plan ? "untrusted" : "on-request";
   return [
     codexIn({ id: 1, method: "initialize", params: { clientInfo: { name: "multicode", title: "MultiCode", version: "0.1.0" }, capabilities: { experimentalApi: true, requestAttestation: false } } satisfies InitializeParams }),
-    codexOut({ id: 1, result: { userAgent: "codex_cli_rs/0.178.0", codexHome: "{{home}}/.codex", platformFamily: "unix", platformOs: "linux" } satisfies InitializeResponse }),
+    codexOut({ id: 1, result: { userAgent: "codex_cli_rs/0.180.0", codexHome: "{{home}}/.codex", platformFamily: "unix", platformOs: "linux" } satisfies InitializeResponse }),
     codexIn({ method: "initialized", params: {} }),
     codexIn({ id: 2, method: "model/list", params: {} }),
     codexOut({ id: 2, result: { data: models, nextCursor: null } satisfies ModelListResponse }),
@@ -203,7 +203,7 @@ export function agentDelta(options: { threadId: string; turnId: string; itemId: 
 }
 
 export function agentMessage(id: string, text: string): AgentMessageItem {
-  return { type: "agentMessage", id, text, moderation: null, phase: null, memoryCitation: null, delivery: null, questions: null };
+  return { type: "agentMessage", id, text, moderation: null, phase: null, memoryCitation: null, delivery: null, questions: null, fileEnvironment: null };
 }
 
 /** The plan a plan-mode turn writes; Codex names it after its turn. */

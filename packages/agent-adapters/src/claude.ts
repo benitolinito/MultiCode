@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, open, readFile, realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import type {
   CanUseTool,
@@ -53,7 +52,7 @@ import { cappedSummary, claudeApprovalRequest, claudeModels, claudeToolArguments
 import { commandInvocation, expandProjectCommand, projectCommandSummaries, type ProjectCommandDefinition } from "./project-commands.js";
 import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince, modeChangeNotices, multicodePermissionModes, promptCommandRefusal, reportedModeNotices, sdkPermissionModes, skillShellApprovalTimeoutMs, skillShellDecision, skillShellHookTimeoutSeconds, unsafeModeRefusal, unsafeModeSkillShellRefusal } from "./claude-permissions.js";
 import { grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict } from "./claude-tool-access.js";
-import { claudeSessionPlanSlug } from "./claude-transcript.js";
+import { claudeConfigDirectory, claudeSessionPlanSlug } from "./claude-transcript.js";
 import { type JsonObject, object, string as text } from "./json.js";
 
 export { claudeApprovalRequest, claudeModels, claudeToolArguments, type ClaudeNormalizationState, createClaudeNormalizationState, normalizeClaudeMessage } from "./claude-normalize.js";
@@ -1611,7 +1610,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private async ownPlanFile(toolName: string, input: JsonObject): Promise<boolean> {
     if (this.permissionMode !== "plan" || !this.threadId) return false;
     const environment = this.options.environment ?? process.env;
-    const plans = path.join(environment.CLAUDE_CONFIG_DIR?.trim() || path.join(environment.HOME?.trim() || homedir(), ".claude"), "plans");
+    const plans = path.join(claudeConfigDirectory(environment), "plans");
     const target = await planFileTarget(toolName, input, plans);
     if (!target) return false;
     // Claude Code writes its transcript in batches, so on a conversation's first plan the entry naming the file may

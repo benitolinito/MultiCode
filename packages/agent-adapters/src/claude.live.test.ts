@@ -43,7 +43,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { ClaudeAgentAdapter, type ClaudeAgentAdapterOptions, type ClaudeQueryFactory } from "./claude.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { claudeLatestBinary, type Cleanup, createTempWorkspace, type EventRecorder, recordEvents } from "./test-support/binary-agents.js";
-import { type AnthropicScriptEntry, type AnthropicTurn, type FakeModelServer, offeredToolNames, type RecordedRequest, startFakeModelServer } from "./test-support/fake-models.js";
+import { type AnthropicScriptEntry, type AnthropicTurn, type FakeModelServer, namedPlanFile, offeredToolNames, type RecordedRequest, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
 
 const enabled = process.env.MULTICODE_LIVE_CLAUDE === "1";
 const claude = enabled ? claudeLatestBinary() : undefined;
@@ -143,11 +143,11 @@ const reply = (text: string): AnthropicTurn => ({ content: [{ type: "text", text
 const call = (name: string, input: Record<string, unknown>): AnthropicTurn => ({ content: [{ type: "tool_use", name, input }] });
 /** The plan file Claude Code names in plan mode (in the request it sends), written with the Write tool as a model would. */
 const writePlanFile = (content: string, seen?: { path?: string }) => (request: RecordedRequest): AnthropicTurn => {
-  const named = /[^"\\\s]*[\\/]plans[\\/][\w.-]+\.md/.exec(JSON.stringify(request.body ?? ""))?.[0];
+  const named = namedPlanFile(request);
   if (seen && named) seen.path = named;
   return call("Write", { file_path: named ?? "plan-file-not-named.md", content });
 };
-const mentions = (requests: RecordedRequest[], text: string) => requests.some((request) => JSON.stringify(request.body ?? "").includes(text));
+const mentions = (requests: RecordedRequest[], text: string) => requests.some((request) => requestMentions(request, text));
 const policyRule = (event: Extract<AgentEvent, { type: "approval.requested" }>) => (event.details.policy as { rule?: string } | undefined)?.rule;
 
 describe.skipIf(!claude?.available)(`Claude enforcement facts (${claude?.version ?? "skipped"})`, () => {

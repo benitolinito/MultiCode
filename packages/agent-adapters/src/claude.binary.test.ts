@@ -14,7 +14,7 @@ import type { AgentEvent } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ClaudePermissionMode } from "./claude.js";
 import { type BinaryInfo, binaryTestsEnabled, claudeAdapterAgainst, claudeBinary, claudeFloorBinary, claudeLatestBinary, type Cleanup, createTempWorkspace } from "./test-support/binary-agents.js";
-import { type AnthropicScriptEntry, type AnthropicTurn, type FakeModelServer, type RecordedRequest, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
+import { type AnthropicScriptEntry, type AnthropicTurn, type FakeModelServer, namedPlanFile, type RecordedRequest, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
 
 const timeout = 120_000;
 const cleanups: Cleanup[] = [];
@@ -407,7 +407,7 @@ async function noHostMemory(binary: BinaryInfo): Promise<void> {
 async function planSentBackWithFeedback(binary: BinaryInfo): Promise<void> {
   const feedback = "FEEDBACK-MARKER store the notes in SQLite";
   const writePlan = (content: string) => (request: RecordedRequest): AnthropicTurn => {
-    const named = /[^"\\\s]*[\\/]plans[\\/][\w.-]+\.md/.exec(JSON.stringify(request.body ?? ""))?.[0];
+    const named = namedPlanFile(request);
     return { content: [{ type: "tool_use", name: "Write", input: { file_path: named ?? "plan-file-not-named.md", content } }] };
   };
   const exitPlan: AnthropicTurn = { content: [{ type: "tool_use", name: "ExitPlanMode", input: {} }] };
