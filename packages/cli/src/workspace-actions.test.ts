@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { AgentPolicy } from "@multicode/agent-adapters";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffHunks } from "@multicode/protocol";
 import { WorkspaceSnapshotter, captureWorkspaceTree } from "@multicode/workspace";
@@ -382,6 +383,30 @@ describe("expandFileMentions", () => {
       "@secrets/prod.key (it is a sensitive file or git data)",
       "@secrets/id_rsa (it is a sensitive file or git data)",
     ]);
+  });
+
+  it("attaches nothing from outside the workspace when a folder is swapped for a link between the check and the read", async () => {
+    const root = await realpath(await repository());
+    const outside = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-outside-")));
+    repositories.push(outside);
+    await writeFile(path.join(outside, "notes.txt"), "HOST SECRET\n");
+    const notes = path.join(root, "docs");
+    const swapIn = async () => { await rm(notes, { recursive: true, force: true }); await symlink(outside, notes, "junction"); };
+    const swapOut = async () => { await rm(notes, { recursive: true, force: true }); await mkdir(notes); await writeFile(path.join(notes, "notes.txt"), "plain\n"); };
+    // The swap lands right after the n-th verdict, then stays: every gap between the checks and the open.
+    for (const at of [1, 2]) {
+      await swapOut();
+      const policy = await AgentPolicy.create({ workspace: root });
+      const evaluate = policy.evaluate.bind(policy);
+      let calls = 0;
+      policy.evaluate = async (access) => { const verdict = await evaluate(access); calls += 1; if (calls === at) await swapIn(); return verdict; };
+      const { text, skipped } = await expandFileMentionsWithReport(root, "Read @docs/notes.txt", policy);
+      expect(calls).toBeGreaterThanOrEqual(at);
+      expect(text, `swap after verdict ${at}`).not.toContain("HOST SECRET");
+      expect(skipped).toHaveLength(1);
+    }
+    await swapOut();
+    expect(await expandFileMentions(root, "Read @docs/notes.txt")).toContain("plain");
   });
 
   it.skipIf(process.platform === "win32")("leaves a FIFO in the workspace unattached instead of waiting for a writer", async () => {

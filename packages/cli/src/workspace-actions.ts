@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { type FileHandle, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { AgentPolicy, resolveRealTarget } from "@multicode/agent-adapters";
 import {
@@ -27,10 +27,27 @@ async function resolveRoomTarget(policy: AgentPolicy, cwd: string, file: string,
   const verdict = await policy.evaluate({ operation: "read", path: file });
   if (verdict.decision === "deny") return { refused: verdict.message ?? "path escapes the room workspace" };
   const target = await resolveRealTarget(requested);
+  // The link may have been swapped since the verdict: judge the resolved path too, which is the one that gets used.
+  if (!policy.isWithin(policy.workspace, target)) return { refused: "path escapes the room workspace" };
+  const resolved = await policy.evaluate({ operation: "read", path: target });
+  if (resolved.decision !== "allow") return { refused: resolved.decision === "deny" ? resolved.message ?? "path escapes the room workspace" : "it is a sensitive file or git data" };
   const real = path.relative(policy.workspace, target).split(path.sep).join("/");
   // Both the name used and the file it leads to must be allowed out: a link named notes.txt may point at .env.
   if (verdict.decision === "ask" || !mayLeaveHost(point, file, noConsent) || !mayLeaveHost(point, real, noConsent)) return { refused: "it is a sensitive file or git data" };
   return { target };
+}
+
+/**
+ * Whether `handle` is the file at `target`, a path already resolved and allowed. A sandboxed command can swap a folder on
+ * the way for a link to one outside the workspace between the check and the open, and back again.
+ */
+async function openedTarget(handle: FileHandle, target: string): Promise<boolean> {
+  try {
+    // Linux says which file is open, whatever has happened to the path since.
+    if (process.platform === "linux" && await realpath(`/proc/self/fd/${handle.fd}`) !== target) return false;
+    const [opened, named] = await Promise.all([handle.stat({ bigint: true }), stat(target, { bigint: true })]);
+    return opened.dev === named.dev && opened.ino === named.ino && await resolveRealTarget(target) === target;
+  } catch { return false; }
 }
 
 type WorkspaceLock = <T>(operation: () => Promise<T>) => Promise<T>;
@@ -311,6 +328,7 @@ export async function expandFileMentionsWithReport(cwd: string, text: string, po
       const handle = await open(resolved.target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       let contents: Buffer;
       try {
+        if (!await openedTarget(handle, resolved.target)) { skip(mention, "it changed while it was being read"); continue; }
         const info = await handle.stat();
         if (!info.isFile()) { if (mention.pathLike) skip(mention, info.isDirectory() ? "a folder, not a file" : "not a regular file"); continue; }
         if (mention.from === undefined && info.size > maxMentionBytes) { skip(mention, `larger than ${maxMentionBytes / 1024} KB; mention a line range, such as #L1-200`); continue; }
