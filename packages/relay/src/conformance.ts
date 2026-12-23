@@ -898,12 +898,17 @@ export function relayConformance(start: StartRelay): void {
     // Each participant sends its whole 2 MiB burst allowance, 32 MiB in all, so none is rate-limited.
     const size = 170 * 1024;
     for (const { participant } of participants) for (let index = 0; index < 12; index += 1) participant.socket.send(randomBytes(size));
-    // Told as the relay closes the host, so it stays stalled until it has been, as for `handled`.
-    for (const { participant } of participants) expect(await participant.control("host")).toMatchObject({ t: "host", status: "away" });
+    // A pong comes back behind all its participant sent, so the relay has read the whole burst before the host reads
+    // again, as with `handled`. Not once they hear the host is away: a relay may say so only when the connection is gone.
+    await Promise.all([new Promise((resolve) => setTimeout(resolve, 5_000)), ...participants.map(({ participant }) => new Promise((resolve) => {
+      participant.socket.once("pong", resolve);
+      participant.socket.ping();
+    }))]);
     release();
     await stalling;
 
     expect(await host.closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
+    for (const { participant } of participants) expect(await participant.control("host")).toMatchObject({ t: "host", status: "away" });
     await expect.poll(viewerStatus).toBe(404);
     // A close the host's client reconnects on: the room waits for it, with everyone still in it.
     const { host: resumed, resumed: confirmation } = await resumeHost(created);
