@@ -134,11 +134,13 @@ export async function createWorkspaceCheckpoint(options: {
   parentCommit?: string;
   force?: boolean;
   filterTree?: MirrorTreeFilter;
+  /** Without a `filterTree`: called with the sensitive files left out, if any. */
+  onWithheld?: (paths: string[]) => void;
   refFolder?: "checkpoints" | "exports";
 }): Promise<WorkspaceCheckpointCommit | null> {
   const repository = await inspectRepository(options.cwd);
   const filterTree = options.filterTree
-    ?? egressTreeFilter({ point: "checkpoint", consent: await egressConsent(repository.root, options.baseCommit), reference: options.baseCommit });
+    ?? egressTreeFilter({ point: "checkpoint", consent: await egressConsent(repository.root, options.baseCommit), reference: options.baseCommit, ...(options.onWithheld ? { onWithheld: options.onWithheld } : {}) });
   const tree = await filterTree(repository.root, await captureTreeAt(repository.root, repository.head));
   return commitWorkspaceTree({
     root: repository.root,

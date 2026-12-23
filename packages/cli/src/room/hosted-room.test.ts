@@ -525,6 +525,26 @@ describe("HostedRoom", () => {
     }
   });
 
+  it("(c7) `multicode end --session` ends the paused room its code names, and no other", async () => {
+    await freshRepo();
+    const paused = await open(scriptedAgent());
+    await paused.start();
+    await paused.pause();
+    // Still saved with a running process (this one), which a command naming another room must not wait for.
+    const { pid: _pid, ...saved } = await savedRoom();
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await expect(endRoom({ session: "K7MNP-4XQ2R" })).rejects.toThrow("No room K7MNP-4XQ2R is hosted on this computer");
+      expect((await store.load(repo)).status).toBe("ok");
+      await store.save(saved);
+      await endRoom({ session: saved.code });
+      expect(log.mock.calls.flat().join("\n")).toContain(`Ended paused room ${saved.code}`);
+      expect((await store.load(repo)).status).toBe("none");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("(d) settles done with 'ended' after an IPC end", async () => {
     await freshRepo();
     const room = await open(scriptedAgent());

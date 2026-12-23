@@ -54,7 +54,7 @@ describe("room handoff workspace", () => {
   it("lands the room's uncommitted changes on a new branch, holding back protected paths and sensitive files", async () => {
     const { old, fresh, base } = await twoCheckouts();
     await roomChanges(old);
-    const sent = await createHandoffBundle({ root: old, roomId: "ABCDE-FGHJK", baseCommit: base, tree: await captureWorkspaceTree(old), consent: await egressConsent(old, base) });
+    const sent = await createHandoffBundle({ root: old, roomId: "ABCDEFGHJK", baseCommit: base, tree: await captureWorkspaceTree(old), consent: await egressConsent(old, base) });
     expect(sent.changed.sort()).toEqual([".claude/settings.json", "app.ts", "gone.ts", "src/new.ts"]);
     expect(sent.withheld).toEqual([".env"]);
     expect(sent.held).toEqual([".claude/settings.json"]);
@@ -64,12 +64,12 @@ describe("room handoff workspace", () => {
     expect(await git(old, "rev-parse", "HEAD")).toBe(base);
 
     await inspectAdoptableCheckout({ cwd: fresh, baseCommit: base });
-    await receiveHandoffBundle({ cwd: fresh, roomId: "ABCDE-FGHJK", bundle: sent.bundle!, ref: sent.ref, commit: sent.commit });
+    await receiveHandoffBundle({ cwd: fresh, roomId: "ABCDEFGHJK", bundle: sent.bundle!, ref: sent.ref, commit: sent.commit });
     // Receiving touches no files.
     expect(await git(fresh, "status", "--porcelain")).toBe("");
 
     const dataDirectory = await temp("multicode-handoff-data-");
-    const adopted = await adoptDirectHostedWorkspace({ cwd: fresh, roomId: "ABCDE-FGHJK", baseCommit: base, commit: sent.commit, branch: "multicode/handoff-abcde-fghjk", dataDirectory });
+    const adopted = await adoptDirectHostedWorkspace({ cwd: fresh, roomId: "ABCDEFGHJK", baseCommit: base, commit: sent.commit, branch: "multicode/handoff-abcde-fghjk", dataDirectory });
     expect(adopted.branch).toBe("multicode/handoff-abcde-fghjk");
     expect(adopted.held).toEqual([".claude/settings.json"]);
     expect(await git(fresh, "symbolic-ref", "--short", "HEAD")).toBe("multicode/handoff-abcde-fghjk");
@@ -82,11 +82,11 @@ describe("room handoff workspace", () => {
     // Uncommitted: nothing staged, the new file untracked.
     const status = (await run("git", ["-C", fresh, "status", "--porcelain", "--untracked-files=all"])).stdout.split("\n").filter(Boolean).sort();
     expect(status).toEqual([" D gone.ts", " M app.ts", "?? src/new.ts"]);
-    expect(await git(fresh, "rev-parse", "refs/multicode/checkpoints/abcde-fghjk")).toBe(sent.commit);
+    expect(await git(fresh, "rev-parse", "refs/multicode/checkpoints/abcdefghjk")).toBe(sent.commit);
 
     // The adopted room resumes like any paused direct room.
     await closeDirectHostedWorkspace(adopted.hosted);
-    const resumed = await resumeDirectHostedWorkspace({ cwd: fresh, roomId: "ABCDE-FGHJK", baseCommit: base, dataDirectory });
+    const resumed = await resumeDirectHostedWorkspace({ cwd: fresh, roomId: "ABCDEFGHJK", baseCommit: base, dataDirectory });
     expect(resumed.checkpointCommit).toBe(sent.commit);
     await closeDirectHostedWorkspace(resumed);
   });

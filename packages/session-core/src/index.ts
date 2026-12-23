@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, open, readFile, readdir, rename, writeFile } from 
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
-import { hostCommandTimeoutMs, roleChange, unsupportedHostCommand, type GrantableCapability, type HostCommand, type HostCommandResult } from "@multicode/protocol";
+import { canonicalRoomCode, hostCommandTimeoutMs, roleChange, unsupportedHostCommand, type GrantableCapability, type HostCommand, type HostCommandResult } from "@multicode/protocol";
 
 // Host-local session plumbing: where a room's host keeps its session, the room secret on disk, and the token-gated socket the CLI and the
 // VS Code extension use to control a running host. Hosts, the CLI and the VS Code extension all derive the session paths here.
@@ -46,9 +46,12 @@ export function sessionsRoot(home = homedir()): string {
   return path.join(home, ".multicode", "sessions");
 }
 
-/** A room id as it names a session directory: lower case, `[a-z0-9_-]`, at most 64 characters. */
+/**
+ * A room id as it names a session directory: lower case, `[a-z0-9_-]`, at most 64 characters. A host names it after its room's code
+ * without the dash, so the code as people see it, `K7MNP-4XQ2R`, finds it too.
+ */
 export function sanitizeSessionId(id: string): string {
-  const sanitized = id.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+  const sanitized = (canonicalRoomCode(id)?.replace("-", "") ?? id).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
   if (!sanitized) throw new Error("Room ID must contain at least one letter or number");
   return sanitized;
 }
@@ -285,6 +288,16 @@ export function loadOrCreateRoomSecret(file: string, configured?: string): Promi
   });
 }
 
+/** A room id as people know it: a room code with its dash, or an id of another form as it is. */
+const shownRoomId = (roomId: string) => canonicalRoomCode(roomId) ?? roomId;
+
+/** The error for a room id with no session on this computer. It keeps `cause`'s code. */
+export function unknownRoomError(roomId: string, cause: unknown): Error {
+  return Object.assign(new Error(`No room ${shownRoomId(roomId)} is hosted on this computer. Check the room code.`, { cause }), { code: "ENOENT" });
+}
+
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
+
 async function hasLiveDaemon(directory: string, roomId: string, platform?: NodeJS.Platform): Promise<boolean> {
   const { socketPath, tokenPath } = endpointAt(roomId, directory);
   try {
@@ -342,10 +355,20 @@ export class HostControlClient {
     return this.resolved ??= typeof this.locate === "function" ? await this.locate() : this.locate;
   }
 
-  /** Reads the token on every call, so a restarted host's new token is picked up. */
+  /**
+   * Reads the token on every call, so a restarted host's new token is picked up. An unknown room, and one whose host isn't there, are
+   * errors a person can read, with the system error's `code`, which the VS Code extension goes by.
+   */
   async request<C extends HostCommand>(command: C, timeoutMs = hostCommandTimeoutMs(command.type)): Promise<HostCommandResult<C["type"]>> {
-    const { socketPath, tokenPath } = await this.endpoint();
-    return requestLocalIpc(socketPath, (await readFile(tokenPath, "utf8")).trim(), command, timeoutMs);
+    const { roomId, socketPath, tokenPath } = await this.endpoint();
+    const token = await readFile(tokenPath, "utf8").catch((error: unknown) => { throw errorCode(error) === "ENOENT" ? unknownRoomError(roomId, error) : error; });
+    try {
+      return await requestLocalIpc<HostCommandResult<C["type"]>>(socketPath, token.trim(), command, timeoutMs);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
+      throw Object.assign(new Error(`Room ${shownRoomId(roomId)} isn't running. If it is paused, multicode host --resume in its folder carries it on.`, { cause: error }), { code });
+    }
   }
 
   /** Grant or revoke one capability of a participant named by id, or else by exact name. `warning`: what the host says the change did not do. */

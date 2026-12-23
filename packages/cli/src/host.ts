@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Interface } from "node:readline";
 import type { HostCommandResult } from "@multicode/protocol";
-import { HostControlClient } from "@multicode/session-core";
+import { HostControlClient, sanitizeSessionId } from "@multicode/session-core";
 import { closeDirectHostedWorkspace, gitProcessesExited, runningGitProcesses } from "@multicode/workspace";
 import { type AgentLaunchOptions, adapterFor, agentProvider, preflightAgentAuthentication, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
 import { err, out, printAgentEvent } from "./output.js";
@@ -44,10 +44,11 @@ export async function createRoom(requested: AgentLaunchOptions & { prompt?: stri
 /** `multicode end`: end the room hosted from this checkout, whether it is running or paused. */
 export async function endRoom(options: { session?: string }): Promise<void> {
   let answer: HostCommandResult<"end"> | undefined;
+  let refused: unknown;
   try {
     answer = await HostControlClient.forSession(options.session).request({ type: "end" });
   } catch (error) {
-    if (options.session) throw error;
+    refused = error;
   }
   // Only a host still taking a resumed room back on the relay says whether the relay ended it.
   if (answer?.ended === false) throw new Error("The host could not end the room on the relay, so its saved state is kept. Run multicode end to try again.");
@@ -58,6 +59,12 @@ export async function endRoom(options: { session?: string }): Promise<void> {
     return;
   }
   const store = new RoomStateStore();
+  if (options.session) {
+    // Only this checkout's paused room can be ended from here. Checked before the wait below, which is for this checkout's own host.
+    const saved = await store.load(process.cwd()).catch(() => undefined);
+    const savedId = saved?.status === "unreadable" ? saved.roomId : saved && envelopeOf(saved)?.roomId;
+    if (!savedId || sanitizeSessionId(savedId) !== sanitizeSessionId(options.session)) throw refused ?? new Error("The room's host did not say it is ending the room. Stop it with Ctrl+C in its terminal.");
+  }
   const found = await loadAfterPausingHost(() => store.load(process.cwd()));
   if (found.status === "unreadable" && !found.envelope) {
     await store.delete(process.cwd(), found.roomId);

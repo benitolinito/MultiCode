@@ -1,9 +1,9 @@
 import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { sessionEndpoint } from "@multicode/session-core";
+import { sessionEndpoint, unknownRoomError } from "@multicode/session-core";
 // `multicode relay serve`. The room transports also use @multicode/relay's socket helpers.
 import { RelayServer, loadViewerAssets, parseTrustProxy } from "@multicode/relay";
-import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw } from "@multicode/workspace";
+import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw, listForMessage } from "@multicode/workspace";
 import type { AgentProvider } from "@multicode/protocol";
 import { agentProvider } from "./agent.js";
 import { conversationAge, listAgentConversations, type RecentAgentConversation } from "./agent-session.js";
@@ -68,13 +68,19 @@ export async function cleanupRoomWorkspace(roomId: string, options: { force?: bo
 
 export async function exportRoom(roomId: string, options: { format: "patch" | "branch" | "commit"; output?: string; branch?: string }): Promise<void> {
   const session = sessionEndpoint(roomId);
-  const marker = JSON.parse(await readFile(path.join(session.directory, ".multicode-session.json"), "utf8")) as { repositoryRoot?: unknown; workspacePath?: unknown; sharedPath?: unknown; baseCommit?: unknown };
+  const markerText = await readFile(path.join(session.directory, ".multicode-session.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
+    throw error.code === "ENOENT" ? unknownRoomError(session.roomId, error) : error;
+  });
+  const marker = JSON.parse(markerText) as { repositoryRoot?: unknown; workspacePath?: unknown; sharedPath?: unknown; baseCommit?: unknown };
   // Direct rooms (version 4) record workspacePath; older worktree rooms recorded sharedPath.
   const cwd = [marker.workspacePath, marker.sharedPath, marker.repositoryRoot].find((value): value is string => typeof value === "string" && value.length > 0);
   if (!cwd || typeof marker.repositoryRoot !== "string" || typeof marker.baseCommit !== "string") throw new Error(`Session marker for room ${session.roomId} does not name its workspace`);
+  let withheld: string[] = [];
   // Its own ref: moving the room's checkpoint ref would orphan the chain a paused room resumes from.
-  const checkpoint = await createWorkspaceCheckpoint({ cwd, roomId: session.roomId, sequence: Date.now(), baseCommit: marker.baseCommit, parentCommit: marker.baseCommit, force: true, refFolder: "exports" });
+  const checkpoint = await createWorkspaceCheckpoint({ cwd, roomId: session.roomId, sequence: Date.now(), baseCommit: marker.baseCommit, parentCommit: marker.baseCommit, force: true, refFolder: "exports", onWithheld: (paths) => { withheld = paths; } });
   if (!checkpoint) throw new Error("Could not capture room workspace");
+  // On stderr: a script reads the commit from stdout.
+  if (withheld.length) console.error(err.warning(`Left out ${withheld.length === 1 ? "a file" : `${withheld.length} files`} that may hold secrets: ${sanitizeTerminalText(listForMessage(withheld))}`));
   if (options.format === "commit") { console.log(checkpoint.commit); return; }
   if (options.format === "branch") {
     const branch = options.branch ?? `multicode/export-${session.roomId}`;

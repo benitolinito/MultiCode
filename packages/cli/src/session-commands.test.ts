@@ -64,6 +64,7 @@ describe("exportRoom", () => {
     vi.stubEnv("HOME", root);
     vi.stubEnv("USERPROFILE", root);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const work = path.join(root, "work");
     await mkdir(work);
     await git(work, "init", "-q", "-b", "main");
@@ -96,6 +97,16 @@ describe("exportRoom", () => {
     await git(clone, "apply", output);
     for (const file of ["old.txt", "logo.bin", "new.txt"]) expect(await readFile(path.join(clone, file))).toEqual(await readFile(path.join(work, file)));
     await expect(readFile(path.join(clone, ".env"))).rejects.toThrow();
+    expect(vi.mocked(console.error).mock.calls).toEqual([[expect.stringContaining("Left out a file that may hold secrets: .env")]]);
+  });
+
+  it("takes the room code with or without its dash, and says when the room isn't on this computer", async () => {
+    const { work } = await room();
+    await exportRoom("abcde23456", { format: "commit" });
+    // What a script reads is the commit alone.
+    expect(vi.mocked(console.log).mock.calls).toEqual([[expect.stringMatching(/^[0-9a-f]{40}$/)]]);
+    expect(await git(work, "cat-file", "-t", vi.mocked(console.log).mock.calls[0]?.[0] as string)).toBe("commit");
+    await expect(exportRoom("K7MNP-4XQ2R", { format: "commit" })).rejects.toThrow("No room K7MNP-4XQ2R is hosted on this computer. Check the room code.");
   });
 
   it("makes a branch holding the room's files on the commit it started from", async () => {

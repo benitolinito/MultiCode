@@ -10,6 +10,9 @@ describe("session endpoints", () => {
   it("turns a room id into a safe session directory name", () => {
     expect(sanitizeSessionId("Room 42 / Auth Refactor")).toBe("room-42-auth-refactor");
     expect(sanitizeSessionId("HH5U4LJM3N")).toBe("hh5u4ljm3n");
+    // The code as an invite and the chat show it.
+    expect(sanitizeSessionId("HH5U4-LJM3N")).toBe("hh5u4ljm3n");
+    expect(sanitizeSessionId("hh5u4-ljm3n")).toBe("hh5u4ljm3n");
     expect(sanitizeSessionId("x".repeat(80))).toHaveLength(64);
     expect(() => sanitizeSessionId("///")).toThrow(/letter or number/);
   });

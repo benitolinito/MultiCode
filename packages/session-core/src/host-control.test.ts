@@ -49,6 +49,17 @@ describe("HostControlClient", () => {
     await expect(client.request({ type: "prompt", text: "again" })).resolves.toEqual({ queued: true });
   });
 
+  it("says when a room isn't on this computer and when its host isn't running, with the system error's code", async () => {
+    const root = path.dirname((await endpoint()).directory);
+    const client = HostControlClient.forSession("hh5u4ljm3n", undefined, { root });
+    await expect(client.request({ type: "status" })).rejects.toMatchObject({ message: "No room HH5U4-LJM3N is hosted on this computer. Check the room code.", code: "ENOENT" });
+    await writeSessionToken(sessionEndpoint("hh5u4ljm3n", { root }).tokenPath);
+    await expect(client.request({ type: "status" })).rejects.toMatchObject({
+      message: "Room HH5U4-LJM3N isn't running. If it is paused, multicode host --resume in its folder carries it on.",
+      code: expect.stringMatching(/^(?:ENOENT|ECONNREFUSED)$/),
+    });
+  });
+
   it("times out a host that never answers", async () => {
     const at = await endpoint();
     await host(at, () => new Promise(() => undefined));

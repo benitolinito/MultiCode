@@ -187,7 +187,7 @@ Save it before the room ends: the host deletes the conversation when the room en
 
 Use `multicode pr --preview` or `/pr --preview` to inspect the draft locally. The normal `multicode pr` and `/pr` commands push immediately. The description ends with "Created with MultiCode" and a link to multicode.party. To leave that line out, add `--no-credit-multicode` (or `/pr --no-credit`) to both the preview and the publish command. (MultiCode 0.5.5 to 0.5.9 leave it out unless you add `--credit-multicode`.)
 
-The same controls are available as authenticated thin-client commands:
+The same controls are available as authenticated thin-client commands. `<room-id>` is the room code from the invite, such as `K7MNP-4XQ2R`, with or without the dash. In the room's folder you can leave `--session` out:
 
 ```bash
 multicode status [room-id]
