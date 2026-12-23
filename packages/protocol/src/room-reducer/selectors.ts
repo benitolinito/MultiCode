@@ -18,20 +18,33 @@ export function can(view: RoomView, capability: "prompter" | "reviewer" | "host"
 const usageOf = (view: RoomView, name: string | undefined): ParticipantUsage | undefined => name === undefined ? undefined : view.usage.find((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
 export const selfUsage = (view: RoomView): ParticipantUsage | undefined => usageOf(view, self(view)?.name);
 
-export interface ParticipantGroup { name: string; host: boolean; synced: boolean; ids: string[]; canPrompt: boolean; canReview: boolean; self?: true; usage?: ParticipantUsage }
-/** One entry per person (connections under the same name, ignoring case, merged), the host first, then by name. */
+/** `connection`: which of several entries under one name this is, for a client to tell them apart. */
+export interface ParticipantGroup { name: string; host: boolean; synced: boolean; ids: string[]; canPrompt: boolean; canReview: boolean; self?: true; connection?: { index: number; count: number }; usage?: ParticipantUsage }
+/** A name as it looks: case, compatibility forms and characters that draw as nothing don't tell two apart. */
+const lookOf = (name: string): string => name.normalize("NFKC").replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}]/gu, "").trim().toLocaleLowerCase();
+/**
+ * Who is here, the host first, then by name. Guests see one entry per person: connections under the same name, ignoring
+ * case, merged. The host changes roles from this list, and anyone can join under anyone's name, so the host's view never
+ * merges on a name: it has one entry per connection, and only the host's own window joins the host's entry.
+ */
 export function participantGroups(view: RoomView): ParticipantGroup[] {
-  const groups = new Map<string, ParticipantGroup>(), selfName = self(view)?.name.toLocaleLowerCase();
+  const groups = new Map<string, ParticipantGroup>(), selfName = self(view)?.name.toLocaleLowerCase(), hosting = view.localRole === "host";
   for (const participant of view.participants) {
-    const key = participant.name.toLocaleLowerCase(), current = groups.get(key), host = Boolean(current?.host || participant.host), usage = usageOf(view, key);
+    const own = participant.host || participant.id === view.selfId, name = participant.name.toLocaleLowerCase();
+    const key = !hosting ? name : own ? "host" : `id:${participant.id}`, current = groups.get(key), host = Boolean(current?.host || participant.host || (hosting && own)), usage = usageOf(view, participant.name);
     groups.set(key, {
-      name: participant.name, host, synced: Boolean(current?.synced || participant.synced), ids: [...(current?.ids ?? []), participant.id],
+      name: hosting && current && !participant.host ? current.name : participant.name, host, synced: Boolean(current?.synced || participant.synced), ids: [...(current?.ids ?? []), participant.id],
       canPrompt: Boolean(current?.canPrompt || host || participant.capabilities.includes("prompter")),
       canReview: Boolean(current?.canReview || host || participant.capabilities.includes("reviewer")),
-      ...(key === selfName ? { self: true as const } : {}), ...(usage ? { usage } : {}),
+      ...((hosting ? own : name === selfName) ? { self: true as const } : {}), ...(usage ? { usage } : {}),
     });
   }
-  return [...groups.values()].sort((a, b) => Number(b.host) - Number(a.host) || a.name.localeCompare(b.name));
+  const sorted = [...groups.values()].sort((a, b) => Number(b.host) - Number(a.host) || a.name.localeCompare(b.name));
+  const looks = sorted.map((group) => lookOf(group.name));
+  return sorted.map((group, at) => {
+    const count = looks.filter((look) => look === looks[at]).length;
+    return count > 1 ? { ...group, connection: { index: looks.slice(0, at + 1).filter((look) => look === looks[at]).length, count } } : group;
+  });
 }
 
 /** This person's prompts against the limit; `limited` only when a limit applies to them (the host and reviewers are exempt). `warn` when few are left. */

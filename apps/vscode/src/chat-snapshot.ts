@@ -45,8 +45,10 @@ export interface ParticipantView {
   name: string;
   host: boolean;
   synced: boolean;
-  /** Every connection under this name: one person can join from more than one window. */
+  /** The connections this entry stands for. In the host's view that is one, as a role goes to all of them (see participantGroups). */
   ids: string[];
+  /** Which of several entries under one name this is. */
+  connection?: { index: number; count: number };
   canPrompt: boolean;
   canReview: boolean;
   /** This is you. */

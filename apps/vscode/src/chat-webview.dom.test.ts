@@ -568,6 +568,20 @@ describe("connected room", () => {
     expect(panel.hidden).toBe(true);
   });
 
+  it("gives a role to one connection when two people use one name", async () => {
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson, { ...prompterPerson, id: "impostor", name: prompterPerson.name.toUpperCase() }] } });
+    await click(byId("people"));
+    const rows = $$(".person", byId("peoplePanel")).filter((row) => /grace/i.test(text($(".person-name", row))));
+    expect(rows.map((row) => text($(".person-detail", row)))).toEqual([expect.stringContaining("connection 1 of 2"), expect.stringContaining("connection 2 of 2")]);
+    expect(text(byId("peoplePanel"))).toContain("Anyone can join under any name");
+    const review = $$<HTMLInputElement>("input", rows[0]!)[1]!;
+    review.checked = true;
+    review.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(m.actions.setRole).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(m.actions.setRole).mock.calls[0]?.[0]).toHaveLength(1);
+  });
+
   it("puts a role checkbox back when the change fails", async () => {
     await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] }, actions: { setRole: () => { throw new Error("Grace left the room"); } } });
     await click(byId("people"));

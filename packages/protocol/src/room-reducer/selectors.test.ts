@@ -68,6 +68,28 @@ describe("participantGroups", () => {
   });
 });
 
+describe("participantGroups for the host, who changes roles from it", () => {
+  const hosting = (selfId: string, participants: RoomParticipant[]): RoomView => ({ ...viewOf(selfId, participants), localRole: "host" });
+
+  it("never merges people on a name they chose, so a role reaches one connection", () => {
+    const groups = participantGroups(hosting("window", [ada, person("window", "Ada", ["viewer", "prompter"]), person("p1", "Grace", ["viewer"]), person("p2", "GRACE", ["viewer"]), person("p3", "Gr\u200bace", ["viewer"]), person("p4", "Ben", ["viewer"])]));
+    expect(groups.map(({ name, host, ids, connection }) => [name, host, ids, connection])).toEqual([
+      ["Ada", true, ["host", "window"], undefined],
+      ["Ben", false, ["p4"], undefined],
+      ...groups.slice(2).map((group, at) => [group.name, false, [expect.stringMatching(/^p[123]$/)], { index: at + 1, count: 3 }]),
+    ]);
+    expect(groups).toHaveLength(5);
+    expect(groups.every((group) => group.host || group.ids.length === 1)).toBe(true);
+  });
+
+  it("shows someone using the host's name as another person, with roles the host can take away", () => {
+    expect(participantGroups(hosting("window", [ada, person("window", "Ada", ["viewer", "prompter"]), person("p1", "ada", ["viewer", "prompter"])]))).toEqual([
+      expect.objectContaining({ host: true, self: true, ids: ["host", "window"], connection: { index: 1, count: 2 } }),
+      expect.objectContaining({ host: false, ids: ["p1"], canReview: false, connection: { index: 2, count: 2 } }),
+    ]);
+  });
+});
+
 describe("alertContext", () => {
   const running: QueuedPrompt = { promptId: "q", participantId: "p2", participantName: "Grace", text: "Fix it", submittedAt: "" };
   // What each client built before the selector, kept here to prove nothing changed.

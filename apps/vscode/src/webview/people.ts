@@ -22,8 +22,8 @@ export function renderPeople() {
   // The discs are a summary; the button opens the People panel with each person's role.
   for (const person of visible) {
     const disc = whoDisc(person.name, person.host ? 'is-host' : '');
-    disc.title = [person.name, roleSummary(person), person.self ? 'You' : '', !person.host && !person.synced ? 'Syncing' : ''].filter(Boolean).join(' · ');
-    enterOnce(disc, seenParticipants, person.name);
+    disc.title = [person.name, connectionText(person), roleSummary(person), person.self ? 'You' : '', !person.host && !person.synced ? 'Syncing' : ''].filter(Boolean).join(' · ');
+    enterOnce(disc, seenParticipants, person.host ? 'host' : person.ids[0] ?? person.name);
     elements.people.append(disc);
   }
   const hidden = state.participants.slice(visible.length);
@@ -42,6 +42,8 @@ function roleSummary(person: WebviewState['participants'][number]) {
   if (person.canReview) return person.canPrompt ? 'Can prompt and review' : 'Can review';
   return person.canPrompt ? 'Can prompt' : 'Watching';
 }
+/** "connection 2 of 2", when several people, or one person's windows, are here under one name: a role goes to one of them. */
+const connectionText = (person: WebviewState['participants'][number]) => person.connection ? 'connection ' + person.connection.index + ' of ' + person.connection.count : '';
 function renderPeoplePanel() {
   const isHost = state.mode === 'host' && state.connection === 'connected';
   const head = node('div', 'people-head');
@@ -53,7 +55,7 @@ function renderPeoplePanel() {
     if (person.self) name.append(node('span', '', ' (you)'));
     const disc = whoDisc(person.name, person.host ? 'is-host' : '');
     row.append(disc, name);
-    const detail = [roleSummary(person), !person.host && !person.synced ? 'syncing' : '', person.usage || ''].filter(Boolean).join(' · ');
+    const detail = [connectionText(person), roleSummary(person), !person.host && !person.synced ? 'syncing' : '', person.usage || ''].filter(Boolean).join(' · ');
     row.append(node('div', 'person-detail', detail));
     if (isHost && !person.host) {
       const roles = node('div', 'person-roles');
@@ -84,7 +86,7 @@ function renderPeoplePanel() {
     }
     rows.push(row);
   }
-  const foot = node('div', 'people-foot', isHost ? 'Changes apply right away. Everyone can watch.' : 'The host decides who can prompt and review.');
+  const foot = node('div', 'people-foot', isHost ? 'Changes apply right away. Everyone can watch.' + (state.participants.some(person => person.connection) ? ' Anyone can join under any name: check who is who before you change a role.' : '') : 'The host decides who can prompt and review.');
   elements.peoplePanel.replaceChildren(head, ...rows, foot, ...policySection());
 }
 // What the agent may do without approval, as the host states it. Hosts that predate the statement send

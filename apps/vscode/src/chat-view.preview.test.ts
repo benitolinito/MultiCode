@@ -108,6 +108,8 @@ const join = (v: MultiCodeChatView, extra: Parameters<typeof welcome>[0] = {}, m
 describe.skipIf(!out)("chat preview", () => it("captures every state", async () => {
   await capture("start", () => undefined);
   await capture("host-busy", (v) => { join(v); for (const m of [...firstTurn(), ...secondTurn()]) v.handle(m); });
+  // Two people under one name, and one under the host's: open the People panel to see them told apart.
+  await capture("host-same-name", (v) => { join(v, { participants: [...everyone, { ...prompterPerson, id: "same-name", capabilities: ["viewer"] }, { ...viewerPerson, id: "as-host", name: hostPerson.name }] }); for (const m of firstTurn()) v.handle(m); });
   await capture("question", (v) => { join(v); for (const m of firstTurn()) v.handle(m);
     v.handle(promptStarted(p2)); v.handle(turnStarted("t2"));
     v.handle(inputRequested("in1", [question("Storage", "Where should the session TTL be configured?", [], { options: [

@@ -232,7 +232,11 @@ describe("ChatModel", () => {
     model.handle({ ...welcome(), selfId: "host", participants: [host, grace, second, watcher] } as RoomServerMessage);
     const people = model.snapshot().participants;
     expect(people.find((person) => person.name === "Ada")).toMatchObject({ host: true, canPrompt: true, canReview: true, ids: ["host"] });
-    expect(people.find((person) => person.name === "Grace")).toMatchObject({ ids: ["participant", "grace-2"], canPrompt: true, canReview: true });
+    // Two connections under one name may be two people: each has its own row and roles, so granting one never reaches the other.
+    expect(people.filter((person) => person.name === "Grace")).toEqual([
+      expect.objectContaining({ ids: ["participant"], canPrompt: true, canReview: false, connection: { index: 1, count: 2 } }),
+      expect.objectContaining({ ids: ["grace-2"], canPrompt: true, canReview: true, connection: { index: 2, count: 2 } }),
+    ]);
     expect(people.find((person) => person.name === "Lin")).toMatchObject({ ids: ["lin"], canPrompt: false, canReview: false });
     model.handle({ type: "participant.capabilities", participantId: "lin", capabilities: ["viewer", "prompter"] });
     expect(model.snapshot().participants.find((person) => person.name === "Lin")).toMatchObject({ canPrompt: true, canReview: false });
