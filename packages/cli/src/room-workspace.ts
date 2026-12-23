@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, watch } from "node:fs";
 import path from "node:path";
-import { open } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
+import { openedTarget } from "@multicode/agent-adapters";
 import { loadOrCreateRoomSecret } from "@multicode/session-core";
 import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffCommits, type WorkspaceDiffFile } from "@multicode/protocol";
 import { committedAttributesArgs, egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, gitStatusArgs, registerConfigGuard, RepositoryConfigGuard, type MirrorTreeFilter } from "@multicode/workspace";
@@ -24,8 +25,14 @@ async function untrackedFileSummary(cwd: string, file: string, budget: { bytes: 
     // The agent can leave a FIFO, a device or a link to one among the untracked files. Opened without following
     // links or waiting for a writer, and read only as a regular file up to the size it had when opened, none of them
     // can hold one of the host's few file-system threads, fill its memory, or report on a file outside the workspace.
-    const handle = await open(safeRoomFile(cwd, file).target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    // Its folder can be a link by now too, so what was opened is checked as well.
+    const { target } = safeRoomFile(cwd, file);
+    const [root, folder] = await Promise.all([realpath(cwd), realpath(path.dirname(target))]);
+    if (folder !== root && !folder.startsWith(`${root}${path.sep}`)) return binary;
+    const real = path.join(folder, path.basename(target));
+    const handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
+      if (!await openedTarget(handle, real)) return binary;
       const info = await handle.stat();
       if (!info.isFile() || info.size > budget.bytes) return binary;
       const decoder = new TextDecoder("utf-8", { fatal: true });

@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
-import { type FileHandle, open, realpath, stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import path from "node:path";
-import { AgentPolicy, resolveRealTarget } from "@multicode/agent-adapters";
+import { AgentPolicy, openedTarget, resolveRealTarget } from "@multicode/agent-adapters";
 import {
   assertRepositoryPath,
   captureWorkspaceTree,
@@ -35,19 +35,6 @@ async function resolveRoomTarget(policy: AgentPolicy, cwd: string, file: string,
   // Both the name used and the file it leads to must be allowed out: a link named notes.txt may point at .env.
   if (verdict.decision === "ask" || !mayLeaveHost(point, file, noConsent) || !mayLeaveHost(point, real, noConsent)) return { refused: "it is a sensitive file or git data" };
   return { target };
-}
-
-/**
- * Whether `handle` is the file at `target`, a path already resolved and allowed. A sandboxed command can swap a folder on
- * the way for a link to one outside the workspace between the check and the open, and back again.
- */
-async function openedTarget(handle: FileHandle, target: string): Promise<boolean> {
-  try {
-    // Linux says which file is open, whatever has happened to the path since.
-    if (process.platform === "linux" && await realpath(`/proc/self/fd/${handle.fd}`) !== target) return false;
-    const [opened, named] = await Promise.all([handle.stat({ bigint: true }), stat(target, { bigint: true })]);
-    return opened.dev === named.dev && opened.ino === named.ino && await resolveRealTarget(target) === target;
-  } catch { return false; }
 }
 
 type WorkspaceLock = <T>(operation: () => Promise<T>) => Promise<T>;

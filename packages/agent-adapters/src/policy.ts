@@ -1,4 +1,4 @@
-import { lstat, readlink, realpath, stat } from "node:fs/promises";
+import { type FileHandle, lstat, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -177,6 +177,19 @@ export async function resolveRealTarget(target: string, hops = 0): Promise<strin
       return resolveRealTarget(path.join(destination, ...missing), hops + 1);
     }
   }
+}
+
+/**
+ * Whether `handle` is the file at `target`, a path already resolved and allowed. A sandboxed command can swap a folder on
+ * the way for a link to one outside the workspace between the check and the open, and back again.
+ */
+export async function openedTarget(handle: FileHandle, target: string): Promise<boolean> {
+  try {
+    // Linux says which file is open, whatever has happened to the path since.
+    if (process.platform === "linux" && await realpath(`/proc/self/fd/${handle.fd}`) !== target) return false;
+    const [opened, named] = await Promise.all([handle.stat({ bigint: true }), stat(target, { bigint: true })]);
+    return opened.dev === named.dev && opened.ino === named.ino && await resolveRealTarget(target) === target;
+  } catch { return false; }
 }
 
 async function identity(target: string): Promise<string | undefined> {
