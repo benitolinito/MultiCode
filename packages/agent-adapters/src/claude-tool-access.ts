@@ -8,6 +8,42 @@ import { type AgentPolicy, type PolicyAccess, type PolicyVerdict, resolveRealTar
  */
 export const shellTools = new Set(["Bash", "PowerShell", "Monitor"]);
 
+/**
+ * Claude Code's tools that act beyond the room, most of which it runs without asking anyone: removed from Claude and
+ * refused. A guest who can prompt Claude could otherwise have it list the host's other Claude sessions and send one of
+ * them instructions, which that session takes as a teammate's and carries out with its own permissions; schedule runs
+ * nobody in the room sent, past its queue and limits; act with the host's Claude account; or move into another worktree,
+ * where the room's files, changes and undo don't follow.
+ */
+export const beyondRoomTools: ReadonlySet<string> = new Set([
+  // The host's other Claude sessions (ListPeers is ListAgents' former name).
+  "ListAgents", "ListPeers", "SendMessage",
+  "CronCreate", "CronDelete", "CronList", "ScheduleWakeup",
+  // The host's Claude account, devices and setup.
+  "Artifact", "ClaudeDesign", "OfferChromeSetup", "Projects", "PushNotification", "ReadNotifications", "RemoteTrigger",
+  "SendFeedback", "SendUserFile", "ShareOnboardingGuide", "ShowOnboardingRolePicker", "propose_skills",
+  "EnterWorktree", "ExitWorktree",
+]);
+
+/**
+ * The tools MultiCode knows, whose calls it leaves to its file policy and to Claude Code's own rules. Any other tool asks
+ * the room: Claude Code adds tools often, and runs some without asking. Former names are listed for older versions.
+ */
+const knownTools: ReadonlySet<string> = new Set([
+  "Read", "NotebookRead", "Glob", "LS", "Grep", "LSP", "Write", "Edit", "MultiEdit", "NotebookEdit",
+  "WebFetch", "WebSearch", "Skill", "ToolSearch", "WaitForMcpServers",
+  "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "ReportFindings", "SendUserMessage", "Brief", "StructuredOutput",
+  "Agent", "Task", "SubagentHandback", "Workflow", "TaskOutput", "AgentOutputTool", "BashOutput", "TaskStop", "KillShell", "KillBash",
+  "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TodoWrite",
+]);
+
+/** Whether a tool is one MultiCode doesn't know, so its calls ask the room whatever Claude Code would do. */
+export const unknownTool = (toolName: string): boolean => !knownTools.has(toolName) && !shellTools.has(toolName) && !beyondRoomTools.has(toolName);
+
+/** What Claude is told when it calls one of `beyondRoomTools`. */
+export const beyondRoomRefusal = (toolName: string): string =>
+  `${toolName} isn't available in a MultiCode room: it acts outside the room, on the host's other sessions, schedule, account or worktrees.`;
+
 /** The shell command a shell tool call runs; undefined for other tools and for a Monitor that watches a WebSocket. */
 export function shellCommand(toolName: string, input: JsonObject): string | undefined {
   if (!shellTools.has(toolName)) return undefined;

@@ -51,7 +51,7 @@ import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./
 import { cappedSummary, claudeApprovalRequest, claudeModels, claudeToolArguments, createClaudeNormalizationState, legacyApprovalInput, normalizeClaudeMessage, toolDisplayName, toolSummary } from "./claude-normalize.js";
 import { commandInvocation, expandProjectCommand, projectCommandSummaries, type ProjectCommandDefinition } from "./project-commands.js";
 import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince, modeChangeNotices, multicodePermissionModes, promptCommandRefusal, reportedModeNotices, sdkPermissionModes, skillShellApprovalTimeoutMs, skillShellDecision, skillShellHookTimeoutSeconds, unsafeModeRefusal, unsafeModeSkillShellRefusal } from "./claude-permissions.js";
-import { grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict } from "./claude-tool-access.js";
+import { beyondRoomRefusal, beyondRoomTools, grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict, unknownTool } from "./claude-tool-access.js";
 import { claudeConfigDirectory, claudeSessionPlanSlug } from "./claude-transcript.js";
 import { type JsonObject, object, string as text } from "./json.js";
 
@@ -294,6 +294,8 @@ const shellCommandWhy = "MultiCode asks the room before every shell command, inc
 
 /** Why the room is asked about a Monitor that opens a WebSocket rather than running a command. */
 const monitorWhy = "MultiCode asks the room before every Monitor, including one that only watches a WebSocket.";
+/** Why the room is asked about a tool Claude Code has and MultiCode doesn't know. */
+const unknownToolWhy = "MultiCode doesn't know this tool, so it asks the room first.";
 /** Why a call to a shared MCP server's tool or resources asks the room. */
 const mcpWhy = (server: string) => !server
   ? "MultiCode asks the room before every read of the host's MCP servers' resources."
@@ -549,6 +551,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (this.modeRestore) await this.modeSettled();
       // A hook's deny holds in every mode, including the ones that skip canUseTool.
       if (this.unsafeMode !== undefined) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: unsafeModeRefusal(this.unsafeMode, this.modeRestore?.mode) } };
+      // disallowedTools below already removes these; a deny here holds should Claude Code still offer one.
+      if (beyondRoomTools.has(hookInput.tool_name)) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: beyondRoomRefusal(hookInput.tool_name) } };
       const input = object(hookInput.tool_input) ?? {};
       const verdict = await this.policyVerdict(hookInput.tool_name, input);
       if (verdict?.decision === "deny") {
@@ -560,9 +564,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // A shared MCP server's tools and resources act with the host's own access to that service, so each call asks
       // the room, even one Claude Code counts as read-only or an MCP server marks so.
       const mcpServer = mcpToolServer(hookInput.tool_name);
-      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name) || mcpServer !== undefined) {
+      const unknown = mcpServer === undefined && unknownTool(hookInput.tool_name);
+      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name) || mcpServer !== undefined || unknown) {
         const why = verdict?.decision === "ask" ? verdict.why ?? "MultiCode's agent policy asks the room first."
           : mcpServer !== undefined ? mcpWhy(mcpServer)
+          : unknown ? unknownToolWhy
           : this.outsideSandbox(hookInput.tool_name, input) ? outsideSandboxWhy
           : shellCommand(hookInput.tool_name, input) === undefined ? monitorWhy : shellCommandWhy;
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: why } };
@@ -613,6 +619,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       env: environment,
       includePartialMessages: true,
       canUseTool,
+      disallowedTools: [...beyondRoomTools],
       hooks: {
         PreToolUse: [{ hooks: [workspaceGuard] }],
         // Claude Code 2.1.337 registers hooks under any event name, so an older one is expected to keep this one
@@ -1746,6 +1753,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // it ran (older Claude Code, or a call the hook did not see).
     if (this.modeRestore) await this.modeSettled();
     if (this.unsafeMode !== undefined) return { behavior: "deny", message: unsafeModeRefusal(this.unsafeMode, this.modeRestore?.mode) };
+    if (beyondRoomTools.has(toolName)) return { behavior: "deny", message: beyondRoomRefusal(toolName) };
     const verdict = await this.policyVerdict(toolName, input);
     if (verdict?.decision === "deny") return { behavior: "deny", message: refusal(toolName, verdict) };
     const policy = verdict?.decision === "ask" ? verdict : undefined;

@@ -332,6 +332,7 @@ describe("agentPolicySummary", () => {
           "neverAllowed": [
             "File tools outside the workspace",
             "File tools on MultiCode's room secrets",
+            "Reaching the host's other Claude sessions, scheduling later runs or using the host's Claude account",
           ],
           "version": 1,
           "withoutApproval": [
@@ -348,6 +349,7 @@ describe("agentPolicySummary", () => {
           "neverAllowed": [
             "File tools outside the workspace",
             "File tools on MultiCode's room secrets",
+            "Reaching the host's other Claude sessions, scheduling later runs or using the host's Claude account",
           ],
           "version": 1,
           "withoutApproval": [
@@ -367,6 +369,7 @@ describe("agentPolicySummary", () => {
           "neverAllowed": [
             "File tools outside the workspace, except on this conversation's plan file",
             "File tools on MultiCode's room secrets",
+            "Reaching the host's other Claude sessions, scheduling later runs or using the host's Claude account",
           ],
           "version": 1,
           "withoutApproval": [
@@ -414,7 +417,7 @@ describe("agentPolicySummary", () => {
   it("never promises Claude keeps shell commands away from room secrets, nor partial Codex", () => {
     for (const mode of ["ask", "auto-edit", "plan"]) {
       const summary = agentPolicySummary("claude", mode);
-      expect(summary.neverAllowed.every((item) => item.startsWith("File tools"))).toBe(true);
+      expect(summary.neverAllowed.every((item) => item.startsWith("File tools") || item.startsWith("Reaching the host's other Claude sessions"))).toBe(true);
       expect(summary.alwaysAsks.some((item) => item.includes("without a sandbox"))).toBe(true);
     }
     const partial = agentPolicySummary("codex", undefined, "partial");

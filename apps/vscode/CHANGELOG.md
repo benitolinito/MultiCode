@@ -4,6 +4,8 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
+- Security: in a Claude room, Claude can no longer list the host's other Claude Code sessions or send them messages. Claude Code allows both without asking, so anyone who could prompt the room could have had another session on the host's computer act on their instructions, with that session's own permissions. If you host Claude rooms with people you don't fully trust, update.
+- Claude in a room can no longer schedule runs for later, use the host's Claude account to publish or notify, or move into another git worktree, where the room's file list and undo didn't follow. A tool of Claude Code's that MultiCode doesn't know now asks the room first.
 - In a narrow sidebar, which is how VS Code opens it, a new room's "Invite a teammate" has an Invite button below it. The only one was a small icon in the header.
 
 ## 0.7.10

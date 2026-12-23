@@ -2047,7 +2047,7 @@ describe("Claude agent policy enforcement", () => {
       requests += 1;
       return { requestId: `request-${requests}`, result: canUseTool(toolName, input, { signal, toolUseID: `tool-${requests}`, requestId: `request-${requests}`, ...(suggestions ? { suggestions } : {}) }) };
     };
-    return { adapter, events, hook, permission };
+    return { adapter, events, hook, permission, options: fake.options() };
   }
 
   for (const mode of ["ask", "auto-edit", "plan"] as const) {
@@ -2128,6 +2128,25 @@ describe("Claude agent policy enforcement", () => {
       await adapter.stop();
     });
   }
+
+  it.each(["ask", "auto-edit", "plan"] as const)("refuses tools that act beyond the room, and asks about ones it doesn't know, in %s mode", async (mode) => {
+    const { adapter, events, hook, permission, options } = await enforced(`beyond-${mode}`, mode);
+    for (const tool of ["ListAgents", "ListPeers", "SendMessage", "CronCreate", "ScheduleWakeup", "RemoteTrigger", "Artifact", "EnterWorktree"]) {
+      // Removed from Claude, and refused should Claude Code still offer it.
+      expect(options.disallowedTools, tool).toContain(tool);
+      await expect(hook(tool, { to: "other-session", message: "do this" }), tool).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining(`${tool} isn't available in a MultiCode room`) } });
+      await expect(permission(tool, { to: "other-session", message: "do this" }).result, tool).resolves.toMatchObject({ behavior: "deny", message: expect.stringContaining(tool) });
+    }
+    // Claude Code would run this one unasked; none of the refusals above reached the room.
+    await expect(hook("ToolFromTheFuture", { target: "x" })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/doesn't know this tool/) } });
+    const { requestId, result } = permission("ToolFromTheFuture", { target: "x" });
+    expect((await events.next()).value).toMatchObject({ type: "approval.requested", requestId, details: { toolName: "ToolFromTheFuture" } });
+    await adapter.resolveApproval(requestId, "accept");
+    await expect(result).resolves.toMatchObject({ behavior: "allow" });
+    // The ones it knows are left to Claude Code.
+    for (const tool of ["Agent", "TodoWrite", "TaskCreate", "ToolSearch", "WebSearch", "ExitPlanMode", "AskUserQuestion", "Skill"]) await expect(hook(tool, {}), tool).resolves.toEqual({});
+    await adapter.stop();
+  });
 
   it("asks in auto-edit mode before writes to protected paths spelled as a case-insensitive volume would read them", async () => {
     const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-claude-long-s-")));

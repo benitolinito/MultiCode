@@ -280,7 +280,7 @@ Sending host-rendered strings, rather than client-rendered rule IDs, is delibera
 Claude ask:
 - withoutApproval: ['Reading and searching workspace files (not credential-like files or .git/config)']
 - alwaysAsks: ['File edits', 'Shell commands', 'Edits to .git, .vscode, .idea, .claude, .husky, .devcontainer, .envrc, .mcp.json, .github/workflows', 'Reading credential-like files']
-- neverAllowed: ['File tools outside the workspace', "File tools on MultiCode's room secrets"]
+- neverAllowed: ['File tools outside the workspace', "File tools on MultiCode's room secrets", "Reaching the host's other Claude sessions, scheduling later runs or using the host's Claude account"]
 - warnings: none
 - A fixed note: 'Approved shell commands run as the host user without a sandbox.'
 

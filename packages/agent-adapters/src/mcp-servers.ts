@@ -80,6 +80,6 @@ export async function readClaudeMcpServers(names: readonly string[], cwd: string
 export function mcpToolServer(toolName: string): string | undefined {
   const named = /^mcp__(.+?)__.+$/.exec(toolName);
   if (named) return named[1];
-  if (toolName === "ListMcpResourcesTool" || toolName === "ReadMcpResourceTool") return "";
+  if (toolName === "ListMcpResourcesTool" || toolName === "ReadMcpResourceTool" || toolName === "ReadMcpResourceDirTool") return "";
   return undefined;
 }

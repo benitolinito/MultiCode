@@ -552,7 +552,7 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
       protectedEdits(),
       "Reading credential-like files",
     ],
-    neverAllowed: [mode === "plan" ? "File tools outside the workspace, except on this conversation's plan file" : "File tools outside the workspace", "File tools on MultiCode's room secrets", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", domains ? `Sandboxed commands reaching domains other than ${domains}` : "Sandboxed commands reaching the network"] : [])],
+    neverAllowed: [mode === "plan" ? "File tools outside the workspace, except on this conversation's plan file" : "File tools outside the workspace", "File tools on MultiCode's room secrets", "Reaching the host's other Claude sessions, scheduling later runs or using the host's Claude account", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", domains ? `Sandboxed commands reaching domains other than ${domains}` : "Sandboxed commands reaching the network"] : [])],
     ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
   };
 }

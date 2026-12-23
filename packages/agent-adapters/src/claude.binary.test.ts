@@ -58,6 +58,43 @@ async function plainReply(binary: BinaryInfo): Promise<void> {
   }
 }
 
+/**
+ * Claude Code lists the machine's other Claude sessions and messages them without asking. Two sessions share a throwaway
+ * config folder here; the room's must neither see nor reach the other one, nor schedule a run.
+ */
+async function staysInTheRoom(binary: BinaryInfo): Promise<void> {
+  const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
+  const call = (name: string, input: Record<string, unknown>) => ({ content: [{ type: "tool_use" as const, name, input }] });
+  const other = await fakeServer({ anthropic: [reply("ready")] });
+  const server = await fakeServer({ anthropic: [
+    call("ListAgents", {}),
+    call("CronCreate", { cron: "0 0 1 1 *", prompt: "later", recurring: false }),
+    call("ScheduleWakeup", { delaySeconds: 3600, reason: "test", prompt: "later", noop: false }),
+    call("EnterWorktree", { name: "side" }),
+    reply("done"),
+  ] });
+  const shared = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-claude-peers-")));
+  cleanups.push(() => rm(shared, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const launch = async (target: FakeModelServer) => {
+    const workspace = await createTempWorkspace();
+    cleanups.push(workspace.cleanup);
+    const agent = await claudeAdapterAgainst(target, { executable: binary.executable, environment: { CLAUDE_CONFIG_DIR: shared, HOME: shared, USERPROFILE: shared } });
+    cleanups.push(agent.cleanup);
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+    await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+    return agent;
+  };
+  await launch(other);
+  const agent = await launch(server);
+  const calls = agent.events.all.flatMap((event) => event.type === "tool.completed" ? [[event.toolName, event.status]] : []);
+  expect(calls, server.describeTraffic()).toEqual([["ListAgents", "failed"], ["CronCreate", "failed"], ["ScheduleWakeup", "failed"], ["EnterWorktree", "failed"]]);
+  expect(agent.events.all.filter((event) => event.type === "approval.requested")).toEqual([]);
+  // Neither offered outright nor listed as a tool to load.
+  const offered = JSON.stringify(server.anthropic.mainRequests());
+  for (const name of ["SendMessage", "CronList", "RemoteTrigger"]) expect(offered).not.toMatch(new RegExp(`"name":"${name}"|\\\\n${name}\\\\n`));
+}
+
 /*
  * In-loop steering (claude-steering-priority). The spike drives the SDK
  * directly so it can see Claude Code's raw frames; the adapter checks then run
@@ -468,6 +505,7 @@ const claude = binaryTestsEnabled() ? claudeBinary() : undefined;
 
 describe.skipIf(!claude?.available)(`Claude Code binary (${claude?.executable ?? "skipped"})`, () => {
   it("answers a plain prompt from the fake Messages API", () => plainReply(claude!), timeout);
+  it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(claude!), timeout);
 });
 
 const floor = binaryTestsEnabled() ? claudeFloorBinary() : undefined;
@@ -484,6 +522,7 @@ function steeringChecks(binary: () => BinaryInfo): void {
 
 describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?? "skipped"})`, () => {
   it("answers a plain prompt", () => plainReply(floor!), timeout);
+  it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(floor!), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(floor!), timeout);
   steeringChecks(() => floor!);
   isolationChecks(() => floor!);
@@ -491,6 +530,7 @@ describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?
 
 describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.version ?? "skipped"})`, () => {
   it("answers a plain prompt", () => plainReply(latest!), timeout);
+  it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(latest!), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(latest!), timeout);
   steeringChecks(() => latest!);
   isolationChecks(() => latest!);
