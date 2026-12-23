@@ -38,6 +38,21 @@ it("keeps the sample and the private viewer separate even with analytics enabled
   expect(sitemap).not.toContain("/watch/");
 });
 
+it("gives an unknown address a page of its own whose links work at any depth", () => {
+  const missing = read("404.html");
+  // GitHub Pages serves this file in place of the address asked for, so a relative link or asset would miss.
+  const targets = [...missing.matchAll(/\s(?:href|src)="([^"]+)"/g)].map(([, target]) => target).filter(target => !target.startsWith("#"));
+  expect(targets).toEqual(expect.arrayContaining(["/", "/demo/", "/docs/", "/join/"]));
+  for (const target of targets) {
+    expect(target).toMatch(/^\//);
+    expect(() => read(target.replace(/\?.*/, "").replace(/\/$/, "/index.html"))).not.toThrow();
+  }
+  // A mistyped browser link still holds the room's key, so nothing here may read or report the address.
+  expect(missing).not.toContain("<script");
+  expect(missing).toContain('<meta name="robots" content="noindex" />');
+  expect(read("sitemap.xml")).not.toContain("404");
+});
+
 it.each([false, true])("runs the browser sample without a room (reduced motion %s)", async reduced => {
   const page = new Window({ url: "https://multicode.party/demo/" });
   try {

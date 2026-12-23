@@ -108,6 +108,7 @@ ${script}${analytics}  </head>
 </html>
 `);
 }
+write("404.html", read("404.html").replace("<!-- mark -->", mark));
 // A plain-text map for AI assistants that answer questions about tools (https://llmstxt.org/).
 write("llms.txt", `# MultiCode
 

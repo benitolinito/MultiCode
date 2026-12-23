@@ -22,6 +22,8 @@ The standalone `watch/` directory is the read-only client for a live room. The s
 
 The site is published to GitHub Pages at <https://multicode.party/> by `.github/workflows/website.yml` whenever `website/` changes on `main`. The workflow runs `node website/build.mjs` and publishes only `website/dist/`. The build uses Node’s standard library. It copies the homepage and assets and generates the join page, guides, sitemap and robots.txt.
 
+GitHub Pages serves `404.html` at every unknown address. Its links start at the root, since the address can be at any depth, and it has no scripts or analytics: a mistyped browser link still holds the room's key.
+
 The custom domain is configured in the repository’s GitHub Pages settings. The workflow publishes at the root of `multicode.party`. In Cloudflare, keep the four GitHub Pages A records and four AAAA records on the root, and point `www` to `benitolinito.github.io` with a CNAME. Use DNS only. GitHub Pages manages HTTPS and redirects. Check the [GitHub Pages domain instructions](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) before changing DNS.
 
 ## Run locally
