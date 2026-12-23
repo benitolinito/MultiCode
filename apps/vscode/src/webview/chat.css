@@ -35,9 +35,13 @@
   --well: color-mix(in srgb, var(--vscode-widget-shadow, var(--vscode-textCodeBlock-background)) 70%, transparent);
   --dot-rest: color-mix(in srgb, var(--muted) 64%, var(--bg));
   --success: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
+  /* How much of a theme colour (the warning orange, a mode's tint) goes into the text drawn in it. */
+  --ink-share: 62%;
 }
 /* A light theme's shadow colour makes a heavy grey slab; a faint foreground tint reads as the same recess. */
 body.vscode-light, body.vscode-high-contrast-light { --well: color-mix(in srgb, var(--fg) 6%, transparent); }
+/* Light themes' orange and blue are pale as text: lean on the foreground there, for 4.5:1 on a tinted chip too. */
+body.vscode-light, body.vscode-high-contrast-light { --ink-share: 38%; }
 /* Native controls (checkboxes, radios, scrollbars, selects) follow VS Code's theme, not the OS appearance. */
 body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
 body.vscode-dark, body.vscode-high-contrast:not(.vscode-high-contrast-light) { color-scheme: dark; }
@@ -115,10 +119,10 @@ footer { grid-row: 5; }
 .status.error { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
 .title { display: grid; gap: 1px; min-width: 0; flex: 1; line-height: 1.35; font-weight: 600; }
 .room { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-name { min-width: 0; overflow-wrap: anywhere; }
+.agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-name:empty { display: none; }
 .agent-name:not(:empty) + .room { color: var(--muted); font: var(--text-label)/1.35 var(--mono); }
-.agent-name span { display: flex; align-items: center; gap: 3px; font-size: var(--text-label); font-weight: 500; }
+.agent-name span { display: flex; align-items: center; gap: 3px; font-size: var(--text-label); font-weight: 500; white-space: normal; }
 .agent-name span svg.i { width: 13px; height: 13px; }
 #people { display: flex; align-items: center; gap: 0; min-height: 0; padding: 2px 3px 2px 4px; background: transparent; border: 0; border-radius: 999px; }
 #people:empty { display: none; }
@@ -228,7 +232,7 @@ details.thought[open] > summary .chev { transform: rotate(90deg); }
 .item.system { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: var(--text-label); }
 .item.system::before, .item.system::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--line) 70%, transparent); }
 .item.system span { max-width: 80%; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
-.item.system.warning, .activity.warning .activity-label { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
+.item.system.warning, .activity.warning .activity-label { color: color-mix(in srgb, var(--vscode-charts-orange) var(--ink-share), var(--fg)); }
 .item.system.warning span { white-space: normal; overflow-wrap: anywhere; }
 .item.error { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, color-mix(in srgb, var(--vscode-errorForeground) 9%, var(--bg))); border: 1px solid var(--vscode-inputValidation-errorBorder, color-mix(in srgb, var(--vscode-errorForeground) 40%, transparent)); border-radius: 6px; font-size: var(--text-small); overflow-wrap: anywhere; }
 .item.error svg.i { margin-top: 1px; }
@@ -479,7 +483,7 @@ footer { padding: 0 10px 10px; }
 .agent-status { display: flex; align-items: center; gap: 5.5px; min-width: 0; min-height: 26px; margin: 0 0 4px; padding: 0 0 0 2.5px; color: var(--muted); font-size: var(--text-small); animation: rise var(--medium) var(--ease-out) both; }
 .agent-status-spark { flex: none; width: 16px; height: 6px; background: radial-gradient(circle, var(--accent) 1.6px, transparent 2px) 0 50% / 5.5px 6px repeat-x; animation: breathe 1.2s ease-in-out infinite; }
 .agent-status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 500; }
-.agent-status.warning .agent-status-label { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
+.agent-status.warning .agent-status-label { color: color-mix(in srgb, var(--vscode-charts-orange) var(--ink-share), var(--fg)); }
 
 .pending-pill { display: none; width: 100%; justify-content: flex-start; min-height: 26px; margin: 0 0 6px; padding: 3px 10px; color: var(--fg); background: var(--surface); border: 1px solid var(--focus); border-radius: 6px; font-size: var(--text-small); }
 .pending-pill.visible { display: flex; }
@@ -587,20 +591,20 @@ footer { padding: 0 10px 10px; }
 .picker.mode { margin-right: 4px; }
 .picker.mode[data-mode="auto-edit"] { --tint: var(--vscode-charts-orange); }
 .picker.mode[data-mode="plan"] { --tint: var(--vscode-charts-blue); }
-.picker.mode:is([data-mode="auto-edit"], [data-mode="plan"]) { color: color-mix(in srgb, var(--tint) 62%, var(--fg)); background: color-mix(in srgb, var(--tint) 14%, transparent); }
+.picker.mode:is([data-mode="auto-edit"], [data-mode="plan"]) { color: color-mix(in srgb, var(--tint) var(--ink-share), var(--fg)); background: color-mix(in srgb, var(--tint) 14%, transparent); }
 .picker.mode:is([data-mode="auto-edit"], [data-mode="plan"]):hover { background: color-mix(in srgb, var(--tint) 22%, transparent); }
 .picker.readonly, .picker.readonly:has(select:disabled) { opacity: 1; }
 .picker.readonly:hover { color: var(--muted); background: transparent; }
-.picker.mode.readonly:is([data-mode="auto-edit"], [data-mode="plan"]):hover { color: color-mix(in srgb, var(--tint) 62%, var(--fg)); background: color-mix(in srgb, var(--tint) 14%, transparent); }
+.picker.mode.readonly:is([data-mode="auto-edit"], [data-mode="plan"]):hover { color: color-mix(in srgb, var(--tint) var(--ink-share), var(--fg)); background: color-mix(in srgb, var(--tint) 14%, transparent); }
 .picker.hidden { display: none; }
 button.usage-chip { flex: none; gap: 4px; min-height: 24px; height: 24px; margin-left: 2px; padding: 0 8px 0 6px; color: var(--muted); background: transparent; border-color: transparent; border-radius: 999px; font-size: var(--text-label); font-variant-numeric: tabular-nums; }
 button.usage-chip:hover:not(:disabled), button.usage-chip[aria-expanded="true"] { color: var(--fg); background: var(--hover); }
 button.usage-chip svg.i { width: 13px; height: 13px; }
 /* Per token: an orange tint, as money leaves with every prompt. A limit or cap nearly used up warns over it: warning
    tone (the view's one warning colour) and a 1px ring, so the chip reads differently from the moment it matters (the text also says how close). */
-button.usage-chip.metered { color: color-mix(in srgb, var(--vscode-charts-orange) 70%, var(--fg)); background: color-mix(in srgb, var(--vscode-charts-orange) 14%, transparent); }
+button.usage-chip.metered { color: color-mix(in srgb, var(--vscode-charts-orange) var(--ink-share), var(--fg)); background: color-mix(in srgb, var(--vscode-charts-orange) 14%, transparent); }
 button.usage-chip.metered:hover:not(:disabled), button.usage-chip.metered[aria-expanded="true"] { background: color-mix(in srgb, var(--vscode-charts-orange) 22%, transparent); }
-button.usage-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vscode-charts-orange) 60%, transparent); font-weight: 600; }
+button.usage-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) var(--ink-share), var(--fg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vscode-charts-orange) 60%, transparent); font-weight: 600; }
 button.usage-chip[hidden] { display: none; }
 .context-chip { display: inline-flex; flex: none; align-items: center; gap: 3px; padding: 0 3px; color: var(--muted); font-size: var(--text-label); white-space: nowrap; }
 .context-ring { width: 13px; height: 13px; fill: none; stroke-width: 2; }
@@ -616,7 +620,7 @@ button.usage-chip[hidden] { display: none; }
   .changes button.undo, .changes button.pull-request { width: 26px; padding: 0; }
 }
 .context-chip[hidden] { display: none; }
-.context-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg)); }
+.context-chip.warn { color: color-mix(in srgb, var(--vscode-charts-orange) var(--ink-share), var(--fg)); }
 .command-option .mention-name { max-width: none; }
 .command-option .mention-dir { margin-left: auto; padding-left: 8px; text-align: right; }
 .usage-panel { padding: 10px 12px; font-size: var(--text-small); }
@@ -710,6 +714,19 @@ button.send:disabled { color: var(--muted); background: color-mix(in srgb, var(-
 @container (max-width: 315px) {
   #copy span { display: none; }
   #copy { width: 27px; padding: 0; }
+}
+/* A sidebar dragged nearly shut (about 260px and less): typing / opens the commands, the model takes a line of its own
+   beside a cost chip, and a queued prompt is told by its author's disc. */
+@container (max-width: 220px) {
+  header { gap: 4px; }
+  .room-mark { width: 22px; }
+  .composerbar .model-group .picker:first-child { flex-shrink: 0; max-width: 84px; }
+  .composer:not(.watching) .composerbar #commandsButton { display: none; }
+  .composerbar:has(#usageChip:not([hidden])) { flex-wrap: wrap; }
+  .composerbar:has(#usageChip:not([hidden])) .model-group { flex: 1 0 calc(100% - 10px); }
+  /* Still read out by a screen reader. */
+  .queue-author { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .queue-row { grid-template-columns: 16px minmax(0, 1fr) auto; }
 }
 @media (max-height: 540px) {
   .composer textarea { max-height: 21vh; min-height: 34px; }

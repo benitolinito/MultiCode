@@ -12,7 +12,8 @@ export const resetPeopleSeen = () => seenParticipants.clear();
 export const resetPeopleSignature = () => { peopleSignature = ''; };
 
 export function renderPeople() {
-  const cap = window.innerWidth <= 370 ? 2 : 4;
+  // A sidebar dragged nearly shut has room for one disc: how many people are here.
+  const cap = window.innerWidth <= 260 ? 0 : window.innerWidth <= 370 ? 2 : 4;
   const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName, state.agentConfig?.mcpServers, state.projectCommands, state.handoffTo]);
   if (signature === peopleSignature) return;
   peopleSignature = signature;
@@ -26,7 +27,7 @@ export function renderPeople() {
     elements.people.append(disc);
   }
   const hidden = state.participants.slice(visible.length);
-  if (hidden.length) elements.people.append(node('span', 'who more', '+' + hidden.length));
+  if (hidden.length) elements.people.append(node('span', 'who more', (visible.length ? '+' : '') + hidden.length));
   const count = state.participants.length;
   const label = plural(count, 'person', 'people') + ' in this room: ' + state.participants.map(person => person.name + (person.host ? ' (host)' : '')).join(', ');
   elements.people.setAttribute('aria-label', label + '. Show people' + (state.mode === 'host' ? ' and roles' : ''));

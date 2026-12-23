@@ -531,6 +531,21 @@ describe("connected room", () => {
     expect($$(".people-foot", byId("peoplePanel")).map(text)).toContain("The room can run the project’s commands /review, /release. Their tool calls ask the room like any prompt’s.");
   });
 
+  it("shows fewer discs as the sidebar narrows, down to how many people are here", async () => {
+    const width = window.innerWidth;
+    restore.push(() => { Object.assign(window, { innerWidth: width }); });
+    await mountRoom({ welcome: { participants: [hostPerson, prompterPerson, viewerPerson, { ...viewerPerson, id: "p-4", name: "Rita" }] } });
+    const discs = (innerWidth: number) => {
+      Object.assign(window, { innerWidth });
+      window.dispatchEvent(new Event("resize"));
+      return $$(".who", byId("people")).map(text);
+    };
+    expect(discs(300)).toEqual(["A", "G", "+2"]);
+    expect(discs(220)).toEqual(["4"]);
+    expect(byId("people").getAttribute("aria-label")).toContain("4 people in this room");
+    expect(discs(400)).toEqual(["A", "G", "L", "R"]);
+  });
+
   it("lets the host change roles from the people panel", async () => {
     const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson, viewerPerson] } });
     await click(byId("people"));

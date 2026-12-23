@@ -23,7 +23,7 @@ export const elements = {
 /** Where focus goes back to after a menu or panel: the prompt, or the / button for someone with no prompt box. */
 export const composerFocus = (): HTMLElement => elements.composer.classList.contains('watching') ? elements.commandsButton : elements.prompt;
 /** The stylesheet's warning tone, for the few warnings the view colours from script. */
-export const warningColor = 'color-mix(in srgb, var(--vscode-charts-orange) 62%, var(--fg))';
+export const warningColor = 'color-mix(in srgb, var(--vscode-charts-orange) var(--ink-share), var(--fg))';
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 /** Keeps the conversation at its newest message while the reader follows along. */
 export const follower = new BottomFollower(elements.conversation, reducedMotion);
