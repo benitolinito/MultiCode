@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- The chat fits a narrow sidebar. Below about 260 pixels the agent's name stood on its side, one letter per line, and the model ran into the cost. Now the header stays one line, the people in the room fold into a count, and a queued prompt's text gets the room its author's name took.
+- In light themes, the cost, warnings and the approval mode are easier to read.
+
 ## 0.7.4
 
 - Reloading the VS Code window right after queueing a prompt, or changing the agent's mode or a limit, no longer loses that change. On Windows, one made in the 5 seconds before the reload could be.
