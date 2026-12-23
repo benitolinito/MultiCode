@@ -1614,6 +1614,65 @@ describe("Claude in-loop steering (inject mode)", () => {
     return { fake, query, adapter, events, prompts, turnId, diagnostics, completions };
   }
 
+  describe("a prompt sent while Claude replies about a finished background command", () => {
+    const promptId = "00000000-0000-4000-8000-000000000501";
+    const background = { origin: { kind: "task-notification", producer: "session-task" } };
+
+    it("gets its own answer in its own turn, not the background reply's end", async () => {
+      const { query, adapter, events, turnId, completions } = await injecting();
+      query.push(lifecycle("queued", promptId));
+      query.push(reply("m1", "The build finished."));
+      query.push(result(background));
+      await flush();
+      expect(completions()).toEqual([]);
+      query.push(lifecycle("started", promptId));
+      query.push(reply("m2", "Here is your answer."));
+      query.push(result({ origin: { kind: "human" } }));
+      await flush();
+      expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+      expect(events.filter((event) => event.type === "agent.message.completed")).toEqual([expect.objectContaining({ turnId, text: "The build finished." }), expect.objectContaining({ turnId, text: "Here is your answer." })]);
+      await adapter.stop();
+    });
+
+    it("ends when the run that answers it says a background command started it", async () => {
+      const { query, adapter, completions } = await injecting();
+      query.push(lifecycle("started", promptId));
+      query.push(result(background));
+      await flush();
+      expect(completions()).toHaveLength(1);
+      await adapter.stop();
+    });
+
+    it.each([["cancelled in the queue", new CancellingQuery()], ["stopped as it starts", new ReceiptQuery()]] as const)("never runs once the room stops it: %s", async (_label, waiting) => {
+      const { query, adapter, events, turnId, completions } = await injecting(waiting);
+      query.push(lifecycle("queued", promptId));
+      waiting.stillQueued = [promptId];
+      await adapter.interrupt();
+      query.push(result({ ...background, subtype: "error_during_execution" }));
+      await flush();
+      expect(completions()).toEqual([expect.objectContaining({ turnId, status: "interrupted" })]);
+      if (waiting instanceof CancellingQuery) expect(waiting.cancelled).toEqual([promptId]);
+      else {
+        query.push(lifecycle("started", promptId));
+        query.push(reply("m2", "Should never show"));
+        query.push(result());
+        await flush();
+        expect(waiting.interrupts).toBe(2);
+      }
+      // The next prompt is unaffected.
+      const next = "00000000-0000-4000-8000-000000000502";
+      const { turnId: second } = await adapter.sendPrompt({ promptId: next, text: "Next" });
+      query.push(lifecycle("started", next));
+      query.push(reply("m3", "Next answer"));
+      query.push(result());
+      await flush();
+      expect(completions().at(-1)).toMatchObject({ turnId: second, status: "completed" });
+      expect(completions()).toHaveLength(2);
+      expect(JSON.stringify(events)).not.toContain("Should never show");
+      await adapter.stop();
+    });
+  });
+
   it("records the Claude Code version and capabilities from system/init", () => {
     const state = createClaudeNormalizationState();
     normalizeClaudeMessage(capableInit(), state);

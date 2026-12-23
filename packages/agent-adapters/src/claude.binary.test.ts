@@ -95,6 +95,63 @@ async function staysInTheRoom(binary: BinaryInfo): Promise<void> {
   for (const name of ["SendMessage", "CronList", "RemoteTrigger"]) expect(offered).not.toMatch(new RegExp(`"name":"${name}"|\\\\n${name}\\\\n`));
 }
 
+/** Claude Code trims a tool's path before it opens it, so a leading space must not make the host's file look like the workspace's. */
+async function trimmedPathsStayInside(binary: BinaryInfo): Promise<void> {
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-outside-")));
+  cleanups.push(() => rm(outside, { recursive: true, force: true }));
+  await writeFile(path.join(outside, "secret.txt"), "OUTSIDE-SECRET\n");
+  const call = (name: string, input: Record<string, unknown>) => ({ content: [{ type: "tool_use" as const, name, input }] });
+  const server = await fakeServer({ anthropic: [
+    call("Read", { file_path: ` ${path.join(outside, "secret.txt")}` }),
+    call("Grep", { pattern: "OUTSIDE", path: ` ${outside}`, output_mode: "content" }),
+    { content: [{ type: "text", text: "done" }] },
+  ] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable });
+  cleanups.push(agent.cleanup);
+  await agent.adapter.start({ cwd: workspace.cwd });
+  const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+  await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+  const calls = agent.events.all.flatMap((event) => event.type === "tool.completed" ? [[event.toolName, event.status]] : []);
+  expect(calls, server.describeTraffic()).toEqual([["Read", "failed"], ["Grep", "failed"]]);
+  expect(JSON.stringify([agent.events.all, server.anthropic.mainRequests()])).not.toContain("OUTSIDE-SECRET");
+}
+
+/** Claude replies unasked when a background command finishes. A prompt sent meanwhile gets its own answer, and one the room stops never runs. */
+async function promptDuringBackgroundReply(binary: BinaryInfo, stop: boolean): Promise<void> {
+  const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const reply = (text: string, before?: () => Promise<void>) => ({ content: [{ type: "text" as const, text }], ...(before ? { before } : {}) });
+  const server = await fakeServer({ anthropic: [
+    { content: [{ type: "tool_use", name: "Bash", input: { command: "sleep 1; echo finished", description: "Wait", run_in_background: true } }] },
+    reply("started it"), reply("BACKGROUND reply", () => pause(2_000)), reply("SECOND answer"), reply("THIRD answer"),
+  ] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable });
+  cleanups.push(agent.cleanup);
+  const send = async (text: string) => (await agent.adapter.sendPrompt({ promptId: randomUUID(), text })).turnId;
+  const ends = () => agent.events.all.flatMap((event) => event.type === "turn.completed" ? [[event.turnId, event.status]] : []);
+  await agent.adapter.start({ cwd: workspace.cwd });
+  const first = await send("one");
+  const approval = await agent.events.waitFor("approval.requested");
+  await agent.adapter.resolveApproval(approval.requestId, "accept");
+  await agent.events.waitFor("turn.completed", (event) => event.turnId === first);
+  await expect.poll(() => server.anthropic.mainRequests().length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
+  const second = await send("two");
+  if (stop) { await pause(300); await agent.adapter.interrupt(); }
+  await agent.events.waitFor("turn.completed", (event) => event.turnId === second);
+  expect(ends(), server.describeTraffic()).toEqual([[first, "completed"], [second, stop ? "interrupted" : "completed"]]);
+  const answers = () => agent.events.all.flatMap((event) => event.type === "agent.message.completed" ? [[event.turnId, event.text]] : []);
+  if (!stop) { expect(answers()).toContainEqual([second, "SECOND answer"]); return; }
+  // Nothing of the stopped prompt runs, and the next one is answered at once.
+  const sentAt = Date.now(), third = await send("three");
+  await agent.events.waitFor("turn.completed", (event) => event.turnId === third);
+  expect(Date.now() - sentAt).toBeLessThan(8_000);
+  expect(answers().filter(([turnId]) => turnId === third)).toHaveLength(1);
+  expect(ends()).toHaveLength(3);
+}
+
 /*
  * In-loop steering (claude-steering-priority). The spike drives the SDK
  * directly so it can see Claude Code's raw frames; the adapter checks then run
@@ -523,6 +580,9 @@ function steeringChecks(binary: () => BinaryInfo): void {
 describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?? "skipped"})`, () => {
   it("answers a plain prompt", () => plainReply(floor!), timeout);
   it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(floor!), timeout);
+  it("refuses a path outside the workspace with a space before it", () => trimmedPathsStayInside(floor!), timeout);
+  it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(floor!, false), timeout);
+  it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(floor!, true), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(floor!), timeout);
   steeringChecks(() => floor!);
   isolationChecks(() => floor!);
@@ -531,6 +591,9 @@ describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?
 describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.version ?? "skipped"})`, () => {
   it("answers a plain prompt", () => plainReply(latest!), timeout);
   it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(latest!), timeout);
+  it("refuses a path outside the workspace with a space before it", () => trimmedPathsStayInside(latest!), timeout);
+  it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(latest!, false), timeout);
+  it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(latest!, true), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(latest!), timeout);
   steeringChecks(() => latest!);
   isolationChecks(() => latest!);

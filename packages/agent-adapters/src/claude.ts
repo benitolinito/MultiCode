@@ -430,6 +430,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
   private interruptedTurnId: string | undefined;
+  /** The active turn's prompt, and whether Claude Code has started on it: it may still be replying about a finished background command. */
+  private activePrompt: { uuid: string; started: boolean } | undefined;
   /** Why a request aborted by the SDK right now was withdrawn; set while a steer or interrupt is landing. */
   private withdrawReason: string | undefined;
   /** Steering text waiting for the interrupted run to finish. */
@@ -1035,6 +1037,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const turnId = randomUUID();
     this.activeTurnId = turnId;
     this.normalizer.turnId = turnId;
+    this.activePrompt = { uuid: prompt.promptId, started: false };
     this.eventQueue.push({ type: "turn.started", threadId: this.threadId, turnId });
     if (prompt.text.trim() === compactCommand) this.pushCompact(prompt.promptId);
     else this.pushUserMessage(prompt.text, prompt.promptId, undefined, prompt.images);
@@ -1205,6 +1208,28 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return false;
   }
 
+  private trackPromptStart(message: unknown): void {
+    const frame = object(message);
+    if (this.activePrompt && frame?.type === "command_lifecycle" && frame.state === "started" && frame.command_uuid === this.activePrompt.uuid) this.activePrompt.started = true;
+  }
+
+  /**
+   * Whether `message` ends a run Claude Code started by itself while the active turn's prompt waited: when a background
+   * command finishes, Claude replies about it unasked, and a prompt sent meanwhile runs after that. Such a result is not
+   * the turn's: ending the turn on it would show the reply as the prompt's answer and leave the real one in no turn.
+   */
+  private endsBackgroundRun(message: unknown): boolean {
+    const frame = object(message);
+    return frame?.type === "result" && object(frame.origin)?.kind === "task-notification" && this.activeTurnId !== undefined && this.activePrompt?.started === false;
+  }
+
+  /** The room stopped the turn before its prompt ran: take the prompt out of Claude Code's queue, or stop it as it starts. */
+  private async cancelWaitingPrompt(uuid: string): Promise<void> {
+    this.injected.set(uuid, "cancel-on-start");
+    const cancelled = await this.query?.cancelAsyncMessage?.(uuid).catch(() => false);
+    if ((cancelled === true || object(cancelled)?.cancelled === true) && this.injected.get(uuid) === "cancel-on-start") this.injected.delete(uuid);
+  }
+
   /**
    * Follows in-loop steers through Claude Code's command lifecycle (the
    * msg_lifecycle_v1 capability). The spike showed that a steer `started`
@@ -1278,7 +1303,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     }
     if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
     this.endConversationTurn(event.turnId);
-    this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined; this.withdrawReason = undefined;
+    this.activeTurnId = undefined; this.activePrompt = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined; this.withdrawReason = undefined;
     for (const [uuid, state] of this.injected) if (state === "folded") this.injected.delete(uuid);
     this.cancelPending("Turn completed before the request was answered");
     this.eventQueue.push(event);
@@ -1509,6 +1534,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       for await (const message of query) {
         this.noteChainEntry(message);
         this.checkInitMode(message);
+        this.trackPromptStart(message);
         this.trackInjected(message);
         const normalized = normalizeClaudeMessage(message, this.normalizer);
         this.trackModelFallback(message);
@@ -1524,6 +1550,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
           // represented by the terminal turn event, not as an agent failure.
           if (event.type === "agent.error" && this.interruptedTurnId === this.normalizer.turnId) continue;
           if (event.type === "agent.error") event = { ...event, message: this.redact(event.message) };
+          if (event.type === "turn.completed" && this.endsBackgroundRun(message)) {
+            // Steering that waits for this run is sent once the prompt's own run ends, in the same turn.
+            if (this.interruptedTurnId !== this.activeTurnId || this.pendingSteers.length) continue;
+            void this.cancelWaitingPrompt((this.activePrompt as { uuid: string }).uuid);
+            this.finishRun(event);
+            continue;
+          }
           if (event.type === "turn.completed" && event.turnId === this.activeTurnId && this.injectPending()) {
             // A steer is still queued and will run next as this turn's continuation.
             this.holdCompletion(event);
@@ -1559,7 +1592,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
           this.endConversationTurn(this.activeTurnId);
           this.pendingSteers.length = 0;
           this.eventQueue.push({ type: "turn.completed", threadId: exitedThreadId, turnId: this.activeTurnId, status: "process-exited" });
-          this.activeTurnId = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
+          this.activeTurnId = undefined; this.activePrompt = undefined; this.normalizer.turnId = undefined; this.interruptedTurnId = undefined;
         }
         this.eventQueue.push({ type: "agent.exited", exitCode: null, signal: null });
       }
