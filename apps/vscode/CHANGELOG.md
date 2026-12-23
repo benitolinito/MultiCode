@@ -22,6 +22,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - On Windows, the shared files of a room no longer stop updating once the host, on a Mac or Linux, makes a file executable or adds a link.
 - On Windows, a room whose files have very long paths syncs.
 - The chat keeps up with a busy agent. When several updates arrived within a fraction of a second, it could stop following and leave the newest message, or a request waiting for your approval, out of sight below. Scrolling up still stops it following, now even while it is moving.
+- When a usage limit resets, the room is no longer told a second time that the queue is paused just before it starts again.
 
 ## 0.7.2
 
