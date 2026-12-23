@@ -157,6 +157,12 @@
         "pause-resume"
       ],
       "expect": "accepted"
+    },
+    {
+      "label": "0.7.5",
+      "appVersion": "0.7.5",
+      "gitSha": "b80c620836bc9a17991676dc4ed0d193ffb95aca",
+      "sameAs": "0.7.4"
     }
   ]
 }
