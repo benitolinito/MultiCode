@@ -1,72 +1,116 @@
 import chalk from "chalk";
-import MarkdownIt from "markdown-it";
+import MarkdownIt, { type Token } from "markdown-it";
 import { sanitizeTerminalText as safe } from "./terminal-text.js";
 import { accent } from "./tui/theme.js";
 
+/** A paragraph, code block, list or quote as the lines it prints; what holds it (a list item, a quote) indents them. */
+interface Block { kind: "text" | "code" | "list" | "quote"; lines: string[] }
+
+const parser = new MarkdownIt({ html: false, linkify: true, typographer: false }).disable("table");
+const railed = (line: string): string => `${chalk.dim("│")} ${line}`;
+
 /** Render untrusted chat Markdown as readable, ANSI-styled terminal text. */
 export function renderTerminalMarkdown(source: string): string {
-  const parser = new MarkdownIt({ html: false, linkify: true, typographer: false }).disable("table");
-  let headingDepth = 0;
-  let strongDepth = 0;
-  let emphasisDepth = 0;
-  let quoteDepth = 0;
-  let listDepth = 0;
-  const ordered = new Array<number>();
-  const links = new Array<string>();
+  const tokens = parser.parse(source, {});
+  return join(renderBlocks(tokens, { index: 0 }), () => true).join("\n").trimEnd();
+}
 
-  const style = (value: string): string => {
-    let result = safe(value);
-    if (headingDepth) result = chalk.bold.cyan(result);
-    if (strongDepth) result = chalk.bold(result);
-    if (emphasisDepth) result = chalk.italic(result);
-    return result;
-  };
-  const quotePrefix = (): string => quoteDepth ? `${chalk.dim("│")} `.repeat(quoteDepth) : "";
+/** The blocks from `at.index` to the end of the container they are in; leaves `at.index` after its closing token. */
+function renderBlocks(tokens: Token[], at: { index: number }): Block[] {
+  const blocks: Block[] = [];
+  while (at.index < tokens.length) {
+    const token = tokens[at.index++] as Token;
+    switch (token.type) {
+      case "heading_open":
+        blocks.push({ kind: "text", lines: renderInline(tokens[at.index], (text) => chalk.bold.cyan(text)).split("\n") });
+        at.index += 2;
+        break;
+      case "paragraph_open":
+        blocks.push({ kind: "text", lines: renderInline(tokens[at.index]).split("\n") });
+        at.index += 2;
+        break;
+      case "fence":
+      case "code_block":
+        // The │ rail marks the block; no language tag, as in Claude Code. The code keeps the terminal's own text colour:
+        // "bright black" is close to the background in many themes.
+        blocks.push({ kind: "code", lines: safe(token.content.replace(/\n$/, "")).split("\n").map(railed) });
+        break;
+      case "hr":
+        blocks.push({ kind: "text", lines: [chalk.dim("─".repeat(36))] });
+        break;
+      case "blockquote_open":
+        blocks.push({ kind: "quote", lines: join(renderBlocks(tokens, at), () => true).map(railed) });
+        break;
+      case "bullet_list_open":
+      case "ordered_list_open":
+        blocks.push({ kind: "list", lines: renderList(tokens, at, token.type === "ordered_list_open" ? Number(token.attrGet("start") ?? 1) : undefined) });
+        break;
+      default:
+        if (token.nesting < 0) return blocks;
+    }
+  }
+  return blocks;
+}
 
-  parser.renderer.rules.text = (tokens, index) => style(tokens[index]?.content ?? "");
-  parser.renderer.rules.heading_open = () => { headingDepth += 1; return ""; };
-  parser.renderer.rules.heading_close = () => { headingDepth = Math.max(0, headingDepth - 1); return "\n\n"; };
-  parser.renderer.rules.strong_open = () => { strongDepth += 1; return ""; };
-  parser.renderer.rules.strong_close = () => { strongDepth = Math.max(0, strongDepth - 1); return ""; };
-  parser.renderer.rules.em_open = () => { emphasisDepth += 1; return ""; };
-  parser.renderer.rules.em_close = () => { emphasisDepth = Math.max(0, emphasisDepth - 1); return ""; };
-  parser.renderer.rules.paragraph_open = () => quotePrefix();
-  parser.renderer.rules.paragraph_close = () => listDepth ? "" : "\n\n";
-  parser.renderer.rules.softbreak = () => "\n" + quotePrefix();
-  parser.renderer.rules.hardbreak = () => "\n" + quotePrefix();
-  parser.renderer.rules.hr = () => `${chalk.dim("─".repeat(36))}\n\n`;
-  // Coloured, as Claude Code shows inline code; an inverse block was the loudest thing on screen.
-  parser.renderer.rules.code_inline = (tokens, index) => chalk.hex(accent)(safe(tokens[index]?.content ?? ""));
-  parser.renderer.rules.fence = (tokens, index) => {
-    // The │ rail marks the block; no language tag, as in Claude Code.
-    const body = safe(tokens[index]?.content.replace(/\n$/, "") ?? "").split("\n").map((line) => `${chalk.dim("│")} ${chalk.gray(line)}`).join("\n");
-    return `${body}\n\n`;
-  };
-  parser.renderer.rules.code_block = parser.renderer.rules.fence;
-  parser.renderer.rules.blockquote_open = () => { quoteDepth += 1; return ""; };
-  parser.renderer.rules.blockquote_close = () => { quoteDepth = Math.max(0, quoteDepth - 1); return "\n"; };
-  parser.renderer.rules.bullet_list_open = () => { listDepth += 1; ordered.push(0); return ""; };
-  parser.renderer.rules.bullet_list_close = () => { listDepth = Math.max(0, listDepth - 1); ordered.pop(); return listDepth ? "" : "\n"; };
-  parser.renderer.rules.ordered_list_open = (tokens, index) => {
-    listDepth += 1;
-    ordered.push(Number(tokens[index]?.attrGet("start") ?? 1) || 1);
-    return "";
-  };
-  parser.renderer.rules.ordered_list_close = parser.renderer.rules.bullet_list_close;
-  parser.renderer.rules.list_item_open = () => {
-    const current = ordered.at(-1) ?? 0;
-    const marker = current ? `${current}.` : "•";
-    if (current) ordered[ordered.length - 1] = current + 1;
-    return `${"  ".repeat(Math.max(0, listDepth - 1))}${chalk.cyan(marker)} `;
-  };
-  parser.renderer.rules.list_item_close = () => "\n";
-  parser.renderer.rules.link_open = (tokens, index) => { links.push(safe(String(tokens[index]?.attrGet("href") ?? ""))); return ""; };
-  parser.renderer.rules.link_close = () => {
-    const href = links.pop();
-    return href ? chalk.dim(` <${href}>`) : "";
-  };
-  parser.renderer.rules.html_inline = (tokens, index) => chalk.dim(safe(tokens[index]?.content ?? ""));
-  parser.renderer.rules.html_block = parser.renderer.rules.html_inline;
+function renderList(tokens: Token[], at: { index: number }, start?: number): string[] {
+  const lines: string[] = [];
+  for (let number = start; tokens[at.index]?.type === "list_item_open"; number = number === undefined ? undefined : number + 1) {
+    at.index += 1;
+    const marker = number === undefined ? "•" : `${number}.`;
+    // An item's code and nested list belong to the line above them; a further paragraph stands apart.
+    const item = join(renderBlocks(tokens, at), (block) => block.kind === "text");
+    lines.push(`${chalk.cyan(marker)} ${item[0] ?? ""}`, ...item.slice(1).map((line) => line && " ".repeat(marker.length + 1) + line));
+  }
+  at.index += 1;
+  return lines;
+}
 
-  return parser.render(source).replace(/\n{3,}/g, "\n\n").trimEnd();
+/** The blocks' lines, with a blank line before each block `apart` says stands apart from the one above it. */
+function join(blocks: Block[], apart: (block: Block) => boolean): string[] {
+  return blocks.flatMap((block, index) => (index && apart(block) ? ["", ...block.lines] : block.lines));
+}
+
+function renderInline(inline: Token | undefined, base = (text: string): string => text): string {
+  let output = "";
+  let strong = 0;
+  let emphasis = 0;
+  let struck = 0;
+  const links: { href: string; text: string }[] = [];
+  const print = (value: string): void => {
+    let text = safe(value);
+    for (const link of links) link.text += text;
+    if (strong) text = chalk.bold(text);
+    if (emphasis) text = chalk.italic(text);
+    if (struck) text = chalk.strikethrough(text);
+    output += base(text);
+  };
+  for (const token of inline?.children ?? []) {
+    switch (token.type) {
+      case "strong_open": strong += 1; break;
+      case "strong_close": strong -= 1; break;
+      case "em_open": emphasis += 1; break;
+      case "em_close": emphasis -= 1; break;
+      case "s_open": struck += 1; break;
+      case "s_close": struck -= 1; break;
+      case "softbreak":
+      case "hardbreak": output += "\n"; break;
+      case "code_inline": {
+        const code = safe(token.content);
+        for (const link of links) link.text += code;
+        // Coloured, as Claude Code shows inline code; an inverse block was the loudest thing on screen.
+        output += chalk.hex(accent)(code);
+        break;
+      }
+      case "link_open": links.push({ href: safe(String(token.attrGet("href") ?? "")), text: "" }); break;
+      case "link_close": {
+        const link = links.pop();
+        // An address written out needs no second copy; any other text shows where its link really goes.
+        if (link?.href && !["", "http://", "https://", "mailto:"].some((scheme) => scheme + link.text === link.href)) output += chalk.dim(` <${link.href}>`);
+        break;
+      }
+      case "image": print(token.content || "Image"); output += chalk.dim(` <${safe(String(token.attrGet("src") ?? ""))}>`); break;
+      default: print(token.content);
+    }
+  }
+  return output;
 }

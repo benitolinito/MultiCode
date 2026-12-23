@@ -6,6 +6,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 - The chat fits a narrow sidebar. Below about 260 pixels the agent's name stood on its side, one letter per line, and the model ran into the cost. Now the header stays one line, the people in the room fold into a count, and a queued prompt's text gets the room its author's name took.
 - In light themes, the cost, warnings and the approval mode are easier to read.
+- In the terminal, the agent's lists read as written. A nested list or the code in a numbered step used to run onto the end of the line above, and an item's second paragraph into its first. Code blocks are no longer faint, web addresses no longer print twice, and struck-out text and images no longer show HTML.
 - MultiCode is now tested through Claude Code 2.1.357.
 
 ## 0.7.4
