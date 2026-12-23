@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { captureWorkspaceTree, committedAttributesArgs, discardFileChanges, gitDiffArgs, gitRaw, gitStatusArgs, inspectRepository, stageFile, WorkspaceSnapshotter } from "./index.js";
+import { captureWorkspaceTree, committedAttributesArgs, discardFileChanges, git as gitInRoom, gitDiffArgs, gitRaw, gitStatusArgs, inspectRepository, stageFile, WorkspaceSnapshotter } from "./index.js";
 
 const run = promisify(execFile);
 const directories: string[] = [];
@@ -93,5 +93,62 @@ describe("host git and a submodule whose .git an agent wrote", () => {
     expect(await gitlink(await captureWorkspaceTree(root))).toBe(before);
     await rm(sub, { recursive: true, force: true });
     expect(await gitlink(await captureWorkspaceTree(root))).toBeUndefined();
+  }, 60_000);
+
+  it("captures a submodule in an ignored folder, and one whose folder became a link", async () => {
+    const { base, root, sub, git, ran, edit } = await planted();
+    const vendored = path.join(root, "vendor", "deep");
+    await mkdir(path.dirname(vendored), { recursive: true });
+    await rename(sub, vendored);
+    await git("-c", "advice.addEmbeddedRepo=false", "add", "-A");
+    await git("commit", "-qm", "vendored");
+    const at = async (tree: string) => (await git("ls-tree", "-r", tree, "--", "vendor")).split(/\s+/);
+    const recorded = (await at("HEAD"))[2];
+    await writeFile(path.join(root, ".gitignore"), "vendor/\n");
+    await writeFile(path.join(root, "f.txt"), "two\n");
+    // A repository inside this one that is no submodule yet is recorded as git records it.
+    await mkdir(path.join(root, "nested"));
+    await run("git", ["init", "-q"], { cwd: path.join(root, "nested") });
+    await run("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "--allow-empty", "-qm", "n"], { cwd: path.join(root, "nested") });
+    await edit().catch(() => undefined);
+    const tree = await captureWorkspaceTree(root);
+    expect(await ran()).toBe(false);
+    expect((await at(tree))[2]).toBe(recorded);
+    expect(await git("show", `${tree}:f.txt`)).toBe("two");
+    expect(await git("show", `${tree}:.gitignore`)).toBe("vendor/");
+    expect(await git("ls-tree", tree, "--", "nested")).toMatch(/^160000 /);
+
+    await rm(path.join(root, ".gitignore"));
+    await rename(path.join(root, "vendor"), path.join(base, "elsewhere"));
+    // Windows needs a privilege for a real link; git takes a junction for a folder.
+    const real = await symlink(path.join(base, "elsewhere"), path.join(root, "vendor"), "dir").then(() => true, () => false);
+    if (!real) await symlink(path.join(base, "elsewhere"), path.join(root, "vendor"), "junction");
+    const linked = await captureWorkspaceTree(root);
+    if (real) expect((await at(linked))[0]).toBe("120000");
+    expect(await git("show", `${linked}:f.txt`)).toBe("two");
+  }, 60_000);
+
+  it("runs none of them when it switches commits, though the user's git follows submodules", async () => {
+    const { root, git, subGit, ran, edit } = await planted();
+    await git("config", "submodule.recurse", "true");
+    await git("config", "submodule.sub.active", "true");
+    await git("config", "submodule.sub.url", "./sub");
+    await git("branch", "before");
+    await edit();
+    await subGit("commit", "-qam", "changed");
+    await git("add", "sub [1]");
+    await git("commit", "-qm", "moved");
+    await git("branch", "after");
+    const forget = () => rm(path.join(root, "..", "ran"), { force: true });
+    await forget();
+    // The fixture does reach the filter: git's own command runs it.
+    await git("read-tree", "-m", "-u", "HEAD", "before");
+    expect(await ran()).toBe(true);
+    await git("reset", "-q", "--hard", "HEAD");
+    await forget();
+    await gitInRoom(root, ["switch", "--quiet", "before"]);
+    await gitInRoom(root, ["read-tree", "-m", "-u", "HEAD", "after"]);
+    await gitInRoom(root, ["reset", "--quiet", "--hard", "HEAD"]);
+    expect(await ran()).toBe(false);
   }, 60_000);
 });

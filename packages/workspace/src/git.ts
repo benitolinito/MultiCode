@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, lstat, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -22,12 +22,12 @@ export const hardenedGitArgs: readonly string[] = hardenedGitArgsFor();
 
 /** `hardenedGitArgs` for a platform and home directory; exported for tests. */
 export function hardenedGitArgsFor(platform: NodeJS.Platform = process.platform, home = homedir()): string[] {
-  return ["-c", "core.fsmonitor=", "-c", `core.hooksPath=${noHooksPath(platform, home)}`];
+  return ["-c", "core.fsmonitor=", "-c", `core.hooksPath=${noHooksPath(platform, home)}`, "-c", "submodule.recurse=false"];
 }
 
 /** The same overrides as environment variables, for programs such as `gh` that run git themselves (git 2.31+; older git ignores them). */
 export function hardenedGitEnv(platform: NodeJS.Platform = process.platform, home = homedir()): NodeJS.ProcessEnv {
-  return { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: noHooksPath(platform, home) };
+  return { GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: noHooksPath(platform, home), GIT_CONFIG_KEY_2: "submodule.recurse", GIT_CONFIG_VALUE_2: "false" };
 }
 
 /**
@@ -298,9 +298,10 @@ export const gitlinkMode = "160000";
 
 /**
  * `git add -A` for the whole working tree, or for one `file`, that never runs git inside a submodule: `add` has no flag
- * against it, and would run the submodule's own filters there (see `gitStatusArgs`). So submodules are left out of the
- * `add`, and `update-index` records the commit each is at, which it reads without looking at the files. Filters for the
- * other files come from HEAD's attributes (see `committedAttributesArgs`). `env` names another index.
+ * against it, and would run the submodule's own filters there (see `gitStatusArgs`). So with submodules, `add` only
+ * updates the other tracked files, and `update-index` adds the new ones and records the commit each submodule is at,
+ * which it reads without looking at the files. (`add -A` refuses to leave out a submodule in an ignored folder.) Filters
+ * for the other files come from HEAD's attributes (see `committedAttributesArgs`). `env` names another index.
  */
 export async function addWorkingTree(root: string, options: { file?: string; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
   const { file } = options, run = { ...(options.env ? { env: options.env } : {}), maxBuffer: 40 * 1024 * 1024 };
@@ -311,11 +312,31 @@ export async function addWorkingTree(root: string, options: { file?: string; env
     await gitRaw(root, [...committedAttributesArgs, ...(file === undefined ? [] : ["--literal-pathspecs"]), "add", "-A", "--", file ?? "."], run);
     return;
   }
+  const updateIndex = async (flags: string[], paths: string[]) => {
+    if (paths.length) await gitRaw(root, [...committedAttributesArgs, "update-index", ...flags, "-z", "--stdin"], { ...run, input: `${paths.join("\0")}\0` });
+  };
+  // Git refuses a path behind a link, and a submodule whose folder became a link or a file is gone.
+  const kept: string[] = [], gone: string[] = [];
+  for (const gitlink of gitlinks) (await inRealFolders(root, gitlink) ? kept : gone).push(gitlink);
+  await updateIndex(["--force-remove"], gone);
   if (file === undefined) {
-    const pathspecs = [".", ...gitlinks.map((gitlink) => `:(exclude,literal)${gitlink}`)];
-    await gitRaw(root, [...committedAttributesArgs, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...run, input: `${pathspecs.join("\0")}\0` });
+    const pathspecs = [".", ...kept.map((gitlink) => `:(exclude,literal)${gitlink}`)];
+    await gitRaw(root, [...committedAttributesArgs, "add", "-u", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...run, input: `${pathspecs.join("\0")}\0` });
+    // A repository inside this one is listed as `folder/`.
+    const added = (await gitRaw(root, ["ls-files", "-o", "-z", "--exclude-standard"], run)).split("\0").filter(Boolean).map((entry) => entry.replace(/\/$/, ""));
+    await updateIndex(["--add", "--replace", "--remove"], added);
   }
-  await gitRaw(root, [...committedAttributesArgs, "update-index", "--add", "--remove", "-z", "--stdin"], { ...run, input: `${gitlinks.join("\0")}\0` });
+  await updateIndex(["--add", "--remove"], kept);
+}
+
+/** Whether every folder on the way to `file` is a folder, not a link to one. */
+async function inRealFolders(root: string, file: string): Promise<boolean> {
+  let folder = root;
+  for (const name of file.split("/").slice(0, -1)) {
+    folder = path.join(folder, name);
+    if (!(await lstat(folder).then((entry) => entry.isDirectory(), () => false))) return false;
+  }
+  return true;
 }
 
 export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {

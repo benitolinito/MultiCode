@@ -81,8 +81,8 @@ describe("hooks path", () => {
     expect(noHooksPath("win32", "\\\\server\\home\\ada")).toBe("\\\\server\\home\\ada\\.multicode\\no-hooks");
     // Relative or drive-relative homes would make git look in the repository or the drive root.
     for (const home of ["", "ada", "\\Users\\ada", "C:ada"]) expect(noHooksPath("win32", home)).toBe("/dev/null");
-    expect(hardenedGitArgsFor("win32", "C:\\Users\\ada")).toEqual(["-c", "core.fsmonitor=", "-c", "core.hooksPath=C:\\Users\\ada\\.multicode\\no-hooks"]);
-    expect(hardenedGitEnv("win32", "C:\\Users\\ada")).toMatchObject({ GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "C:\\Users\\ada\\.multicode\\no-hooks" });
+    expect(hardenedGitArgsFor("win32", "C:\\Users\\ada")).toEqual(["-c", "core.fsmonitor=", "-c", "core.hooksPath=C:\\Users\\ada\\.multicode\\no-hooks", "-c", "submodule.recurse=false"]);
+    expect(hardenedGitEnv("win32", "C:\\Users\\ada")).toMatchObject({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_1: "core.hooksPath", GIT_CONFIG_VALUE_1: "C:\\Users\\ada\\.multicode\\no-hooks", GIT_CONFIG_KEY_2: "submodule.recurse", GIT_CONFIG_VALUE_2: "false" });
     expect(hardenedGitArgs).toEqual(hardenedGitArgsFor());
   });
 });
