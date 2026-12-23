@@ -71,7 +71,7 @@ export const claudeCommandArgument = (value: string, previous: string[] = []): s
  * was started with, and only --no-claude-sandbox turns it off.
  */
 export const hostOptions = (command: Command) => command
-  .option("--agent <agent>", "agent adapter: codex (the default) or claude")
+  .option("--agent <agent>", "agent: codex or claude (default: the one installed, Codex if both are)")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--claude-auth <mode>", "Claude billing: api-key, subscription (your Claude.ai plan), or auto (pass the environment through); detected when omitted")
   .option("--agent-mode <mode>", "approval mode: ask, auto-edit, or plan; Codex also takes sandboxed, its default (Claude's is ask)", agentModeArgument)

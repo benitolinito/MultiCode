@@ -91,7 +91,7 @@ From the Git repository you want to work on:
 
 ```bash
 multicode
-# Or start a room directly:
+# Or start a room directly, with the agent you have installed (Codex if you have both):
 multicode host
 ANTHROPIC_API_KEY=... multicode host --agent claude
 multicode host --agent claude --agent-mode plan     # start read-only until a plan is approved

@@ -3,7 +3,7 @@ import { type Interface } from "node:readline";
 import type { HostCommandResult } from "@multicode/protocol";
 import { HostControlClient, sanitizeSessionId } from "@multicode/session-core";
 import { closeDirectHostedWorkspace, gitProcessesExited, runningGitProcesses } from "@multicode/workspace";
-import { type AgentLaunchOptions, adapterFor, agentProvider, preflightAgentAuthentication, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
+import { type AgentLaunchOptions, adapterFor, agentProvider, chooseHostAgent, preflightAgentAuthentication, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
 import { err, out, printAgentEvent } from "./output.js";
 import { type HostRoomOptions, ignoreBrokenPipes, installStopHandlers, prepareHostedWorkspace, prepareRoom, promptInput } from "./room-common.js";
 import { hostReporter } from "./room/host-reporter.js";
@@ -124,7 +124,8 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
   const saved = plan.kind === "resume" ? plan.saved : undefined;
   const notResumed = plan.kind === "new" ? plan.notResumed : undefined;
 
-  const provider = agentProvider(requested.agent ?? saved?.agent.provider ?? "codex");
+  const provider = await chooseHostAgent({ ...requested, agent: requested.agent ?? saved?.agent.provider });
+  if (provider === "claude" && !requested.agent && !saved) reporter.info(out.muted("Hosting with Claude Code, as Codex isn't installed."));
   resolveAgentMode({ ...requested, agent: provider });
   const reportAgentVersion = startAgentVersionWarning(provider, requested.agentExecutable);
   const claudeAuth = await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);

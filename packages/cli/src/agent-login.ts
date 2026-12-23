@@ -94,7 +94,7 @@ function run(executable: string, args: string[], environment: NodeJS.ProcessEnv,
     execAgentFile(executable, args, { encoding: "utf8", env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
       const code = error && typeof (error as NodeJS.ErrnoException).code === "string" ? (error as NodeJS.ErrnoException).code : undefined;
       // EINVAL: Windows refused to start the file.
-      if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`)); return; }
+      if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(Object.assign(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`), { code })); return; }
       if (error?.killed) { reject(new Error(`${executable} did not answer within ${Math.round(timeoutMs / 1000)}s`)); return; }
       resolve({ output: `${stdout}\n${stderr}`.trim(), stdout, exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 });
     });

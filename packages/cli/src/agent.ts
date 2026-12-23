@@ -69,6 +69,20 @@ export async function resolveExecutable(command: string, environment: NodeJS.Pro
   return command;
 }
 
+/**
+ * The agent a new room runs: the one asked for, or else the one installed, Codex if both are. An `agentExecutable` alone means
+ * Codex. Neither being installed is an error here, before a room is opened for an agent that can't start.
+ */
+export async function chooseHostAgent(requested: { agent?: string | undefined; agentExecutable?: string | undefined }, environment: NodeJS.ProcessEnv = process.env): Promise<AgentProvider> {
+  if (requested.agent !== undefined) return agentProvider(requested.agent);
+  if (requested.agentExecutable?.trim()) return "codex";
+  for (const provider of ["codex", "claude"] as const) {
+    const executable = await resolveExecutable(agentExecutable(provider), environment);
+    if (path.isAbsolute(executable) && await access(executable).then(() => true, () => false)) return provider;
+  }
+  throw new Error("Neither Codex nor Claude Code is installed. Install one and sign in, or pass --agent and --agent-executable <path>.");
+}
+
 /** The agent binary's version against the contract; undefined when it cannot be run. */
 export async function agentVersionCheck(provider: AgentProvider, executable: string): Promise<(AgentVersionCheck & { output: string; executablePath: string }) | undefined> {
   const [output, executablePath] = await Promise.all([versionOf(executable, ["--version"]), resolveExecutable(executable)]);
@@ -462,8 +476,8 @@ export async function preflightAgentAuthentication(
   try {
     login = await detectAgentLogin(provider, executable);
   } catch (error) {
-    // Codex may use a custom model provider that `codex login status` knows nothing about.
-    if (provider === "codex") { console.error(err.warning(`Could not check how Codex is signed in: ${error instanceof Error ? error.message : String(error)}`)); return undefined; }
+    // Codex may use a custom model provider that `codex login status` knows nothing about. One that can't be run at all has a system error's code.
+    if (provider === "codex" && (error as NodeJS.ErrnoException).code === undefined) { console.error(err.warning(`Could not check how Codex is signed in: ${error instanceof Error ? error.message : String(error)}`)); return undefined; }
     throw error;
   }
 

@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, RoomParticipant, SessionStatusEvent } from "@multicode/protocol";
 import { createAgentAdapter } from "@multicode/agent-adapters";
-import { type AgentLaunchOptions, type LaunchNotices, adapterFor, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, legacyModeNotice, mcpFilterCommand, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { type AgentLaunchOptions, type LaunchNotices, adapterFor, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, chooseHostAgent, preflightAgentAuthentication, legacyModeNotice, mcpFilterCommand, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { type LastAgentSession, readLastAgentConversation } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
@@ -535,6 +535,46 @@ describe.skipIf(process.platform === "win32")("resolveExecutable", () => {
     expect(await resolveExecutable("codex", { PATH: `/no/such/dir${path.delimiter}${path.dirname(executable)}` })).toBe(executable);
     expect(await resolveExecutable(executable, { PATH: "" })).toBe(executable);
     expect(await resolveExecutable("codex", { PATH: "/no/such/dir" })).toBe("codex");
+  });
+});
+
+describe("chooseHostAgent", () => {
+  /** A PATH holding only the agents named, as npm installs them. */
+  async function pathWith(...agents: string[]): Promise<NodeJS.ProcessEnv> {
+    for (const name of ["MULTICODE_CODEX_EXECUTABLE", "MULTICODE_CLAUDE_EXECUTABLE"]) vi.stubEnv(name, "");
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-host-agent-"));
+    for (const agent of agents) {
+      const file = path.join(directory, process.platform === "win32" ? `${agent}.cmd` : agent);
+      await writeFile(file, "");
+      await chmod(file, 0o755);
+    }
+    return { PATH: directory, PATHEXT: ".EXE;.CMD" };
+  }
+
+  it("is the agent installed, Codex if both are, when none is named", async () => {
+    expect(await chooseHostAgent({}, await pathWith("claude"))).toBe("claude");
+    expect(await chooseHostAgent({}, await pathWith("codex"))).toBe("codex");
+    expect(await chooseHostAgent({}, await pathWith("claude", "codex"))).toBe("codex");
+    await expect(chooseHostAgent({}, await pathWith())).rejects.toThrow("Neither Codex nor Claude Code is installed.");
+  });
+
+  it("is the one named, installed or not, and Codex for an executable alone", async () => {
+    const claudeOnly = await pathWith("claude");
+    expect(await chooseHostAgent({ agent: "codex" }, claudeOnly)).toBe("codex");
+    expect(await chooseHostAgent({ agentExecutable: "/opt/codex-dev" }, claudeOnly)).toBe("codex");
+    await expect(chooseHostAgent({ agent: "gemini" }, claudeOnly)).rejects.toThrow("Unsupported agent provider: gemini");
+  });
+});
+
+describe("preflightAgentAuthentication", () => {
+  it("refuses to host with a Codex that can't be run", async () => {
+    const warn = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await expect(preflightAgentAuthentication("codex", path.join(tmpdir(), "no-such-codex"), undefined)).rejects.toThrow(/Could not run .*no-such-codex/);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

@@ -26,7 +26,7 @@ take only the room token). You need Node.js 22.5 or newer.
 ```bash
 npm i -g @benitolinito/multicode
 multicode host                     # in a clean Git repository; prints the room token
-multicode host --agent claude      # same, with Claude Code
+multicode host --agent claude      # same, with Claude Code when Codex is installed too
 multicode join                     # on each teammate's machine; paste the token when asked
 ```
 
@@ -81,7 +81,7 @@ multicode                          # interactive terminal UI: host, or paste a r
 multicode doctor                   # check Node.js, Git, the agent CLI and its sign-in
 multicode doctor --agent claude
 multicode doctor --no-repository   # in a folder you do not trust: skip the repository and Codex sandbox checks, run the rest from home
-multicode host                     # host a room with Codex
+multicode host                     # host a room with the agent you have installed (Codex if you have both)
 multicode host --agent claude      # host a room with Claude Code
 multicode join                     # join a room; paste the token when asked
 multicode viewer-invite            # create a one-hour read-only browser link in the hosted checkout

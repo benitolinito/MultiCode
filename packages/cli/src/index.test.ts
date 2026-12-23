@@ -87,9 +87,9 @@ describe("--agent-mode", () => {
     const home = await mkdtemp(path.join(tmpdir(), "multicode-agent-mode-"));
     const run = (args: string[]) => execFileAsync(process.execPath, [cli, ...args], { cwd: home, env: { ...process.env, HOME: home } });
     for (const command of commands) {
-      // Codex takes the mode, so the room gets as far as the missing checkout.
+      // Codex takes the mode, so the room gets as far as the missing Codex.
       await expect(run([...command, "--agent", "codex", "--agent-mode", "sandboxed", "--agent-executable", "/nonexistent/codex"]))
-        .rejects.toMatchObject({ stderr: expect.stringContaining("is not inside a Git repository") });
+        .rejects.toMatchObject({ stderr: expect.stringContaining("Could not run /nonexistent/codex") });
       await expect(run([...command, "--agent", "claude", "--agent-mode", "sandboxed", "--agent-executable", "/nonexistent/claude"]))
         .rejects.toMatchObject({ stderr: expect.stringContaining("Only Codex rooms have a sandboxed mode") });
       await expect(run([...command, "--agent", "claude", "--agent-mode", "plan", "--claude-mode", "ask", "--agent-executable", "/nonexistent/claude"]))
