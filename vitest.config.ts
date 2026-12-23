@@ -65,9 +65,7 @@ class WaitBoundFirst extends BaseSequencer {
 /**
  * Two projects: the unit tests, and the process-level e2e tests in
  * packages/e2e. The e2e files spawn real host processes, so they run one file
- * at a time, after the unit tests (CI runners have 3 or 4 cores). On Windows,
- * where the host can't be paused with a signal, the project runs only the
- * files that need no signal (see packages/e2e/vitest.config.ts).
+ * at a time, after the unit tests (CI runners have 3 or 4 cores).
  */
 export default defineConfig({
   test: {

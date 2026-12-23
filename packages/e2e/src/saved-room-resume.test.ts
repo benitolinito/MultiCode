@@ -50,7 +50,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-describe.skipIf(process.platform === "win32").each(fixtures.map((fixture) => [fixture.name, fixture] as const))("saved room %s", (_name, fixture) => {
+describe.each(fixtures.map((fixture) => [fixture.name, fixture] as const))("saved room %s", (_name, fixture) => {
   it("resumes in this build's host with the same invite, people and agent thread", async () => {
     const machine = await makeMachine();
     const repo = await temporaryDirectory("mc-repo-");
