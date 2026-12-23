@@ -120,7 +120,7 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
           {file.hidden ? <Text dimColor>    … {file.hidden} more {file.hidden === 1 ? "line" : "lines"}</Text> : null}
         </Box>
       ))}
-      {plan ? <Box flexDirection="column" marginTop={1}><Text>{renderTerminalMarkdown(plan.lines.join("\n"))}</Text>{plan.hidden ? <Text dimColor>… {plan.hidden} more lines</Text> : null}</Box> : null}
+      {plan ? <Box flexDirection="column" marginTop={1}><Text>{renderTerminalMarkdown(plan.lines.join("\n"), width - 4)}</Text>{plan.hidden ? <Text dimColor>… {plan.hidden} more lines</Text> : null}</Box> : null}
       <Box flexDirection="column" marginTop={1}>
         {actionable && writing ? <Text color={accent} bold>Request changes: write what to change below.</Text>
           : actionable

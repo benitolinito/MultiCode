@@ -1,22 +1,28 @@
 import chalk from "chalk";
 import MarkdownIt, { type Token } from "markdown-it";
+import stringWidth from "string-width";
+import stripAnsi from "strip-ansi";
+import wrapAnsi from "wrap-ansi";
 import { sanitizeTerminalText as safe } from "./terminal-text.js";
 import { accent } from "./tui/theme.js";
 
-/** A paragraph, code block, list or quote as the lines it prints; what holds it (a list item, a quote) indents them. */
-interface Block { kind: "text" | "code" | "list" | "quote"; lines: string[] }
+/** A paragraph, code block, table, list or quote as the lines it prints; what holds it (a list item, a quote) indents them. */
+interface Block { kind: "text" | "code" | "table" | "list" | "quote"; lines: string[] }
 
-const parser = new MarkdownIt({ html: false, linkify: true, typographer: false }).disable("table");
+const parser = new MarkdownIt({ html: false, linkify: true, typographer: false });
 const railed = (line: string): string => `${chalk.dim("│")} ${line}`;
 
-/** Render untrusted chat Markdown as readable, ANSI-styled terminal text. */
-export function renderTerminalMarkdown(source: string): string {
+/**
+ * Render untrusted chat Markdown as readable, ANSI-styled terminal text. Tables are laid out for `columns`; the caller
+ * wraps everything else.
+ */
+export function renderTerminalMarkdown(source: string, columns = Number.POSITIVE_INFINITY): string {
   const tokens = parser.parse(source, {});
-  return join(renderBlocks(tokens, { index: 0 }), () => true).join("\n").trimEnd();
+  return join(renderBlocks(tokens, { index: 0 }, columns), () => true).join("\n").trimEnd();
 }
 
 /** The blocks from `at.index` to the end of the container they are in; leaves `at.index` after its closing token. */
-function renderBlocks(tokens: Token[], at: { index: number }): Block[] {
+function renderBlocks(tokens: Token[], at: { index: number }, columns: number): Block[] {
   const blocks: Block[] = [];
   while (at.index < tokens.length) {
     const token = tokens[at.index++] as Token;
@@ -39,11 +45,14 @@ function renderBlocks(tokens: Token[], at: { index: number }): Block[] {
         blocks.push({ kind: "text", lines: [chalk.dim("─".repeat(36))] });
         break;
       case "blockquote_open":
-        blocks.push({ kind: "quote", lines: join(renderBlocks(tokens, at), () => true).map(railed) });
+        blocks.push({ kind: "quote", lines: join(renderBlocks(tokens, at, columns - 2), () => true).map(railed) });
         break;
       case "bullet_list_open":
       case "ordered_list_open":
-        blocks.push({ kind: "list", lines: renderList(tokens, at, token.type === "ordered_list_open" ? Number(token.attrGet("start") ?? 1) : undefined) });
+        blocks.push({ kind: "list", lines: renderList(tokens, at, columns, token.type === "ordered_list_open" ? Number(token.attrGet("start") ?? 1) : undefined) });
+        break;
+      case "table_open":
+        blocks.push({ kind: "table", lines: renderTable(tokens, at, columns) });
         break;
       default:
         if (token.nesting < 0) return blocks;
@@ -52,17 +61,59 @@ function renderBlocks(tokens: Token[], at: { index: number }): Block[] {
   return blocks;
 }
 
-function renderList(tokens: Token[], at: { index: number }, start?: number): string[] {
+function renderList(tokens: Token[], at: { index: number }, columns: number, start?: number): string[] {
   const lines: string[] = [];
   for (let number = start; tokens[at.index]?.type === "list_item_open"; number = number === undefined ? undefined : number + 1) {
     at.index += 1;
     const marker = number === undefined ? "•" : `${number}.`;
     // An item's code and nested list belong to the line above them; a further paragraph stands apart.
-    const item = join(renderBlocks(tokens, at), (block) => block.kind === "text");
+    const item = join(renderBlocks(tokens, at, columns - marker.length - 1), (block) => block.kind === "text");
     lines.push(`${chalk.cyan(marker)} ${item[0] ?? ""}`, ...item.slice(1).map((line) => line && " ".repeat(marker.length + 1) + line));
   }
   at.index += 1;
   return lines;
+}
+
+/** Leaves `at.index` after the table's closing token. */
+function renderTable(tokens: Token[], at: { index: number }, columns: number): string[] {
+  const rows: string[][] = [];
+  const aligned: string[] = [];
+  for (; tokens[at.index]?.type !== "table_close"; at.index += 1) {
+    const token = tokens[at.index] as Token;
+    if (token.type === "tr_open") rows.push([]);
+    if (token.type === "th_open") aligned.push(/right|center/.exec(String(token.attrGet("style") ?? ""))?.[0] ?? "left");
+    if (token.type === "inline") rows.at(-1)?.push(renderInline(token, rows.length === 1 ? (text) => chalk.bold(text) : undefined));
+  }
+  at.index += 1;
+  const [header = [], ...body] = rows;
+  const widest = (measure: (cell: string) => number) => header.map((_, column) => Math.max(1, ...rows.map((row) => measure(row[column] ?? ""))));
+  const natural = widest(stringWidth);
+  const words = widest((cell) => Math.max(...stripAnsi(cell).split(" ").map((word) => stringWidth(word))));
+  const sum = (widths: number[]) => widths.reduce((total, width) => total + width, 0);
+  const room = columns - 3 * (header.length - 1);
+  // Too narrow for whole words side by side: each row as a list of its own.
+  if (sum(words) > room) {
+    return body.flatMap(([first = "", ...rest]) => [`${chalk.cyan("•")} ${first}`, ...rest.flatMap((cell, index) => (cell ? [`  ${header[index + 1] || "–"}: ${cell}`] : []))]);
+  }
+  // The widest columns give way first, none below its longest word.
+  const limited = (cap: number) => words.map((width, column) => Math.max(width, Math.min(natural[column] ?? 0, cap)));
+  let cap = Math.min(room, Math.max(...natural));
+  while (sum(limited(cap)) > room) cap -= 1;
+  const limits = limited(cap);
+  const wrapped = rows.map((row) => limits.map((width, column) => wrapAnsi(row[column] ?? "", width).split("\n")));
+  // Broken between words, a column may need less than it was given.
+  const widths = limits.map((_, column) => Math.max(1, ...wrapped.flatMap((row) => (row[column] ?? []).map((line) => stringWidth(line)))));
+  const pad = (text: string, column: number): string => {
+    const free = (widths[column] ?? 0) - stringWidth(text);
+    const before = aligned[column] === "right" ? free : aligned[column] === "center" ? Math.floor(free / 2) : 0;
+    return " ".repeat(before) + text + " ".repeat(free - before);
+  };
+  const [head = [], ...printed] = wrapped.map((cells) => Array.from({ length: Math.max(...cells.map((cell) => cell.length)) },
+    (_, line) => cells.map((cell, column) => pad(cell[line] ?? "", column)).join(chalk.dim(" │ ")).trimEnd()));
+  const rule = chalk.dim(widths.map((width) => "─".repeat(width)).join("─┼─"));
+  // Once a cell takes more than one line, a rule tells the rows apart.
+  const apart = printed.some((row) => row.length > 1);
+  return [...head, rule, ...printed.flatMap((row, index) => (index && apart ? [rule, ...row] : row))];
 }
 
 /** The blocks' lines, with a blank line before each block `apart` says stands apart from the one above it. */

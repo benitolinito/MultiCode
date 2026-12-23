@@ -6,6 +6,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 - Opening a pull request works when the agent has already committed its changes. It said there were no changes to propose.
 - Security: a pull request no longer takes along a sensitive file, such as `.env`, from a commit you haven't pushed yet. Such commits are combined into one without the file. The preview now lists the commits that go along and counts their changes; it counted only what wasn't committed.
+- In the terminal, the agent's tables line up in columns and fit the window. They showed as raw Markdown, with every `|` and `---`.
 
 ## 0.7.5
 

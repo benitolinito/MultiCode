@@ -34,7 +34,7 @@ function finishAssistantMessage(itemId: string, completedText?: string): void {
   const buffered = streamingAssistantItems.get(itemId);
   streamingAssistantItems.delete(itemId);
   if (!buffered) process.stdout.write(`\n${chalk.green("●")} ${chalk.bold(activeAgentDisplayName)}\n`);
-  const rendered = renderTerminalMarkdown(completedText || buffered?.text || "");
+  const rendered = renderTerminalMarkdown(completedText || buffered?.text || "", process.stdout.columns);
   if (rendered) process.stdout.write(`${rendered}\n`);
 }
 

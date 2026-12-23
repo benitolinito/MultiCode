@@ -1,4 +1,5 @@
 import chalk from "chalk";
+import stringWidth from "string-width";
 import stripAnsi from "strip-ansi";
 import { describe, expect, it } from "vitest";
 import { renderTerminalMarkdown } from "./markdown.js";
@@ -42,6 +43,58 @@ describe("renderTerminalMarkdown", () => {
     expect(plain("[https://example.com](https://evil.example)")).toEqual(["https://example.com <https://evil.example>"]);
     expect(plain("[https://example.com](http://example.com)")).toEqual(["https://example.com <http://example.com>"]);
     expect(plain("![Chart](https://example.com/a.png)")).toEqual(["Chart <https://example.com/a.png>"]);
+  });
+
+  describe("tables", () => {
+    const table = "| Test | Result | ms |\n|:--|:-:|--:|\n| Replayed `message` | **pass** | 4 |\n| 日本 | fail | 1200 |";
+    const at = (columns: number, source = table) => stripAnsi(renderTerminalMarkdown(source, columns)).split("\n");
+
+    it("lines the columns up, as the table aligns them", () => {
+      expect(at(80, `Results:\n\n${table}\n\nDone.`)).toEqual([
+        "Results:", "",
+        "Test             │ Result │   ms",
+        "─────────────────┼────────┼─────",
+        "Replayed message │  pass  │    4",
+        "日本             │  fail  │ 1200",
+        "", "Done.",
+      ]);
+    });
+
+    it("wraps cells between words where the window is narrower, with a rule between rows", () => {
+      expect(at(28)).toEqual([
+        "Test     │ Result │   ms",
+        "─────────┼────────┼─────",
+        "Replayed │  pass  │    4",
+        "message  │        │",
+        "─────────┼────────┼─────",
+        "日本     │  fail  │ 1200",
+      ]);
+    });
+
+    it("takes the room from the widest column, so short cells stay whole", () => {
+      expect(at(34, "| A | B |\n|---|---|\n| a rather long explanation here | 30 days |")).toEqual([
+        "A                │ B",
+        "─────────────────┼────────",
+        "a rather long    │ 30 days",
+        "explanation here │",
+      ]);
+    });
+
+    it("lists each row by itself where not even whole words fit", () => {
+      expect(at(20)).toEqual(["• Replayed message", "  Result: pass", "  ms: 4", "• 日本", "  Result: fail", "  ms: 1200"]);
+    });
+
+    it("never prints a row wider than the window, in a list or a quote too", () => {
+      const long = "| File | What changed and why |\n|---|---|\n| `src/auth/session.ts` | Sets the cookie from the server, so Safari keeps it |\n| a | |";
+      for (const source of [long, `> ${long.replaceAll("\n", "\n> ")}`, `1. Changes:\n\n   ${long.replaceAll("\n", "\n   ")}`]) {
+        for (const columns of [80, 60, 44, 36]) expect(Math.max(...at(columns, source).map((line) => stringWidth(line)))).toBeLessThanOrEqual(columns);
+      }
+    });
+
+    it("prints a header alone, and drops control characters in cells", () => {
+      expect(at(80, "| A | B |\n|---|---|")).toEqual(["A │ B", "──┼──"]);
+      expect(at(80, "| A |\n|---|\n| x\u001b[2Jy |")).toEqual(["A", "──", "xy"]);
+    });
   });
 
   it("prints no HTML for struck text, and code in the terminal's own colour", () => {

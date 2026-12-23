@@ -16,7 +16,7 @@ export function AgentReply({ text, width }: { text: string; width: number }): Re
   return (
     <Box marginTop={1}>
       <Gutter symbol={mark} />
-      <Box flexGrow={1}><Text>{wrapText(renderTerminalMarkdown(text), width - 2)}</Text></Box>
+      <Box flexGrow={1}><Text>{wrapText(renderTerminalMarkdown(text, width - 2), width - 2)}</Text></Box>
     </Box>
   );
 }
@@ -83,7 +83,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
       return (
         <Box marginTop={1} flexDirection="column">
           <Box><Gutter symbol="✻" dim /><Text dimColor italic wrap="truncate-end">{heading}</Text></Box>
-          {item.full ? <Box paddingLeft={2}><Text dimColor>{renderTerminalMarkdown(item.text)}</Text></Box> : null}
+          {item.full ? <Box paddingLeft={2}><Text dimColor>{renderTerminalMarkdown(item.text, width - 2)}</Text></Box> : null}
         </Box>
       );
     }
