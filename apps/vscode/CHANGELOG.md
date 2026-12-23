@@ -11,6 +11,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - On Windows, `multicode host --resume` no longer takes a room away from the host still running it.
 - On Windows, a Claude room in Plan mode works when the `HOME` variable names another folder than your user folder, as some Git Bash and company setups do. Claude Code couldn't write its plan there, so it had none to show the room.
 - In the terminal, a prompt you are writing is no longer lost to the arrow keys: ↑ replaced it with an earlier prompt for good, and ↓ emptied it. Now it waits below the newest earlier prompt, and in a prompt that wraps onto several rows ↑ and ↓ move between the rows first. After Esc or Ctrl+C clears a prompt, ↑ brings it back.
+- Security: on a relay you run yourself (`multicode relay serve`), one room's host can no longer slow down every other room by sending it text messages without end. A host that does is now disconnected, as one that sends too much data already was. If you run your own relay, update it.
 - MultiCode is now tested through Claude Code 2.1.356 and Codex 0.180.0.
 
 ## 0.7.3

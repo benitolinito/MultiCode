@@ -168,6 +168,7 @@ export class Room extends DurableObject<Env> {
   // Token buckets are kept in memory; they reset when an idle room hibernates, which only ever loosens them.
   private readonly participantLimits = new Map<number, { frames: TokenBucket; bytes: TokenBucket }>();
   private readonly hostBytes = new TokenBucket(relayLimits.hostBytes);
+  private readonly hostTextBytes = new TokenBucket(relayLimits.hostTextBytes);
   private held = this.heldBacklogs({ slots: [] });
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -420,6 +421,8 @@ export class Room extends DurableObject<Env> {
   }
 
   private fromHost(socket: WebSocket, message: string | ArrayBuffer): void {
+    const [budget, size] = typeof message === "string" ? [this.hostTextBytes, message.length] : [this.hostBytes, message.byteLength];
+    if (!budget.take(Math.max(1, size)).allowed) { this.dropHost(socket, closeCode.rateLimited, relayText.rateLimited); return; }
     if (typeof message === "string") {
       const request = parseHostRequest(message);
       if (request?.t === "watch") return this.viewers.publish(request);
@@ -427,7 +430,6 @@ export class Room extends DurableObject<Env> {
       if (target) this.dropParticipant(target.socket, target.conn, request.reason, request.code, request.fatal);
       return;
     }
-    if (!this.hostBytes.take(Math.max(1, message.byteLength)).allowed) { this.dropHost(socket, closeCode.rateLimited, relayText.rateLimited); return; }
     let frame: ReturnType<typeof decodePipeData>;
     try { frame = decodePipeData(new Uint8Array(message)); } catch { control(socket, { t: "error", message: relayText.invalidFrame }); return; }
     if (frame.op === pipeOp.broadcast) {

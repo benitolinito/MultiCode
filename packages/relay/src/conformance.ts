@@ -418,6 +418,27 @@ export function relayConformance(start: StartRelay): void {
     await endRoom((await createWhenFree()).host);
   });
 
+  it("closes a host that floods it with text, as it does one that floods it with data", async () => {
+    // The same options as the limits test, so the Worker suite reuses that relay instead of starting another.
+    const { open, createWhenFree, resumeHost, endRoom } = await relay({ maxRoomsPerIp: 1, maxParticipantsPerRoom: 1 });
+    const { host, created } = await createWhenFree();
+    const alice = await open(`/v3/rooms/${created.code}`);
+    await openConn(host);
+    // Far more than a browser link's snapshots at their fastest (60 KB twice a second), even all at once after a stall.
+    const text = JSON.stringify({ t: "watch", id: "e".repeat(22), data: "Y".repeat(60_000), expires: Date.now() + 60_000 });
+    for (let index = 0; index < 60; index += 1) host.socket.send(text);
+    host.send({ t: "ignored" });
+    host.socket.send(encodePipeData(pipeOp.broadcast, 0, bytes(1)));
+    expect(await alice.binary()).toEqual(bytes(1));
+    for (let index = 0; index < 160; index += 1) host.socket.send(text);
+    // A plain close: the host reconnects and the room goes on.
+    expect(await host.closed).toEqual({ code: closeCode.rateLimited, reason: "Rate limit exceeded" });
+    expect(await alice.control("host")).toMatchObject({ status: "away" });
+    const { host: resumed } = await resumeHost(created);
+    expect(await alice.control("host")).toMatchObject({ status: "back" });
+    await endRoom(resumed);
+  });
+
   it("ends a paused room at once when a resumed host ends it, freeing its slot", async () => {
     // The same options as the limits test, so the Worker suite reuses that relay instead of starting another.
     const { open, createWhenFree, resumeHost, endRoom } = await relay({ maxRoomsPerIp: 1, maxParticipantsPerRoom: 1 });

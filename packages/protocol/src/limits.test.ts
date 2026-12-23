@@ -57,6 +57,7 @@ describe("relay budgets", () => {
       participantFrames: { capacity: 200, refillPerSecond: 50 },
       participantBytes: { capacity: 2_097_152, refillPerSecond: 524_288 },
       hostBytes: { capacity: 100_663_296, refillPerSecond: 16_777_216 },
+      hostTextBytes: { capacity: 8_388_608, refillPerSecond: 524_288 },
     });
     expect(relayDefaults).toEqual({ maxRooms: 100, maxRoomsPerIp: 5, maxParticipantsPerRoom: 32, hostResumeWindowMs: 600_000 });
   });
@@ -64,6 +65,7 @@ describe("relay budgets", () => {
   it("are frozen, since buckets keep their options by reference", () => {
     expect(Object.isFrozen(relayLimits)).toBe(true);
     expect(Object.isFrozen(relayLimits.hostBytes)).toBe(true);
+    expect(Object.isFrozen(relayLimits.hostTextBytes)).toBe(true);
     expect(Object.isFrozen(relayLimits.participantFrames)).toBe(true);
     expect(Object.isFrozen(relayLimits.participantBytes)).toBe(true);
     expect(Object.isFrozen(relayDefaults)).toBe(true);

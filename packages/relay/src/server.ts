@@ -78,7 +78,8 @@ class PipeRoom {
   private hostSocket: WebSocket | undefined;
   private hostAwayTimer: ReturnType<typeof setTimeout> | undefined;
   private hostAwayUntil = 0;
-  private hostBytes = new TokenBucket(relayLimits.hostBytes);
+  private readonly hostBytes = new TokenBucket(relayLimits.hostBytes);
+  private readonly hostTextBytes = new TokenBucket(relayLimits.hostTextBytes);
   private closed = false;
 
   constructor(
@@ -164,8 +165,15 @@ class PipeRoom {
     this.viewers?.clear();
     this.hostSocket = socket;
     socket.on("message", (data, isBinary) => this.guarded(() => {
-      if (this.hostSocket !== socket) return;
-      if (isBinary) this.forwardFromHost(messageBytes(data));
+      // ws still delivers what a host sends while the relay closes on it.
+      if (this.hostSocket !== socket || socket.readyState !== WebSocket.OPEN) return;
+      const payload = messageBytes(data);
+      if (!(isBinary ? this.hostBytes : this.hostTextBytes).take(Math.max(1, payload.byteLength)).allowed) {
+        this.log("warn", "host.rate_limited", { room: this.code });
+        socket.close(closeCode.rateLimited, relayText.rateLimited);
+        return;
+      }
+      if (isBinary) this.forwardFromHost(payload);
       else this.receiveHostControl(data.toString());
     }));
     const disconnected = (code?: number) => {
@@ -191,11 +199,6 @@ class PipeRoom {
   }
 
   private forwardFromHost(frame: Uint8Array): void {
-    if (!this.hostBytes.take(Math.max(1, frame.byteLength)).allowed) {
-      this.log("warn", "host.rate_limited", { room: this.code });
-      this.hostSocket?.close(closeCode.rateLimited, relayText.rateLimited);
-      return;
-    }
     let decoded: ReturnType<typeof decodePipeData>;
     try { decoded = decodePipeData(frame); } catch { control(this.hostSocket as WebSocket, { t: "error", message: relayText.invalidFrame }); return; }
     if (decoded.op === pipeOp.broadcast) {

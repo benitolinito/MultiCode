@@ -34,10 +34,13 @@ export class TokenBucket {
  * them; lowering one in a deployed relay disconnects existing clients, so
  * treat a change like a protocol change. Frozen: buckets keep their options by reference.
  */
-export const relayLimits: Readonly<Record<"participantFrames" | "participantBytes" | "hostBytes", Readonly<TokenBucketOptions>>> = Object.freeze({
+export const relayLimits: Readonly<Record<"participantFrames" | "participantBytes" | "hostBytes" | "hostTextBytes", Readonly<TokenBucketOptions>>> = Object.freeze({
   participantFrames: Object.freeze({ capacity: 200, refillPerSecond: 50 }),
   participantBytes: Object.freeze({ capacity: 2 * 1024 * 1024, refillPerSecond: 512 * 1024 }),
   hostBytes: Object.freeze({ capacity: 96 * 1024 * 1024, refillPerSecond: 16 * 1024 * 1024 }),
+  // A host's text messages: kicks, and a browser link's snapshots (at most 64 KiB, twice a second), which may come all
+  // at once after a stall. Kept apart from its data, since hosts pace only that and a relay parses every text message.
+  hostTextBytes: Object.freeze({ capacity: 8 * 1024 * 1024, refillPerSecond: 512 * 1024 }),
 });
 
 /** Defaults a relay operator may override. `maxParticipantsPerRoom` does not count the host. */
