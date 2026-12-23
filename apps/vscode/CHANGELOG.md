@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.7.4
 
 - Reloading the VS Code window right after queueing a prompt, or changing the agent's mode or a limit, no longer loses that change. On Windows, one made in the 5 seconds before the reload could be.
 - On Windows, saving a room no longer fails when an antivirus or another program is reading its file at that moment.
