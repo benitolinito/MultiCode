@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.7.9
 
 - `multicode host` uses Claude Code when Codex isn't installed. It opened a room for Codex, which then failed with `spawn codex ENOENT`. With neither installed, it says so.
 - The terminal menu that `multicode` opens says when Codex or Claude Code isn't installed, and starts on the one that is. It always started on Codex.
