@@ -87,6 +87,29 @@ article .avatar { position: absolute; left: 0; top: 14px; }
 .tag { font-size: 13px; }
 .steer .tag { color: var(--accent); font-weight: 500; }
 article p { color: #d1dcec; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 5px; }
+.answer { color: #d1dcec; overflow-wrap: anywhere; margin-top: 5px; }
+.answer > :first-child, .answer :is(li, blockquote) > :first-child { margin-top: 0; }
+.answer :is(p, ul, ol, pre, blockquote, div) { margin: .65em 0 0; }
+.answer :is(h3, h4, h5, h6) { margin: 1.1em 0 0; font-size: 1em; line-height: 1.4; font-weight: 650; color: #f3f6fd; }
+.answer h3 { font-size: 1.12em; }
+.answer :is(ul, ol) { display: block; padding-left: 1.5em; font: inherit; }
+.answer ul { list-style: disc; }
+.answer ul ul { list-style: circle; }
+.answer li { display: list-item; }
+.answer li + li, .answer li > :is(ul, ol) { margin-top: .25em; }
+.answer li::marker { color: var(--muted); }
+.answer :is(strong, th) { color: #f3f6fd; font-weight: 650; }
+.answer s { color: var(--muted); }
+.answer a { color: var(--accent); text-underline-offset: 3px; }
+.answer a:focus-visible { outline-offset: 2px; border-radius: 2px; }
+.answer :is(code, pre) { font: .88em/1.6 var(--mono); font-variant-ligatures: none; background: #0b111c; border: 1px solid var(--line); }
+.answer code { line-height: 1; padding: .1em .35em; border-radius: 5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.answer pre { padding: 10px 13px; border-radius: 8px; white-space: pre-wrap; tab-size: 2; color: #dce6f7; }
+.answer blockquote { padding-left: 13px; border-left: 3px solid #334157; color: var(--muted); }
+.answer hr { margin: 1em 0 0; border: 0; border-top: 1px solid var(--line); }
+.table { overflow-x: auto; }
+.answer table { border-collapse: collapse; font-size: .93em; }
+.answer :is(th, td) { padding: 5px 11px; border: 1px solid var(--line); text-align: start; vertical-align: top; overflow-wrap: break-word; }
 .result p, .review p { font-size: 14px; color: var(--muted); }
 #queue { padding: 12px 22px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #latest { display: inline-flex; align-items: center; gap: 6px; position: absolute; bottom: 12px; right: 16px; box-shadow: 0 2px 18px #080c16cc; }

@@ -72,6 +72,137 @@
     return badge;
   }
 
+  // The agent writes Markdown. Its answer is built from elements and plain text, never read as HTML, and whatever this
+  // subset does not know stays as typed. No lookbehind: Safari before 16.4 rejects the whole script over one.
+  const marks = new RegExp([
+    /\\([!-/:-@[-`{-~])/, // 1: escaped
+    /(`+)(?!`)([^]*?[^`])\2(?!`)/, // 3: code
+    /!?\[((?:\\.|[^\\[\]])*)\]\((?:<([^<>\n]*)>|([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*))(?:\s+"[^"]*")?\)/, // 4: label, 5-6: address
+    /\*\*(?=\S)((?:`[^`]*`|[^`])+?)\*\*(?!\*)/, // 7: strong
+    /\*(?=[^\s*])((?:`[^`]*`|\*\*[^*]+\*\*|[^*`])+)\*(?![\w*])/, // 8: emphasis
+    /_(?=[^\s_])((?:`[^`]*`|[^_`])+)_(?!\w)/, // 9: emphasis
+    /~~(?=\S)([^~]+)~~/, // 10: struck out
+    /<(https?:\/\/[^\s<>]+)>/, // 11: address
+    /(https?:\/\/[^\s<>"`]+)/, // 12: address in a sentence
+  ].map(part => part.source).join("|"), "g");
+
+  function link(address, label) {
+    let url;
+    try { url = new URL(address); } catch { /* A file in the host's workspace. */ }
+    if (url?.protocol !== "https:" && url?.protocol !== "http:") return element("span", label);
+    const node = element("a", label);
+    node.href = node.title = url.href;
+    node.target = "_blank";
+    node.rel = "noopener noreferrer";
+    return node;
+  }
+
+  function write(node, text) {
+    const next = new RegExp(marks);
+    let last = 0;
+    for (let match; (match = next.exec(text));) {
+      const [whole, escaped, , code, label, quoted, plain, strong, starred, lined, struck, address, bare] = match;
+      const emphasis = starred ?? lined;
+      // A sum or part of a name, such as `2 ** 3 ** 4`, `2*3*4` or `a_b_c`.
+      if (/\s$/.test(strong ?? emphasis ?? struck ?? "") || (emphasis && /[\w*]/.test(text[match.index - 1] ?? ""))) {
+        next.lastIndex = match.index + 1;
+        continue;
+      }
+      let made, end = match.index + whole.length;
+      if (escaped) made = escaped;
+      else if (code !== undefined) made = element("code", code.replace(/\n/g, " ").replace(/^ (.*[^ ].*) $/, "$1"));
+      else if (label !== undefined) made = link(quoted ?? plain, label.replace(/\\(.)/g, "$1").replace(/[`*]/g, "") || quoted || plain || whole);
+      else if (strong) made = write(element("strong", ""), strong);
+      else if (emphasis) made = write(element("em", ""), emphasis);
+      else if (struck) made = write(element("s", ""), struck);
+      else {
+        // The full stop or bracket after an address belongs to the sentence.
+        const url = address ?? bare.replace(bare.includes("(") ? /[.,;:!?'*_\]]+$/ : /[.,;:!?'*_\])]+$/, "");
+        if (bare) end = match.index + url.length;
+        made = link(url, url);
+      }
+      node.append(text.slice(last, match.index), made);
+      last = next.lastIndex = end;
+    }
+    node.append(text.slice(last));
+    return node;
+  }
+
+  const fence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
+  const heading = /^ {0,3}(#{1,6})\s+(.*)$/;
+  const rule = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+  const quote = /^ {0,3}> ?/;
+  const bullet = /^( {0,3}(?:[-*+]|(\d{1,9})[.)]))(?:( {1,4})(?=\S)|\s*$| )/;
+  const divider = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+  const cells = line => line.trim().replace(/\\\|/g, "\0").replace(/^\||\|$/g, "").split("|").map(cell => cell.trim().replace(/\0/g, "|"));
+  const isTable = (lines, at) => lines[at].includes("|") && divider.test(lines[at + 1] ?? "") &&
+    cells(lines[at]).length === cells(lines[at + 1]).length;
+
+  /** Appends the blocks written in `lines` to `node`. Past `depth` levels, quotes and lists stay as typed. */
+  function writeBlocks(node, lines, depth = 8) {
+    let text = [];
+    const flush = () => {
+      if (text.length) node.append(write(element("p", ""), text.join("\n")));
+      text = [];
+    };
+    const add = child => { flush(); node.append(child); return child; };
+    for (let i = 0; i < lines.length;) {
+      const line = lines[i];
+      const open = fence.exec(line)?.[1];
+      const title = heading.exec(line);
+      const item = depth && !rule.test(line) && bullet.exec(line);
+      if (open) {
+        const inner = [];
+        const closed = () => { const end = fence.exec(lines[i])?.[1]; return end?.startsWith(open) && lines[i].trim() === end; };
+        while (++i < lines.length && !closed()) inner.push(lines[i]);
+        i++;
+        add(element("pre", inner.join("\n")));
+      } else if (title) {
+        add(write(element("h" + Math.min(6, title[1].length + 2), ""), title[2].replace(/\s+#+\s*$/, "")));
+        i++;
+      } else if (rule.test(line)) {
+        add(element("hr", ""));
+        i++;
+      } else if (depth && quote.test(line)) {
+        const inner = [];
+        for (; i < lines.length && quote.test(lines[i]); i++) inner.push(lines[i].replace(quote, ""));
+        writeBlocks(add(element("blockquote", "")), inner, depth - 1);
+      } else if (item && (!text.length || (line.trim() !== item[1].trim() && (!item[2] || item[2] === "1")))) {
+        const list = add(element(item[2] ? "ol" : "ul", ""));
+        if (item[2]) list.start = Number(item[2]);
+        const kind = item[1].at(-1);
+        for (let next; i < lines.length && !rule.test(lines[i]) && (next = bullet.exec(lines[i]))?.[1].at(-1) === kind;) {
+          const width = next[1].length + (next[3]?.length ?? 1);
+          const inner = [lines[i++].slice(width)];
+          // Its own lines are indented as far as its text. A paragraph may also run on without.
+          for (; i < lines.length; i++) {
+            const own = lines[i].search(/\S/);
+            if (own >= 0 && own < width && (!inner.at(-1).trim() || startsBlock(lines, i))) break;
+            inner.push(lines[i].slice(own < 0 ? width : Math.min(own, width)));
+          }
+          writeBlocks(list.appendChild(element("li", "")), inner, depth - 1);
+        }
+      } else if (isTable(lines, i)) {
+        const table = add(element("div", "", "table")).appendChild(element("table", ""));
+        const width = cells(line).length;
+        const row = (source, tag) => {
+          const tr = table.appendChild(element("tr", ""));
+          for (const cell of cells(source).slice(0, width)) tr.append(write(element(tag, ""), cell));
+        };
+        row(line, "th");
+        for (i += 2; i < lines.length && lines[i].trim() && !startsBlock(lines, i); i++) row(lines[i], "td");
+      } else {
+        if (line.trim()) text.push(line.trim());
+        else flush();
+        i++;
+      }
+    }
+    flush();
+    return node;
+  }
+
+  const startsBlock = (lines, at) => [fence, heading, rule, quote, bullet].some(start => start.test(lines[at]));
+
   function row(item, agent) {
     const tags = { steer: "Steered", review: "Review", result: "Activity" };
     const bot = item.kind === "reply" || item.kind === "review" || (item.kind === "result" && item.name === agent);
@@ -80,7 +211,8 @@
     author.append(element("bdi", item.name));
     const tag = tags[item.kind] || (item.kind === "prompt" && item.host === true ? "Host" : "");
     if (tag) author.append(element("span", tag, "tag"));
-    const message = element("p", item.text);
+    // People's prompts stay as they typed them.
+    const message = item.kind === "reply" ? writeBlocks(element("div", "", "answer"), item.text.split(/\r?\n/)) : element("p", item.text);
     message.dir = "auto";
     article.append(avatar(item.name, item.host === true, bot), author, message);
     return article;

@@ -97,6 +97,65 @@ it.each([true, false])("opens, updates and revokes a browser link (patches %s)",
   }
 });
 
+/** What the page shows for an agent's answer, using the page as the sample does: with no link and no relay. */
+function answer(text) {
+  const page = new Window({ url: "https://multicode.party/demo/" });
+  const { document } = page;
+  document.documentElement.setAttribute("data-sample", "");
+  document.body.innerHTML = source("index.html").split("<body>")[1].split("</body>")[0];
+  runInNewContext(source("viewer.js"), {
+    document, window: page, TextDecoder, URL,
+    playSample: render => render({
+      host: "Ben", agent: "Codex", people: ["Ben"], queued: [], working: false, patches: false, patch: "",
+      rows: [{ kind: "prompt", name: "Ben", text }, { kind: "reply", name: "Codex", text }],
+    }),
+  });
+  expect(document.querySelector("article.prompt p").textContent).toBe(text);
+  return document.querySelector("article.reply .answer");
+}
+
+it.each([
+  ["**Fixed** the _retry_ in `send()`, ~~not~~ *here*.", "<p><strong>Fixed</strong> the <em>retry</em> in <code>send()</code>, <s>not</s> <em>here</em>.</p>"],
+  ["***Both***, **uses `a ** b`** and *a **b***", "<p><strong><em>Both</em></strong>, <strong>uses <code>a ** b</code></strong> and <em>a <strong>b</strong></em></p>"],
+  ["snake_case_name, 2*3*4, 2 ** 3 ** 4, __init__, a * b * c, \\*as is\\*", "<p>snake_case_name, 2*3*4, 2 ** 3 ** 4, __init__, a * b * c, *as is*</p>"],
+  ["**not closed and `neither", "<p>**not closed and `neither</p>"],
+  ["## Result ##\nDone.\nTwice.\n\n---\nNext", "<h4>Result</h4><p>Done.\nTwice.</p><hr><p>Next</p>"],
+  ["1. One\n   - Inner\n\n   More\n2. Two\nruns on\n\nAfter", "<ol start=\"1\"><li><p>One</p><ul><li><p>Inner</p></li></ul><p>More</p></li><li><p>Two\nruns on</p></li></ol><p>After</p>"],
+  ["Steps:\n- a\n- b\n3. c", "<p>Steps:</p><ul><li><p>a</p></li><li><p>b</p></li></ul><ol start=\"3\"><li><p>c</p></li></ol>"],
+  ["It was\n2024. A year\n-1 or -x", "<p>It was\n2024. A year\n-1 or -x</p>"],
+  ["1. Run\n   ```sh\n   npm i\n     **x** <b>\n   ```\n   then", "<ol start=\"1\"><li><p>Run</p><pre>npm i\n  **x** &lt;b&gt;</pre><p>then</p></li></ol>"],
+  ["````md\n```\nin\n```\n````\nout", "<pre>```\nin\n```</pre><p>out</p>"],
+  ["```ts\nstill **typing", "<pre>still **typing</pre>"],
+  ["> Note\n> - a\n\nend", "<blockquote><p>Note</p><ul><li><p>a</p></li></ul></blockquote><p>end</p>"],
+  ["Files:\n| File | Why |\n|---|:-:|\n| `a\\|b` | **x** |\n| c |\n\nend", "<p>Files:</p><div class=\"table\"><table><tr><th>File</th><th>Why</th></tr><tr><td><code>a|b</code></td><td><strong>x</strong></td></tr><tr><td>c</td></tr></table></div><p>end</p>"],
+])("formats an answer: %j", (text, html) => {
+  expect(answer(text).innerHTML).toBe(html);
+});
+
+it("links only to web addresses, and never reads an answer as HTML", () => {
+  const shown = answer([
+    "<img src=x onerror=alert(1)> <script>alert(1)</script> [<b>bold</b>](https://a.example/x_(y)?q=1)",
+    "[run](javascript:alert(1)) [data](data:text/html,x) [`app.ts`](C:/Users/ben/app.ts) ![shot](https://a.example/s.png)",
+    "(see https://b.example/path_a_b). <https://c.example/>",
+  ].join("\n\n"));
+  expect([...shown.querySelectorAll("*")].map(node => node.localName).filter(name => name !== "p")).toEqual(["a", "span", "span", "span", "a", "a", "a"]);
+  expect(shown.textContent).toBe("<img src=x onerror=alert(1)> <script>alert(1)</script> <b>bold</b>run data app.ts shot(see https://b.example/path_a_b). https://c.example/");
+  const links = [...shown.querySelectorAll("a")];
+  expect(links.map(link => link.getAttribute("href"))).toEqual([
+    "https://a.example/x_(y)?q=1", "https://a.example/s.png", "https://b.example/path_a_b", "https://c.example/",
+  ]);
+  expect(links.every(link => link.target === "_blank" && link.rel === "noopener noreferrer")).toBe(true);
+});
+
+// An answer is cut at 4096 characters, so this is the most one can hold.
+it.each(["> ", "- ", "**a", "*a ", "_**a**", "`a``", "[a](", "[a]((b)", "~~a", "| ", "- - ", "* * ", "|-", "https://a", "<https://", "\\", "1. \n"])(
+  "shows an answer full of %j without hanging", part => {
+    const text = part.repeat(Math.ceil(4096 / part.length)).slice(0, 4096);
+    const start = performance.now();
+    expect(answer(text + "\n" + part + "x")).toBeTruthy();
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
 afterEach(() => { vi.useRealTimers(); });
 
 // Every check is a request to the relay, whose daily allowance all rooms share.
