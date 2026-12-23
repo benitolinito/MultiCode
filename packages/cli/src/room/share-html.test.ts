@@ -79,7 +79,23 @@ describe("renderShareHtml", () => {
     expect(files).toContain("<code>src/a.ts</code>");
     expect(files).not.toContain(`class="patch"`);
     const patch = render({ diff: { files: [], additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new" } });
-    expect(patch).toContain(`<span class="del">-old</span>\n<span class="add">+new</span>`);
+    expect(patch).toContain(`<span class="del">-old\n</span><span class="add">+new\n</span>`);
+  });
+
+  it("puts each file of a patch under its path, without losing a line that looks like a header", () => {
+    const patch = [
+      "diff --git a/src/a b/q.sql b/src/a b/q.sql", "index 1234567..89abcde 100644", "--- a/src/a b/q.sql", "+++ b/src/a b/q.sql",
+      "@@ -1,2 +1,2 @@", "--- old note", "+++ counter;", " index kept",
+      "diff --git a/old.ts b/new.ts", "similarity index 100%", "rename from old.ts", "rename to new.ts",
+      `diff --git "a/caf\\303\\251.ts" "b/caf\\303\\251.ts"`, "new file mode 100644", "",
+    ].join("\n");
+    const html = render({ diff: { files: [], additions: 1, deletions: 1, patch } });
+    expect(/<pre class="patch">([\s\S]*?)<\/pre>/.exec(html)?.[1]).toBe([
+      `<span class="path">src/a b/q.sql\n</span>`,
+      `<span class="hunk">@@ -1,2 +1,2 @@\n</span>`, `<span class="del">--- old note\n</span>`, `<span class="add">+++ counter;\n</span>`, `<span> index kept\n</span>`,
+      `<span class="path">a/old.ts b/new.ts\n</span>`, `<span>similarity index 100%\n</span>`, `<span>rename from old.ts\n</span>`, `<span>rename to new.ts\n</span>`,
+      `<span class="path">&quot;a/caf\\303\\251.ts&quot; &quot;b/caf\\303\\251.ts&quot;\n</span>`, `<span>new file mode 100644\n</span>`,
+    ].join(""));
   });
 
   it("never calls itself anything but MultiCode", () => {

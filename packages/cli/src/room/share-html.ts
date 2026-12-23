@@ -94,11 +94,28 @@ function renderDiff(diff: NonNullable<ShareDocument["diff"]>): string {
   const files = diff.files.length
     ? `<ul class="files">${diff.files.map((file) => `<li><code>${escapeHtml(file.path)}</code> ${file.binary ? `<span class="muted">binary</span>` : `<span class="add">+${file.additions}</span> <span class="del">−${file.deletions}</span>`}</li>`).join("")}</ul>`
     : `<p class="muted">No changed files.</p>`;
-  const lines = diff.patch?.split("\n").map((line) => {
-    const kind = line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : line.startsWith("@@") ? "hunk" : "";
-    return kind ? `<span class="${kind}">${escapeHtml(line)}</span>` : escapeHtml(line);
-  }).join("\n");
-  return `<section class="diff"><h2>Code changes <span class="add">+${diff.additions}</span> <span class="del">−${diff.deletions}</span></h2>${files}${lines !== undefined ? `<pre class="patch">${lines}</pre>` : ""}${diff.truncated ? `<p class="muted">The diff was too large to show in full.</p>` : ""}</section>`;
+  return `<section class="diff"><h2>Code changes <span class="add">+${diff.additions}</span> <span class="del">−${diff.deletions}</span></h2>${files}${diff.patch !== undefined ? `<pre class="patch">${patchLines(diff.patch)}</pre>` : ""}${diff.truncated ? `<p class="muted">The diff was too large to show in full.</p>` : ""}</section>`;
+}
+
+/** A patch's lines, each file under its path instead of git's own header lines. */
+function patchLines(patch: string): string {
+  let inHunk = false;
+  return patch.replace(/\n$/, "").split("\n").map((line) => {
+    let kind = "";
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      kind = "path";
+    } else if (line.startsWith("@@")) {
+      inHunk = true;
+      kind = "hunk";
+    } else if (inHunk) {
+      // A removed `-- note` reads `--- note`: only its place tells it from a header.
+      kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "";
+    } else if (/^(?:index |--- |\+\+\+ )/.test(line)) return "";
+    // Git names a file twice; a rename, or a name it had to quote, stays as git wrote it.
+    const text = kind === "path" ? line.slice("diff --git ".length).replace(/^a\/(.+) b\/\1$/, "$1") : line;
+    return `<span${kind ? ` class="${kind}"` : ""}>${escapeHtml(text)}\n</span>`;
+  }).join("");
 }
 
 /** Text as HTML text or an attribute value. */
@@ -107,8 +124,8 @@ export function escapeHtml(value: string): string {
 }
 
 const shareStyle = `
-:root{color-scheme:light dark;--bg:#fff;--fg:#1b1f24;--muted:#5f6b7a;--line:#d8dee4;--card:#f6f8fa;--accent:#2f6fde;--add:#1a7f37;--del:#cf222e}
-@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8b949e;--line:#30363d;--card:#161b22;--accent:#4182ff;--add:#3fb950;--del:#f85149}}
+:root{color-scheme:light dark;--bg:#fff;--fg:#1b1f24;--muted:#5f6b7a;--line:#d8dee4;--card:#f6f8fa;--accent:#2f6fde;--add:#1a7f37;--del:#cf222e;--add-bg:#dafbe1;--del-bg:#ffebe9}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8b949e;--line:#30363d;--card:#161b22;--accent:#4182ff;--add:#3fb950;--del:#f85149;--add-bg:#12261e;--del-bg:#301b1e}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
 header,main,footer{max-width:860px;margin:0 auto;padding:0 20px}
@@ -130,14 +147,23 @@ time{color:var(--muted);font-size:12px}
 .answer{margin:4px 0 0 18px}
 .ok,.add{color:var(--add)}
 .fail,.del{color:var(--del)}
-.hunk{color:var(--accent)}
+.fail{white-space:nowrap}
 code,pre{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.markdown pre,pre.patch{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto}
+.markdown pre,pre.patch{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.markdown blockquote{margin:12px 0;padding-left:12px;border-left:3px solid var(--line);color:var(--muted)}
+pre.patch{padding:0;overflow:hidden}
+.patch span{display:block;padding:0 10px}
+.patch .path{padding:6px 10px;font-weight:600;border-bottom:1px solid var(--line)}
+.patch span+.path{border-top:1px solid var(--line)}
+.patch .hunk{color:var(--muted)}
+.patch .add{color:inherit;background:var(--add-bg)}
+.patch .del{color:inherit;background:var(--del-bg)}
 .markdown :not(pre)>code,.activity code{background:var(--card);border-radius:4px;padding:1px 4px;overflow-wrap:anywhere}
 .markdown p:first-child{margin-top:0}
-.markdown p:last-child{margin-bottom:0}
+.markdown p:last-child,article>.muted{margin-bottom:0}
 .markdown a{color:var(--accent)}
-.markdown table{border-collapse:collapse}
+.markdown table{display:block;overflow-x:auto;border-collapse:collapse}
+.markdown table code{overflow-wrap:normal}
 .markdown td,.markdown th{border:1px solid var(--line);padding:4px 8px}
 .diff{margin-top:28px}
 .files{padding-left:18px}
