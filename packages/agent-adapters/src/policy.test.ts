@@ -996,3 +996,17 @@ describe("sandboxDomainWarnings", () => {
     expect(sandboxDomainWarnings(["github.io", "example.github.io", "*.example.github.io", "*.example.com", "*.cloudflare.com", "*.my-bucket.s3.amazonaws.com", "*.example.blogspot.de", "*.s3.example.com"])).toEqual([]);
   });
 });
+
+describe("a path with spaces around it", () => {
+  it("is judged as the trimmed path Claude Code opens, as well as the one written", async () => {
+    const paths = await fixture();
+    const policy = await policyFor(paths);
+    for (const operation of ["read", "search", "list", "write"] as const) {
+      for (const file of [` ${path.join(paths.home, ".ssh")}`, `\t${path.join(paths.base, "elsewhere")} `, `\u00a0${path.join(paths.dataDirectory, "sessions")}`, " ../elsewhere"]) {
+        expect(await policy.evaluate({ operation, path: file }), `${operation} ${JSON.stringify(file)}`).toMatchObject({ decision: "deny" });
+      }
+    }
+    expect(await policy.evaluate({ operation: "read", path: " .env" })).toMatchObject({ decision: "ask" });
+    expect(await policy.evaluate({ operation: "read", path: " src/a.ts " })).toMatchObject({ decision: "allow" });
+  });
+});

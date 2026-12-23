@@ -355,8 +355,18 @@ export class AgentPolicy {
    * workspace are refused; writes to protected paths (including the git
    * directory by identity) ask; reads of credential-like files and git
    * config ask; everything else is allowed.
+   *
+   * A path with spaces around it is judged as written and trimmed, and the stricter verdict wins: Claude Code trims a
+   * tool's path before it opens it, so ` /etc/passwd` names the host's file, not one in the workspace.
    */
   async evaluate(access: PolicyAccess): Promise<PolicyVerdict> {
+    const trimmed = access.path.trim();
+    if (trimmed === access.path) return this.evaluatePath(access);
+    const verdicts = await Promise.all([access.path, trimmed].map((file) => this.evaluatePath({ ...access, path: file })));
+    return verdicts.find((entry) => entry.decision === "deny") ?? verdicts.find((entry) => entry.decision === "ask") ?? verdicts[0] as PolicyVerdict;
+  }
+
+  private async evaluatePath(access: PolicyAccess): Promise<PolicyVerdict> {
     const requested = this.expand(access.path);
     let real: string;
     try { real = await resolveRealTarget(requested); }
