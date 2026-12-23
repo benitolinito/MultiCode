@@ -59,6 +59,6 @@ describe("join output for an approval", () => {
     printed.length = 0;
     printRoomMessage({ type: "agent.event", event: { type: "approval.requested", requestId: 2, approvalKind: "item/commandExecution/requestApproval", details: { command: "echo ok ‮&& ls" } } });
     expect(printed.join("\n")).toContain("Command: echo ok <U+202E>&& ls");
-    expect(printed.join("\n")).toContain("invisible or direction-changing characters");
+    expect(printed.join("\n")).toContain("invisible, control or direction-changing characters");
   });
 });

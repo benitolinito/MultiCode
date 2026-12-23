@@ -12,9 +12,9 @@ export interface ApprovalView {
   heading: string; // while pending: "Approve this plan?", "Run this command?", the title, or "<agent> wants to continue"
   title?: string; command?: string; cwd?: string; reason?: string; summary?: string; toolName?: string; plan?: string;
   files?: ApprovalFileView[]; permissions?: string[]; options?: ApprovalOption[]; arguments?: string; // from the typed `request` only
-  /** The title, command, working directory, reason, file paths, permissions, summary or arguments held invisible or
-   * direction-changing characters, each shown as `<U+202E>`, or a file's text or the plan holds a bidi control or
-   * invisible characters ordinary text doesn't use (shown as written). Allowing the request takes the same two steps as
+  /** The title, command, working directory, reason, file paths, permissions, summary or arguments held invisible,
+   * control or direction-changing characters, each shown as `<U+202E>`, or a file's text or the plan holds a bidi control
+   * or invisible characters ordinary text doesn't use (shown as written), or control characters (spelled out). Allowing the request takes the same two steps as
    * a cut one. */
   hiddenCharacters?: true;
   /** A command asks to run outside the sandbox: every client shows `outsideSandboxWarning`, set apart as a warning. */
@@ -41,9 +41,13 @@ export const shellCommand = (parts: unknown[]): string => parts.map(shellWord).j
 
 /**
  * Characters a browser or terminal draws as nothing, or that reorder the text around them (bidi overrides and isolates,
- * zero-width marks, line and paragraph separators), so what is shown could differ from what runs.
+ * zero-width marks, line and paragraph separators, control characters other than tab and a line's end), so what is shown
+ * could differ from what runs.
  */
-const hiddenCharacters = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+const hiddenCharacters = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\r(?!\n)/gu;
+/** The control characters among them: never ordinary in a file or a plan, and a terminal acts on them, so spelled out there too. */
+const controlCharacters = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\r(?!\n)/g;
+const spelledOut = (character: string): string => `<U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`;
 /** Bidi overrides and isolates: in a file's text or a plan, which are shown as written, they still flag the request. */
 const reorderingCharacters = /[\u202a-\u202e\u2066-\u2069]/u;
 const pictograph = /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u, keycapBase = /^[0-9#*]$/u;
@@ -75,7 +79,7 @@ function revealed(value: unknown, found: () => void, prose = false): unknown {
   return value.replace(hiddenCharacters, (character, offset: number) => {
     if (prose && proseCharacter(character, offset, value)) return character;
     found();
-    return `<U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`;
+    return spelledOut(character);
   });
 }
 /** Invisible characters real text uses one at a time: soft hyphen, Arabic letter mark, ZWSP, ZWNJ, ZWJ, LRM, RLM, word joiner, BOM. */
@@ -83,10 +87,12 @@ const ordinaryInvisible = /^[\u00ad\u061c\u200b-\u200f\u2060\ufeff]$/u;
 /**
  * Text shown as written (a file's content, an edit, a diff, a plan): flags the request when it holds a bidi control, or
  * invisible characters that could carry a hidden payload (variation selectors outside an emoji, tag characters, Hangul
- * fillers, or a run of zero-width marks). One mark at a time, and what `proseCharacter` keeps, is ordinary text.
+ * fillers, or a run of zero-width marks). Control characters flag it too, and are spelled out. One mark at a time, and what `proseCharacter` keeps, is ordinary text.
  */
 function written(value: string | undefined, found: () => void): string | undefined {
   if (value === undefined) return value;
+  const plain = value.replace(controlCharacters, spelledOut);
+  if (plain !== value) { found(); return plain; }
   if (reorderingCharacters.test(value)) { found(); return value; }
   let end = -1; // where the last invisible character that prose doesn't need ended
   for (const match of value.matchAll(hiddenCharacters)) {
@@ -132,7 +138,8 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
   const typed = request && approvalKinds.includes(request.kind as string) ? request : undefined;
   // Every line describing what a reviewer allows shows its hidden characters. A plan and file contents are shown as
   // written, but a bidi control or a hidden payload in them still flags the request.
-  let hidden = false;
+  // A terminal client spells control characters out before this runs, and says so (sanitizeTerminalValue).
+  let hidden = (event as { hiddenCharacters?: unknown }).hiddenCharacters === true;
   const found = () => { hidden = true; }, shown = (value: unknown) => text(revealed(value, found)), prose = (value: unknown) => text(revealed(value, found, true));
   const toolName = text(typed?.toolName) ?? text(details.toolName), title = prose(typed?.title) ?? prose(details.title), cwd = shown(typed?.cwd) ?? shown(details.cwd);
   const command = typed ? shown(typed.command)
@@ -203,10 +210,10 @@ export function sessionGrantText(outcome: { actorName?: string; subject?: string
 }
 
 /** What a reviewer is told about a request whose text held hidden characters (`hiddenCharacters`). */
-export const hiddenCharactersWarning = "This request contains invisible or direction-changing characters: shown as <U+…>, except in file contents and plans.";
+export const hiddenCharactersWarning = "This request contains invisible, control or direction-changing characters: shown as <U+…>, except some in file contents and plans.";
 
 /** What the host is told when a pull request preview's text held hidden characters. */
-export const pullRequestHiddenCharactersWarning = "This pull request contains invisible or direction-changing characters: shown here as <U+…>, but published as written.";
+export const pullRequestHiddenCharactersWarning = "This pull request contains invisible, control or direction-changing characters: shown here as <U+…>, but published as written.";
 
 /**
  * A pull request preview's title, body, note and commit message, as the host checks them before pushing. Participants wrote

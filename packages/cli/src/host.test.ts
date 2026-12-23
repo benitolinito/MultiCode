@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfig, HostStatus, UsageReport } from "@multicode/protocol";
+import { pullRequestHiddenCharactersWarning } from "@multicode/protocol";
 import { agentPolicySummary } from "@multicode/agent-adapters";
 import { parseSlashCommand, renderForTerminal, usageLines } from "./host-commands.js";
 import { hostReporter, printPolicyStatement } from "./room/host-reporter.js";
@@ -69,11 +70,11 @@ describe("participant names on the host's terminal", () => {
     expect(usage[1]?.startsWith("Ada      ")).toBe(true);
   });
 
-  it("strips control characters from prompts in /pr --preview", () => {
+  it("spells out control characters from prompts in /pr --preview, which publishes them as written", () => {
     // Prompts become the title and the description. A backspace could erase text on screen, BEL rings, and ESC X hides what follows on some terminals.
     const preview = { previewId: "id", base: "main", title: "fix it\b\b\b\b\b\bdelete prod", body: "## Prompts\n\n1. **Mallory:** ring\u0007 the bell", commitMessage: "fix it\n\nhide\u001bXsecret" };
     const lines = renderForTerminal({ type: "pr-preview" }, preview);
     expect(controls(lines)).toEqual([]);
-    expect(lines).toEqual(["Preview for main (nothing pushed)\n\nfix itdelete prod\n\n## Prompts\n\n1. **Mallory:** ring the bell\n\nCommit message\n\nfix it\n\nhideXsecret"]);
+    expect(lines).toEqual([`Preview for main (nothing pushed)\n\n${pullRequestHiddenCharactersWarning}\n\nfix it${"<U+0008>".repeat(6)}delete prod\n\n## Prompts\n\n1. **Mallory:** ring<U+0007> the bell\n\nCommit message\n\nfix it\n\nhide<U+001B>Xsecret`]);
   });
 });

@@ -100,7 +100,7 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   // plan has no title, and its text is only the request's kind, such as claude.tool.ExitPlanMode).
   if (!command && !approval.summary && !approval.title && !approval.reason && !(isPlan && item.planHtml) && pending) body.append(node('div', 'decision-reason', item.text));
   // approvalView spelled out characters that would draw as nothing or reorder the text; allowing takes two clicks, as for a cut request.
-  if (approval.hiddenCharacters === true && pending) body.append(node('div', 'decision-truncated', 'This request contains invisible or direction-changing characters: shown as <U+…>, except in file contents and plans.'));
+  if (approval.hiddenCharacters === true && pending) body.append(node('div', 'decision-truncated', 'This request contains invisible, control or direction-changing characters: shown as <U+…>, except some in file contents and plans.'));
   // The host cut part of the request to send it (approvalView reads the flag and size from the event). Above the files.
   if (approval.truncated === true && pending) {
     const omitted = approval.omittedBytes;
