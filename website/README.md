@@ -12,7 +12,7 @@ The guide index at `/docs/` filters titles and summaries on the device. Update t
 
 The monitor workflow runs every 30 minutes and on manual dispatch. It checks site content, both HTTPS names (including a 14-day renewal warning) and the public relay protocol. A failed check retries after 10 seconds and then fails the job. GitHub Actions notification settings control failure emails. No room, external alert service or credentials are needed. For local diagnostics run `node scripts/monitor.mjs` with one of `site`, `tls` or `relay`.
 
-The status page reads the public workflow results on GitHub. It treats unavailable data, a missing check or runs older than two hours as unknown. If the website itself is down, use the [workflow history](https://github.com/benitolinito/MultiCode/actions/workflows/monitor.yml). These checks observe GitHub's network, so local filtering can still interrupt access elsewhere.
+The status page reads the public workflow results on GitHub. It treats unavailable data, a missing check or runs older than 12 hours as unknown; GitHub starts the scheduled runs hours apart. It also tries the public relay from the visitor's browser. If the website itself is down, use the [workflow history](https://github.com/benitolinito/MultiCode/actions/workflows/monitor.yml). These checks observe GitHub's network, so local filtering can still interrupt access elsewhere.
 
 ## Browser guest page
 

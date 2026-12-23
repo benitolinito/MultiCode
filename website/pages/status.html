@@ -6,11 +6,13 @@
     <div><dt>Website and browser guest page</dt><dd id="site">Unknown</dd></div>
     <div><dt>HTTPS certificates</dt><dd id="tls">Unknown</dd></div>
     <div><dt>Public relay</dt><dd id="relay">Unknown</dd></div>
+    <div><dt>Relay from your browser</dt><dd id="reach">Unknown</dd></div>
   </dl>
   <button class="button secondary" hidden type="button" id="refresh">Refresh</button>
 </div>
 <h2>What gets checked?</h2>
-<p>GitHub Actions tests the public site and guest page, certificate validity and remaining lifetime, and the relay’s health endpoint. Results older than two hours are marked stale. A successful check does not guarantee that every network can reach the service.</p>
+<p>GitHub Actions tests the public site and guest page, certificate validity and remaining lifetime, and the relay’s health endpoint. The checks run several times a day, and results older than 12 hours are marked stale.</p>
+<p>Your browser also tries the relay when you open this page. If the relay passed its check but isn’t reachable for you, a firewall, VPN or content blocker may be in the way.</p>
 <p><a href="https://github.com/benitolinito/MultiCode/actions/workflows/monitor.yml">Check history on GitHub</a></p>
 <h2>Seeing a certificate warning?</h2>
 <p>Do not continue past the warning. Note the error code and the issuer shown under <strong>View Certificate</strong>. If you use a managed network, ask its administrator to review access to <code>multicode.party</code>. Never include an invitation or room key in a report.</p>

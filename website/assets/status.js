@@ -3,6 +3,36 @@ const repo = "https://api.github.com/repos/benitolinito/MultiCode/actions/";
 const button = document.getElementById("refresh");
 const notice = document.getElementById("checked");
 const names = ["site", "tls", "relay"];
+const reach = document.getElementById("reach");
+// GitHub starts the scheduled checks hours apart, up to ten in the week measured: a shorter limit hid good results.
+const freshMs = 12 * 60 * 60_000;
+
+function show(field, text, state) {
+  field.textContent = text;
+  if (state) field.dataset.state = state;
+  else delete field.dataset.state;
+}
+
+/** "3 hours ago" */
+function ago(ms) {
+  const minutes = Math.round(ms / 60_000);
+  const format = new Intl.RelativeTimeFormat("en", { numeric: "always" });
+  if (minutes < 1) return "just now";
+  return minutes < 60 ? format.format(-minutes, "minute") : format.format(-Math.round(minutes / 60), "hour");
+}
+
+/** Whether this browser gets any answer from the relay. It is another origin, so what the answer says can't be read. */
+async function reachRelay() {
+  show(reach, "Checking…");
+  try {
+    await fetch("https://multicode-relay.blin97198.workers.dev/health", {
+      mode: "no-cors", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(10_000),
+    });
+    show(reach, "Reachable", "success");
+  } catch {
+    show(reach, "Not reachable", "failure");
+  }
+}
 
 async function read(path) {
   const response = await fetch(repo + path, {
@@ -15,43 +45,38 @@ async function read(path) {
 async function refresh() {
   button.disabled = true;
   notice.textContent = "Checking the latest results…";
-  for (const name of names) {
-    const field = document.getElementById(name);
-    field.textContent = "Unknown";
-    delete field.dataset.state;
-  }
+  for (const name of names) show(document.getElementById(name), "Unknown");
+  await Promise.all([reachRelay(), readChecks()]);
+  button.disabled = false;
+}
+
+async function readChecks() {
   try {
     const data = await read("workflows/monitor.yml/runs?branch=main&status=completed&per_page=1");
     if (Array.isArray(data.workflow_runs) && data.workflow_runs.length === 0) {
-      notice.textContent = "Waiting for the first completed check. Checks are scheduled every 30 minutes.";
+      notice.textContent = "Waiting for the first completed check.";
       return;
     }
     const run = data.workflow_runs[0];
     if (!run || !Number.isSafeInteger(run.id)) throw new Error("Invalid check result");
     const time = Date.parse(run.run_started_at);
     if (!Number.isFinite(time) || time > Date.now()) throw new Error("Unknown check time");
-    const stamp = new Date(time).toLocaleString();
-    if (Date.now() - time > 2 * 60 * 60_000) {
-      notice.textContent = "Results are stale. Last check started " + stamp + ".";
+    const age = Date.now() - time;
+    const stamp = ago(age) + ", " + new Date(time).toLocaleString();
+    if (age > freshMs) {
+      notice.textContent = "Results are stale. Last checked " + stamp + ".";
       return;
     }
     const { jobs } = await read("runs/" + run.id + "/jobs");
-    notice.textContent = "Last check started " + stamp + ".";
+    notice.textContent = "Last checked " + stamp + ".";
     for (const name of names) {
       const result = jobs.find(job => job.name === name)?.conclusion;
       const field = document.getElementById(name);
-      if (result === "success") {
-        field.textContent = "Passed";
-        field.dataset.state = "success";
-      } else if (["failure", "timed_out"].includes(result)) {
-        field.textContent = "Check failed";
-        field.dataset.state = "failure";
-      }
+      if (result === "success") show(field, "Passed", "success");
+      else if (["failure", "timed_out"].includes(result)) show(field, "Check failed", "failure");
     }
   } catch {
     notice.textContent = "Results unavailable. Check the workflow history on GitHub.";
-  } finally {
-    button.disabled = false;
   }
 }
 button.hidden = false;

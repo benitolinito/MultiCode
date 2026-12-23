@@ -104,34 +104,41 @@ it("clears old service results when a refresh returns stale or missing checks", 
     const runs = age => Response.json({
       workflow_runs: [{ id: 123, run_started_at: new Date(Date.now() - age).toISOString() }],
     });
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(runs(60_000))
+    // GitHub's answers in turn; the relay answers, except once.
+    const relay = vi.fn(async () => ({ type: "opaque" }));
+    const github = vi.fn()
+      .mockResolvedValueOnce(runs(5 * 60 * 60_000))
       .mockResolvedValueOnce(Response.json({ jobs: [
         { name: "site", conclusion: "success" },
         { name: "tls", conclusion: "failure" },
         { name: "relay", conclusion: "cancelled" },
       ] }))
-      .mockResolvedValueOnce(runs(3 * 60 * 60_000))
+      .mockResolvedValueOnce(runs(13 * 60 * 60_000))
       .mockResolvedValueOnce(Response.json({ workflow_runs: [] }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const fetch = (url, options) => (url === "https://multicode-relay.blin97198.workers.dev/health" ? relay : github)(url, options);
     const refresh = document.getElementById("refresh");
     const notice = document.getElementById("checked");
     const results = () => Array.from(document.querySelectorAll("#health dd"), field => field.textContent);
     runInNewContext(read("assets/status.js"), { document, fetch, AbortSignal });
     await vi.waitFor(() => expect(refresh.disabled).toBe(false));
-    expect(results()).toEqual(["Passed", "Check failed", "Unknown"]);
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/runs/123/jobs"),
+    expect(results()).toEqual(["Passed", "Check failed", "Unknown", "Reachable"]);
+    expect(notice.textContent).toContain("Last checked 5 hours ago");
+    expect(relay).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ mode: "no-cors", credentials: "omit", referrerPolicy: "no-referrer" }));
+    expect(github).toHaveBeenCalledWith(expect.stringContaining("/runs/123/jobs"),
       expect.objectContaining({ credentials: "omit", referrerPolicy: "no-referrer" }));
+    relay.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     refresh.click();
-    await vi.waitFor(() => expect(notice.textContent).toContain("Results are stale"));
-    expect(results()).toEqual(["Unknown", "Unknown", "Unknown"]);
-    expect(document.querySelector("#health [data-state]")).toBeNull();
+    await vi.waitFor(() => expect(refresh.disabled).toBe(false));
+    expect(notice.textContent).toContain("Results are stale. Last checked 13 hours ago");
+    expect(results()).toEqual(["Unknown", "Unknown", "Unknown", "Not reachable"]);
+    expect(document.querySelectorAll("#health [data-state]")).toHaveLength(1);
     refresh.click();
     await vi.waitFor(() => expect(notice.textContent).toContain("Waiting for the first completed check"));
-    expect(results()).toEqual(["Unknown", "Unknown", "Unknown"]);
+    expect(results().slice(0, 3)).toEqual(["Unknown", "Unknown", "Unknown"]);
     refresh.click();
     await vi.waitFor(() => expect(notice.textContent).toContain("Results unavailable"));
-    expect(results()).toEqual(["Unknown", "Unknown", "Unknown"]);
-    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(results().slice(0, 3)).toEqual(["Unknown", "Unknown", "Unknown"]);
+    expect(github).toHaveBeenCalledTimes(5);
   } finally { await page.happyDOM.close(); }
 });
