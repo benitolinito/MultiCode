@@ -193,6 +193,12 @@
       "appVersion": "0.7.10",
       "gitSha": "57a00638d38b27593e6cc9f1370fdb55e95b5fe9",
       "sameAs": "0.7.4"
+    },
+    {
+      "label": "0.7.11",
+      "appVersion": "0.7.11",
+      "gitSha": "d2be904fbe1e95cda157d3d4dadc4c94d2dfc4b8",
+      "sameAs": "0.7.4"
     }
   ]
 }
