@@ -29,9 +29,9 @@ const ev = (event: unknown): UiEvent => ({ kind: "room", message: { type: "agent
 const room = (message: unknown): UiEvent => ({ kind: "room", message: message as never });
 const t = "thread";
 
-function launch(columns: number, rows: number) {
+function launch(columns: number, rows: number, agents: readonly ("codex" | "claude")[] = ["codex", "claude"]) {
   const child = new Fake();
-  const instance = render(React.createElement(InteractiveCli, { findPausedRoom: async () => undefined, options: { entryPath: "/tmp/m.js", name: "Ada", cwd: "/repo" }, spawnSession: () => child as never, checkLogin: async () => ({ login: plan, consented: true }), acceptPlan: async () => undefined, onAlert: () => undefined, now: () => 1_000_000 }));
+  const instance = render(React.createElement(InteractiveCli, { findPausedRoom: async () => undefined, findAgents: async () => agents, options: { entryPath: "/tmp/m.js", name: "Ada", cwd: "/repo" }, spawnSession: () => child as never, checkLogin: async () => ({ login: plan, consented: true }), acceptPlan: async () => undefined, onAlert: () => undefined, now: () => 1_000_000 }));
   Object.defineProperties(instance.stdout, { columns: { value: columns, configurable: true }, rows: { value: rows, configurable: true } });
   instance.stdout.emit("resize");
   return { child, instance };
@@ -40,8 +40,11 @@ const save = (name: string, frame: string | undefined) => { mkdirSync(out, { rec
 const pause = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 
 async function hosted(columns: number, rows: number) {
+  const claudeOnly = launch(columns, rows, ["claude"]).instance;
   const { child, instance } = launch(columns, rows);
   await pause(300);
+  save(`launcher-claude-only-${columns}`, claudeOnly.lastFrame());
+  claudeOnly.cleanup();
   save(`launcher-${columns}`, instance.lastFrame());
   instance.stdin.write("2");
   await pause(300);

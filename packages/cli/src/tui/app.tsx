@@ -5,7 +5,7 @@ import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion }
 import { append, approvalModeLabel, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
-import { CheckingLogin, ConversationPicker, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindPausedRoom, defaultListConversations, launcherChoices, type AcceptPlan, type CheckLogin, type FindPausedRoom, type ListConversations, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
+import { CheckingLogin, ConversationPicker, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindAgents, defaultFindPausedRoom, defaultListConversations, initialChoice, launcherChoices, type AcceptPlan, type CheckLogin, type FindAgents, type FindPausedRoom, type ListConversations, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
 import type { RecentAgentConversation } from "../agent-session.js";
 import { LiveTools, PlanList, WorkingLine } from "./live.js";
 import { defaultSpawn, useRoomSession, type InteractiveCliOptions, type SpawnSession } from "./session-process.js";
@@ -51,6 +51,7 @@ export function InteractiveCli({
   checkLogin = defaultCheckLogin,
   acceptPlan = defaultAcceptPlan,
   findPausedRoom = defaultFindPausedRoom,
+  findAgents = defaultFindAgents,
   listConversations = defaultListConversations,
   onAlert = terminalAlert,
   onExit,
@@ -64,6 +65,8 @@ export function InteractiveCli({
   acceptPlan?: AcceptPlan;
   /** The paused room this checkout could resume, offered first on the launcher. */
   findPausedRoom?: FindPausedRoom;
+  /** The agents installed here: the launcher says which can't host. */
+  findAgents?: FindAgents;
   /** The conversations this checkout hosted before, offered to continue when hosting. */
   listConversations?: ListConversations;
   onAlert?: (alert: RoomAlert) => void;
@@ -79,13 +82,16 @@ export function InteractiveCli({
   /** The width the composer wraps its text at: a column of padding on each side, and "› ". */
   const composerColumns = width - 4;
   const [screen, setScreen] = useState<Screen>("launcher");
-  const [selected, setSelected] = useState(0);
+  /** The launcher's highlight once someone moved it; until then it is `initialChoice`. */
+  const [picked, setSelected] = useState<number | undefined>(undefined);
   /** What was typed or pasted on the join screen: a token, or a whole invite message. */
   const [token, setToken] = useState("");
   const [joinError, setJoinError] = useState<string | undefined>(undefined);
   const [pendingHost, setPendingHost] = useState<{ provider: AgentProvider; login?: AgentLogin; resume?: PausedRoom } | undefined>(undefined);
   const [paused, setPaused] = useState<PausedRoom | undefined>(undefined);
-  const choices = useMemo(() => launcherChoices(paused), [paused]);
+  const [agents, setAgents] = useState<readonly AgentProvider[] | undefined>(undefined);
+  const choices = useMemo(() => launcherChoices(paused, agents), [paused, agents]);
+  const selected = Math.min(picked ?? initialChoice(choices), choices.length - 1);
   const [consentChoice, setConsentChoice] = useState(1);
   /** The earlier conversations offered before hosting, and which is picked (0: a new one). */
   const [conversations, setConversations] = useState<RecentAgentConversation[]>([]);
@@ -213,6 +219,10 @@ export function InteractiveCli({
     findPausedRoom(options.cwd ?? process.cwd()).then((room) => { if (room) { setPaused(room); setSelected(0); } }, () => undefined);
   }, []);
   useEffect(() => {
+    // Looked up each time the menu shows, so an agent installed meanwhile counts.
+    if (screen === "launcher") findAgents().then(setAgents, () => undefined);
+  }, [screen]);
+  useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 2_500);
     return () => clearTimeout(timer);
@@ -239,6 +249,11 @@ export function InteractiveCli({
         offerConversations(choice, login, resume);
       }
     }, (error: unknown) => {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+        setLauncherNotice(`${provider === "claude" ? "Claude Code" : "Codex"} isn't installed, or isn't on your PATH. Install it and sign in, then try again.`);
+        setScreen("launcher");
+        return;
+      }
       // Codex can run on a custom model provider that its login status does not know about.
       if (provider === "codex") { offerConversations(choice, undefined, resume); return; }
       setLauncherNotice(`Could not check how ${name} is signed in: ${error instanceof Error ? error.message : String(error)}`);
@@ -525,8 +540,9 @@ export function InteractiveCli({
   });
 
   const handleLauncherKey = (input: string, key: Key): void => {
-    if (key.upArrow) setSelected((current) => (current + choices.length - 1) % choices.length);
-    else if (key.downArrow) setSelected((current) => (current + 1) % choices.length);
+    const move = (by: number): void => setSelected((current) => ((current ?? selected) + by + choices.length) % choices.length);
+    if (key.upArrow) move(-1);
+    else if (key.downArrow) move(1);
     else if (input === "q" || key.escape || (key.ctrl && input === "c")) exit();
     else if ((/^[1-9]$/.test(input) && Number(input) <= choices.length) || key.return) {
       const index = key.return ? selected : Number(input) - 1;
@@ -762,7 +778,7 @@ export function InteractiveCli({
     else handleSessionKey(input, key);
   });
 
-  if (screen === "launcher") return <Launcher choices={choices} selected={Math.min(selected, choices.length - 1)} cwd={options.cwd} notice={launcherNotice} />;
+  if (screen === "launcher") return <Launcher choices={choices} selected={selected} cwd={options.cwd} notice={launcherNotice} />;
   if (screen === "checking") return <CheckingLogin provider={pendingHost?.provider ?? "codex"} cwd={options.cwd} />;
   if (screen === "consent" && pendingHost?.login) return <PlanConsent login={pendingHost.login} selected={consentChoice} cwd={options.cwd} />;
   if (screen === "conversation" && pendingHost) return <ConversationPicker provider={pendingHost.provider} conversations={conversations} selected={conversationChoice} cwd={options.cwd} now={now()} />;

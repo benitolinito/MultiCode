@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, AgentConfig, RoomParticipant, SessionStatusEvent } from "@multicode/protocol";
 import { createAgentAdapter } from "@multicode/agent-adapters";
-import { type AgentLaunchOptions, type LaunchNotices, adapterFor, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, chooseHostAgent, preflightAgentAuthentication, legacyModeNotice, mcpFilterCommand, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
+import { type AgentLaunchOptions, type LaunchNotices, adapterFor, installedAgents, agentConfigChanged, launchedClaudeSandbox, agentPolicyOptions, changeAgentMode, claudeSteering, claudeSteeringVariable, defaultAgentMode, denyUnsupportedStructuredInput, chooseHostAgent, preflightAgentAuthentication, legacyModeNotice, mcpFilterCommand, rememberAgentSession, resolveAgentMode, resolveExecutable, startAgentVersionWarning } from "./agent.js";
 import { type LastAgentSession, readLastAgentConversation } from "./agent-session.js";
 import { agentLogPath } from "./agent-log.js";
 import { codexSandboxCheck } from "./doctor.js";
@@ -556,6 +556,12 @@ describe("chooseHostAgent", () => {
     expect(await chooseHostAgent({}, await pathWith("codex"))).toBe("codex");
     expect(await chooseHostAgent({}, await pathWith("claude", "codex"))).toBe("codex");
     await expect(chooseHostAgent({}, await pathWith())).rejects.toThrow("Neither Codex nor Claude Code is installed.");
+  });
+
+  it("lists every agent installed, Codex first", async () => {
+    expect(await installedAgents(await pathWith("claude", "codex"))).toEqual(["codex", "claude"]);
+    expect(await installedAgents(await pathWith("claude"))).toEqual(["claude"]);
+    expect(await installedAgents(await pathWith())).toEqual([]);
   });
 
   it("is the one named, installed or not, and Codex for an executable alone", async () => {

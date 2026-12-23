@@ -45,7 +45,8 @@ ANTHROPIC_API_KEY=... multicode doctor --agent claude
 `multicode doctor --no-repository` is for a folder you do not trust. It skips the repository and Codex sandbox checks, which read the current folder (`git status` there would run any filter programs that folder's own `.git` config names), and runs Git and the agent's version and sign-in checks from your home directory instead.
 
 Run `multicode` with no arguments to open the interactive terminal UI. Use the
-launcher to host with Codex or Claude, or paste a room token to join. If this checkout
+launcher to host with Codex or Claude, or paste a room token to join. It starts on the
+agent you have installed, and marks one that isn't. If this checkout
 hosted that agent before, the launcher then offers its recent conversations to continue,
 newest first, or a new one. Inside a room,
 everyone's prompts are labelled with who sent them, the agent's replies render as

@@ -69,6 +69,15 @@ export async function resolveExecutable(command: string, environment: NodeJS.Pro
   return command;
 }
 
+/** The agents installed here, Codex first: those whose executable is a file, found on PATH or named in the environment. */
+export async function installedAgents(environment: NodeJS.ProcessEnv = process.env): Promise<AgentProvider[]> {
+  const found = await Promise.all((["codex", "claude"] as const).map(async (provider) => {
+    const executable = await resolveExecutable(agentExecutable(provider), environment);
+    return path.isAbsolute(executable) && await access(executable).then(() => true, () => false) ? [provider] : [];
+  }));
+  return found.flat();
+}
+
 /**
  * The agent a new room runs: the one asked for, or else the one installed, Codex if both are. An `agentExecutable` alone means
  * Codex. Neither being installed is an error here, before a room is opened for an agent that can't start.
@@ -76,10 +85,8 @@ export async function resolveExecutable(command: string, environment: NodeJS.Pro
 export async function chooseHostAgent(requested: { agent?: string | undefined; agentExecutable?: string | undefined }, environment: NodeJS.ProcessEnv = process.env): Promise<AgentProvider> {
   if (requested.agent !== undefined) return agentProvider(requested.agent);
   if (requested.agentExecutable?.trim()) return "codex";
-  for (const provider of ["codex", "claude"] as const) {
-    const executable = await resolveExecutable(agentExecutable(provider), environment);
-    if (path.isAbsolute(executable) && await access(executable).then(() => true, () => false)) return provider;
-  }
+  const [installed] = await installedAgents(environment);
+  if (installed) return installed;
   throw new Error("Neither Codex nor Claude Code is installed. Install one and sign in, or pass --agent and --agent-executable <path>.");
 }
 

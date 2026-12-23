@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text, useWindowSize } from "ink";
 import type { AgentLogin, AgentProvider } from "@multicode/protocol";
-import { agentExecutable } from "../agent.js";
+import { agentExecutable, installedAgents } from "../agent.js";
 import { RoomStateStore } from "../room/room-state.js";
 import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "../agent-login.js";
 import { conversationAge, listAgentConversations, type RecentAgentConversation } from "../agent-session.js";
@@ -26,6 +26,10 @@ export const defaultFindPausedRoom: FindPausedRoom = async (cwd) => {
   return loaded.status === "ok" ? { code: loaded.room.code, provider: loaded.room.agent.provider, local: loaded.room.transport.kind === "local" } : undefined;
 };
 
+/** The agents installed on this computer; the launcher marks the others, and starts on one that can host. */
+export type FindAgents = () => Promise<readonly AgentProvider[]>;
+export const defaultFindAgents: FindAgents = () => installedAgents();
+
 /** How the host's agent is signed in, and whether they already agreed to share a plan. */
 export type CheckLogin = (provider: AgentProvider) => Promise<{ login: AgentLogin; consented: boolean }>;
 export type AcceptPlan = (provider: AgentProvider) => Promise<void>;
@@ -40,20 +44,29 @@ export const defaultAcceptPlan: AcceptPlan = (provider) => rememberPlanConsent(p
 export type ListConversations = (provider: AgentProvider, cwd: string) => Promise<RecentAgentConversation[]>;
 export const defaultListConversations: ListConversations = (provider, cwd) => listAgentConversations(provider, cwd);
 
-export interface Choice { value: SessionChoice; title: string; description: string }
+export interface Choice { value: SessionChoice; title: string; description: string; /** Its agent isn't installed here. */ missing?: boolean }
 
 /**
  * The launcher's choices. With a paused room here, resuming it comes first, and hosting says it ends that room: a new
- * room in this checkout replaces the paused one, whose participants are told it ended.
+ * room in this checkout replaces the paused one, whose participants are told it ended. An agent not in `installed` keeps
+ * its place, so the numbers never change, and says so (`installed` is undefined until it is known).
  */
-export function launcherChoices(paused?: PausedRoom): Choice[] {
+export function launcherChoices(paused?: PausedRoom, installed?: readonly AgentProvider[]): Choice[] {
   const ends = paused ? `Ends paused room ${paused.code}` : undefined;
+  const missing = (provider: AgentProvider): boolean => installed !== undefined && !installed.includes(provider);
+  const host = (provider: AgentProvider, description: string): Pick<Choice, "description" | "missing"> => missing(provider) ? { description: "Not installed", missing: true } : { description: ends ?? description };
+  const pausedName = paused?.provider === "claude" ? "Claude" : "Codex";
   return [
-    ...(paused ? [{ value: "resume" as const, title: `Resume room ${paused.code}`, description: `Carry on with ${paused.provider === "claude" ? "Claude" : "Codex"} and the same invite` }] : []),
-    { value: "host-codex", title: "Host with Codex", description: ends ?? "Share a session in this repo" },
-    { value: "host-claude", title: "Host with Claude", description: ends ?? "Share a Claude Code session" },
+    ...(paused ? [{ value: "resume" as const, title: `Resume room ${paused.code}`, ...(missing(paused.provider) ? { description: `${pausedName} isn’t installed`, missing: true } : { description: `Carry on with ${pausedName} and the same invite` }) }] : []),
+    { value: "host-codex", title: "Host with Codex", ...host("codex", "Share a session in this repo") },
+    { value: "host-claude", title: "Host with Claude", ...host("claude", "Share a Claude Code session") },
     { value: "join", title: "Join a room", description: "Paste a teammate’s invite" },
   ];
+}
+
+/** What the menu starts on: resuming a paused room, never a host that would end it; else the first choice that can work here. */
+export function initialChoice(choices: readonly Choice[]): number {
+  return choices[0]?.value === "resume" ? 0 : Math.max(0, choices.findIndex((choice) => !choice.missing));
 }
 
 export function Launcher({ choices, selected, cwd, notice }: { choices: Choice[]; selected: number; cwd?: string | undefined; notice?: string | undefined }): React.JSX.Element {
@@ -70,8 +83,8 @@ export function Launcher({ choices, selected, cwd, notice }: { choices: Choice[]
           return (
             <Text key={choice.value}>
               <Text color={accent}>{active ? "❯ " : "  "}</Text>
-              <Text {...(active ? { color: accent } : {})} bold={active}>{index + 1}. {choice.title.padEnd(titleWidth)}</Text>
-              {columns >= menuWidth ? <Text dimColor>   {choice.description}</Text> : null}
+              <Text {...(active ? { color: accent } : {})} bold={active} dimColor={Boolean(choice.missing) && !active}>{index + 1}. {choice.title.padEnd(titleWidth)}</Text>
+              {columns >= menuWidth || (choice.missing && columns >= titleWidth + 10 + choice.description.length) ? <Text dimColor>   {choice.description}</Text> : null}
             </Text>
           );
         })}

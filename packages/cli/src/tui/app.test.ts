@@ -32,6 +32,7 @@ vi.mock("../agent-session.js", async (original) => ({ ...await original<typeof i
 
 /** No paused room: tests never read the real ~/.multicode. */
 const noPausedRoom = async () => undefined;
+const bothAgents = async () => ["codex", "claude"] as const;
 
 const apiKey: AgentLogin = { provider: "claude", kind: "api-key", label: "Anthropic API key", claudeAuth: "api-key" };
 const maxPlan: AgentLogin = { provider: "claude", kind: "plan", label: "Claude Max plan", claudeAuth: "subscription" };
@@ -48,7 +49,7 @@ function launch(login: AgentLogin, consented = false, extra: Partial<React.Compo
   const acceptPlan = vi.fn(async () => undefined);
   const alerts: RoomAlert[] = [];
   const clock = fakeClock();
-  const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert), now: clock.now, ...extra }));
+  const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert), now: clock.now, ...extra }));
   return { child, spawnSession, acceptPlan, alerts, instance, clock };
 }
 
@@ -77,7 +78,7 @@ function resize(instance: ReturnType<typeof render>, columns: number, rows = 24)
 
 describe("InteractiveCli", () => {
   it("renders the launcher", () => {
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => new FakeSessionProcess() }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => new FakeSessionProcess() }));
     const frame = instance.lastFrame();
     expect(frame).toContain("MultiCode");
     expect(frame).toContain("1. Host with Codex");
@@ -230,7 +231,7 @@ describe("InteractiveCli", () => {
 
   it("tells a guest the agent stopped and leaves the next step to the host", async () => {
     const child = new FakeSessionProcess();
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or token"));
     instance.stdin.write("ABCDE-FGHIJ.secret");
@@ -461,7 +462,7 @@ describe("InteractiveCli", () => {
 
   it("arms an approval only once this user can decide it, not when it first showed", async () => {
     const child = new FakeSessionProcess(), clock = fakeClock();
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
     const lines: string[] = [];
     child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
     instance.stdin.write("3");
@@ -570,7 +571,7 @@ describe("InteractiveCli", () => {
 
   it("asks twice before allowing a request a participant hasn't seen all of, and tells the host so", async () => {
     const child = new FakeSessionProcess(), clock = fakeClock();
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
     const lines: string[] = [];
     child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
     instance.stdin.write("3");
@@ -808,7 +809,7 @@ describe("InteractiveCli", () => {
 
   it("offers a reviewer /undo, and sends it for the turn the host names", async () => {
     const child = new FakeSessionProcess();
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
     const lines: string[] = [];
     child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
     instance.stdin.write("3");
@@ -866,7 +867,7 @@ describe("InteractiveCli", () => {
   it("refuses to paste an image for a host that can't take images, or one too large to send", async () => {
     const child = new FakeSessionProcess();
     const big = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200_000)]);
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, readClipboardImage: async () => big, shrinkImage: null }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, readClipboardImage: async () => big, shrinkImage: null }));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.secret");
@@ -1090,7 +1091,7 @@ describe("InteractiveCli", () => {
   it("masks a pasted join token and passes the complete token to the session in its environment, not its command line", async () => {
     const child = new FakeSessionProcess();
     const spawnSession = vi.fn(() => child);
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.super-secret-room-key");
@@ -1188,7 +1189,7 @@ describe("InteractiveCli", () => {
   it("takes a whole pasted invite message and joins with only its token", async () => {
     const child = new FakeSessionProcess();
     const spawnSession = vi.fn(() => child);
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
     const token = `K7MNP-4XQ2R.${"s".repeat(43)}`;
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
@@ -1203,7 +1204,7 @@ describe("InteractiveCli", () => {
 
   it("says when pasted text holds no room token, and stays on the join screen", async () => {
     const spawnSession = vi.fn(() => new FakeSessionProcess());
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession }));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("\u001B[200~Join my MultiCode room.\nRoom token (keep it private):\u001B[201~");
@@ -1214,11 +1215,55 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("starts on the agent that is installed, and says which isn't, with the numbers unchanged", async () => {
+    const { instance, spawnSession } = launch(apiKey, false, { findAgents: async () => ["claude"] });
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/ {2}1\. Host with Codex {4}Not installed/));
+    expect(instance.lastFrame()).toContain("❯ 2. Host with Claude");
+    // Still said in a pane too narrow for what the other choices do.
+    resize(instance, 44);
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("Claude Code session"));
+    expect(instance.lastFrame()).toContain("Not installed");
+    expect(instance.lastFrame()?.split("\n").every((line) => stringWidth(line) <= 44)).toBe(true);
+    // The arrows go on from where the highlight is.
+    instance.stdin.write("\u001b[B");
+    await waitFor(() => expect(instance.lastFrame()).toContain("❯ 3. Join a room"));
+    instance.stdin.write("\u001b[A");
+    await waitFor(() => expect(instance.lastFrame()).toContain("❯ 2. Host with Claude"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
+    instance.cleanup();
+  });
+
+  it("starts on joining with no agent installed, and on a paused room whatever is", async () => {
+    const none = launch(apiKey, false, { findAgents: async () => [] });
+    await waitFor(() => expect(none.instance.lastFrame()).toContain("❯ 3. Join a room"));
+    none.instance.cleanup();
+    // Enter on "Host with Claude" would end the paused room.
+    const paused = launch(apiKey, false, { findAgents: async () => ["claude"], findPausedRoom: async () => ({ code: "PAUSE-ROOM1", provider: "codex" as const, local: false }) });
+    await waitFor(() => expect(paused.instance.lastFrame()).toMatch(/❯ 1\. Resume room PAUSE-ROOM1 {3}Codex isn’t installed/));
+    expect(paused.instance.lastFrame()).toMatch(/3\. Host with Claude .*Ends paused room PAUSE-ROOM1/);
+    paused.instance.cleanup();
+  });
+
+  it.each([["1", "Codex"], ["2", "Claude Code"]])("says a missing agent isn't installed when %s picks it, without opening a room, and looks again", async (digit, name) => {
+    let installed: Array<"codex" | "claude"> = [];
+    const checkLogin = async () => { throw Object.assign(new Error("Could not run it (ENOENT). Install it or pass --agent-executable."), { code: "ENOENT" }); };
+    const { instance, spawnSession } = launch(apiKey, false, { findAgents: async () => installed, checkLogin });
+    await waitFor(() => expect(instance.lastFrame()?.match(/Not installed/g)).toHaveLength(2));
+    installed = ["codex", "claude"];
+    instance.stdin.write(digit);
+    await waitFor(() => expect(instance.lastFrame()).toContain(`${name} isn't installed, or isn't on your PATH.`));
+    expect(instance.lastFrame()).not.toContain("--agent-executable");
+    expect(spawnSession).not.toHaveBeenCalled();
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("Not installed"));
+    instance.cleanup();
+  });
+
   it("offers this checkout's paused room first, resumes it with --resume, and says hosting would end it", async () => {
     const child = new FakeSessionProcess();
     const spawnSession = vi.fn(() => child);
     const findPausedRoom = async () => ({ code: "PAUSE-ROOM1", provider: "claude" as const, local: false });
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login: apiKey, consented: false }) }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login: apiKey, consented: false }) }));
     await waitFor(() => expect(instance.lastFrame()).toContain("❯ 1. Resume room PAUSE-ROOM1"));
     expect(instance.lastFrame()).toContain("2. Host with Codex");
     expect(instance.lastFrame()).toContain("Ends paused room PAUSE-ROOM1");
@@ -1268,7 +1313,7 @@ describe("InteractiveCli", () => {
 
   it("goes back to the join screen with the reason when a join never gets in, keeping the invite", async () => {
     const child = new FakeSessionProcess();
-    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
+    const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.secret");
