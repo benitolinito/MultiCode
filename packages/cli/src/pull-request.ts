@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffArgs, git as workspaceGit, hardenedGitEnv } from "@multicode/workspace";
-import type { PullRequestPreview, PullRequestResult } from "@multicode/protocol";
+import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, git as workspaceGit, hardenedGitEnv, listForMessage } from "@multicode/workspace";
+import { mayLeaveHost, type PullRequestPreview, type PullRequestResult } from "@multicode/protocol";
 import { programPath } from "@multicode/protocol/windows-command";
 import type { GitAuthor, PromptRecord } from "./room/room-host.js";
 
@@ -108,9 +108,10 @@ export function compareUrl(remoteUrl: string, base: string, branch: string): str
 
 async function remoteAndBase(cwd: string): Promise<{ remote: string; base: string }> {
   const upstream = await gitOptional(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
-  const slash = upstream.indexOf("/");
-  if (slash > 0) return { remote: upstream.slice(0, slash), base: upstream.slice(slash + 1) };
   const remotes = (await gitOptional(cwd, ["remote"])).split("\n").map((line) => line.trim()).filter(Boolean);
+  // A branch can also track a local one, whose name may hold a slash too.
+  const tracked = remotes.find((name) => upstream.startsWith(`${name}/`));
+  if (tracked) return { remote: tracked, base: upstream.slice(tracked.length + 1) };
   const remote = remotes.includes("origin") ? "origin" : remotes[0];
   if (!remote) throw new Error("This repository has no remote to push the pull request branch to.");
   const remoteHead = await gitOptional(cwd, ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`]);
@@ -118,14 +119,35 @@ async function remoteAndBase(cwd: string): Promise<{ remote: string; base: strin
   return { remote, base };
 }
 
+/**
+ * What the pull request holds besides its new commit: the commits on this branch that `base` does not have, made by
+ * the host or by the agent during the room. `from` is the commit the two share. Without a copy of the remote branch to
+ * compare with, only uncommitted changes count.
+ */
+async function earlierCommits(root: string, head: string, remote: string, base: string): Promise<{ from: string; subjects: string[]; sensitive: string[] }> {
+  const remoteBranch = `refs/remotes/${remote}/${base}`;
+  const from = await gitOptional(root, ["merge-base", head, remoteBranch]);
+  if (!from) return { from: head, subjects: [], sensitive: [] };
+  const range = `${remoteBranch}..${head}`;
+  const subjects = (await git(root, ["log", "--format=%s", range])).split("\n").filter(Boolean);
+  // Every file any of them touched, not only what is left at the end: a pull request publishes each commit.
+  const files = (await gitRaw(root, ["log", "-c", "--no-renames", "--format=", "--name-only", "-z", range], { maxBuffer: 256 * 1024 * 1024 })).split("\0").filter(Boolean);
+  return { from, subjects, sensitive: [...new Set(files)].filter((file) => !mayLeaveHost("pull-request", file, { sharedSensitive: new Set() })) };
+}
+
 /** Prepare the exact filtered tree and text without making a commit or contacting the remote. */
 async function preparePullRequest(options: PullRequestOptions) {
   const root = await git(options.cwd, ["rev-parse", "--show-toplevel"]);
   const head = await git(root, ["rev-parse", "HEAD"]);
+  const { remote, base } = await remoteAndBase(root);
+  const { from, subjects, sensitive } = await earlierCommits(root, head, remote, base);
   // The same egress filter as room checkpoints, but a pull request never takes a sensitive file, consented or not.
-  const filter = egressTreeFilter({ point: "pull-request", consent: { sharedSensitive: new Set() }, reference: head });
+  const filter = egressTreeFilter({ point: "pull-request", consent: { sharedSensitive: new Set() }, reference: from });
   const tree = await filter(root, await captureWorkspaceTree(root));
-  const numstat = await git(root, gitDiffArgs(["--numstat", head, tree]));
+  // Commits already made go along as they are, unless one holds a sensitive file: then one commit takes their place.
+  const parent = sensitive.length ? from : head;
+  const committed = tree === await git(root, ["rev-parse", `${parent}^{tree}`]);
+  const numstat = await git(root, gitDiffArgs(["--numstat", from, tree]));
   const stats = { files: 0, additions: 0, deletions: 0 };
   for (const line of numstat.split("\n").filter(Boolean)) {
     const [added, deleted] = line.split("\t");
@@ -140,25 +162,28 @@ async function preparePullRequest(options: PullRequestOptions) {
   const selfEmail = await gitOptional(root, ["config", "user.email"]);
   const trailers = coAuthors(options.prompts, selfEmail ? { name: "", email: selfEmail } : undefined).map((author) => `Co-authored-by: ${author.name} <${author.email}>`);
   const message = [title, `Prompts by ${promptNames(options.prompts).join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
-  const { remote, base } = await remoteAndBase(root);
+  const count = subjects.length === 1 ? "1 commit" : `${subjects.length} commits`;
+  const note = sensitive.length
+    ? `${count} on this branch become one here, because a pull request leaves out ${listForMessage(sensitive)}. Your own branch keeps them.`
+    : subjects.length ? `Includes ${count} already on this branch:\n${[...subjects.slice(0, 10).map((subject) => `- ${oneLine(subject, 100)}`), ...(subjects.length > 10 ? [`- and ${subjects.length - 10} more`] : [])].join("\n")}` : undefined;
   const remoteUrl = await gitOptional(root, ["remote", "get-url", remote]);
-  const commitMessage = message.join("\n\n");
-  const previewId = createHash("sha256").update(JSON.stringify([head, tree, remote, remoteUrl, base, commitMessage, body])).digest("hex");
-  return { root, head, tree, stats, message, remote, remoteUrl, preview: { title, body, commitMessage, base, previewId } };
+  const commitMessage = committed ? "" : message.join("\n\n");
+  const previewId = createHash("sha256").update(JSON.stringify([head, parent, tree, remote, remoteUrl, base, commitMessage, body])).digest("hex");
+  return { root, parent, tree, committed, stats, message, remote, remoteUrl, preview: { title, body, commitMessage, base, previewId, ...(note ? { note } : {}) } };
 }
 
 export async function previewPullRequest(options: PullRequestOptions): Promise<PullRequestPreview> {
   return (await preparePullRequest(options)).preview;
 }
 
-/** Commit on a new branch, leaving the host's checkout, index and current branch alone. */
+/** Commit on a new branch, or put it at the commits already made when nothing is left to commit, leaving the host's checkout, index and current branch alone. */
 export async function openPullRequest(options: PullRequestOptions): Promise<PullRequestResult> {
-  const { root, head, tree, stats, message, remote, remoteUrl, preview } = await preparePullRequest(options);
+  const { root, parent, tree, committed, stats, message, remote, remoteUrl, preview } = await preparePullRequest(options);
   const { title, body, base } = preview;
   if (options.previewId !== undefined && options.previewId !== preview.previewId) {
     throw new Error("The pull request changed after preview. Review it again before publishing.");
   }
-  const commit = await git(root, ["commit-tree", tree, "-p", head, ...message.flatMap((paragraph) => ["-m", paragraph])]).catch((error: Error) => {
+  const commit = committed ? parent : await git(root, ["commit-tree", tree, "-p", parent, ...message.flatMap((paragraph) => ["-m", paragraph])]).catch((error: Error) => {
     throw new Error(/user\.(email|name)|identity/i.test(error.message) ? "Set your git name and email (git config user.name / user.email) before opening a pull request." : error.message);
   });
 

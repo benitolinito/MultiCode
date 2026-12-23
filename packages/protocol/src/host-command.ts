@@ -138,9 +138,12 @@ export interface SessionGrant { command: string; cwd?: string; actorName: string
 export interface PullRequestPreview {
   title: string;
   body: string;
+  /** Empty when the changes are all in commits already made. */
   commitMessage: string;
   base: string;
   previewId: string;
+  /** What becomes of the commits already on the host's branch; hosts before it omit it. */
+  note?: string;
 }
 
 export interface PullRequestResult {

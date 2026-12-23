@@ -154,6 +154,71 @@ describe("pull requests from a room", () => {
     expect(await git(remote, "log", "-1", "--format=%(trailers)", result.branch)).toBe("");
   });
 
+  /** What the pull request's branch adds to main on the remote: each commit's subject, then the files it changes. */
+  const pushed = async (remote: string, branch: string) => (await git(remote, "log", "--reverse", "--format=* %s", "--name-only", `main..${branch}`)).split("\n").filter(Boolean);
+
+  it("opens a pull request for work that is already committed", async () => {
+    const { work, remote } = await repository();
+    await writeFile(path.join(work, "math.js"), "export const add = (a, b) => a + b;\n");
+    await git(work, "commit", "-qam", "Add instead of subtracting");
+    vi.stubEnv("PATH", await pathWithGitOnly());
+
+    const preview = await previewPullRequest({ cwd: work, prompts });
+    expect(preview.body).toContain("1 file changed, +1 −1");
+    expect(preview.note).toBe("Includes 1 commit already on this branch:\n- Add instead of subtracting");
+    // No new commit, so no message for one.
+    expect(preview.commitMessage).toBe("");
+    const result = await openPullRequest({ cwd: work, prompts, previewId: preview.previewId });
+    expect(await git(remote, "rev-parse", result.branch)).toBe(await git(work, "rev-parse", "HEAD"));
+  });
+
+  it("counts and previews the unpushed commits that go along with uncommitted changes", async () => {
+    const { work, remote } = await repository();
+    await writeFile(path.join(work, "a.js"), "1\n2\n");
+    await git(work, "add", "-A");
+    await git(work, "commit", "-qm", "Add a");
+    await writeFile(path.join(work, "b.js"), "1\n");
+    vi.stubEnv("PATH", await pathWithGitOnly());
+
+    const preview = await previewPullRequest({ cwd: work, prompts });
+    expect(preview.body).toContain("2 files changed, +3 −0");
+    expect(preview.note).toBe("Includes 1 commit already on this branch:\n- Add a");
+    const result = await openPullRequest({ cwd: work, prompts, previewId: preview.previewId });
+    expect(result).toMatchObject({ files: 2, additions: 3, deletions: 0 });
+    expect(await pushed(remote, result.branch)).toEqual(["* Add a", "a.js", "* Fix the add function", "b.js"]);
+  });
+
+  it("never publishes a sensitive file from an unpushed commit, even one a later commit removed", async () => {
+    const { work, remote } = await repository();
+    await writeFile(path.join(work, "a.js"), "1\n");
+    await writeFile(path.join(work, ".env"), "SECRET=1\n");
+    await git(work, "add", "-A");
+    await git(work, "commit", "-qm", "Add a and .env");
+    await git(work, "rm", "-q", "--cached", ".env");
+    await git(work, "commit", "-qm", "Drop .env");
+    const head = await git(work, "rev-parse", "HEAD");
+    vi.stubEnv("PATH", await pathWithGitOnly());
+
+    const preview = await previewPullRequest({ cwd: work, prompts });
+    expect(preview.note).toBe("2 commits on this branch become one here, because a pull request leaves out .env. Your own branch keeps them.");
+    expect(preview.commitMessage).toContain("Fix the add function");
+    const result = await openPullRequest({ cwd: work, prompts, previewId: preview.previewId });
+    expect(await pushed(remote, result.branch)).toEqual(["* Fix the add function", "a.js"]);
+    expect(await git(remote, "log", "--all", "--format=%s", "--", ".env")).toBe("");
+    expect(await git(work, "rev-parse", "HEAD")).toBe(head);
+    expect(await readFile(path.join(work, ".env"), "utf8")).toBe("SECRET=1\n");
+  });
+
+  it("proposes to the remote's branch when the current one tracks a local branch with a slash in its name", async () => {
+    const { work } = await repository();
+    await git(work, "branch", "feature/base");
+    await git(work, "checkout", "-q", "--track", "-b", "topic", "feature/base");
+    await writeFile(path.join(work, "a.js"), "1\n");
+    expect((await previewPullRequest({ cwd: work, prompts })).base).toBe("topic");
+    await git(work, "remote", "set-head", "origin", "main");
+    expect((await previewPullRequest({ cwd: work, prompts })).base).toBe("main");
+  });
+
   it("refuses when there is nothing to propose", async () => {
     const { work } = await repository();
     await writeFile(path.join(work, ".env"), "SECRET=1\n");

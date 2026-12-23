@@ -209,12 +209,13 @@ export const hiddenCharactersWarning = "This request contains invisible or direc
 export const pullRequestHiddenCharactersWarning = "This pull request contains invisible or direction-changing characters: shown here as <U+…>, but published as written.";
 
 /**
- * A pull request preview's title, body and commit message, as the host checks them before pushing. Participants wrote
+ * A pull request preview's title, body, note and commit message, as the host checks them before pushing. Participants wrote
  * much of that text (prompts, names), so hidden characters are spelled out as in an approval's prose, under a warning.
  */
-export function pullRequestPreviewDetail(preview: { title: string; body: string; commitMessage: string }): string {
+export function pullRequestPreviewDetail(preview: { title: string; body: string; commitMessage: string; note?: string }): string {
   let hidden = false;
-  const detail = revealed(`${preview.title}\n\n${preview.body}\n\nCommit message\n\n${preview.commitMessage}`, () => { hidden = true; }, true) as string;
+  const detail = revealed([preview.title, preview.body, ...(preview.note ? [preview.note] : []),
+    ...(preview.commitMessage ? ["Commit message", preview.commitMessage] : [])].join("\n\n"), () => { hidden = true; }, true) as string;
   return hidden ? `${pullRequestHiddenCharactersWarning}\n\n${detail}` : detail;
 }
 

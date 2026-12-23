@@ -2,6 +2,11 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Opening a pull request works when the agent has already committed its changes. It said there were no changes to propose.
+- Security: a pull request no longer takes along a sensitive file, such as `.env`, from a commit you haven't pushed yet. Such commits are combined into one without the file. The preview now lists the commits that go along and counts their changes; it counted only what wasn't committed.
+
 ## 0.7.5
 
 - The chat fits a narrow sidebar. Below about 260 pixels the agent's name stood on its side, one letter per line, and the model ran into the cost. Now the header stays one line, the people in the room fold into a count, and a queued prompt's text gets the room its author's name took.

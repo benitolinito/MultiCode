@@ -214,6 +214,11 @@ describe("pullRequestPreviewDetail", () => {
     expect(pullRequestPreviewDetail({ ...preview, title: "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645" })).not.toContain(pullRequestHiddenCharactersWarning);
   });
 
+  it("says what becomes of commits already made, and leaves out the commit message when there is no new commit", () => {
+    expect(pullRequestPreviewDetail({ title: "Fix", body: "B", commitMessage: "", note: "Includes 1 commit already on this branch:\n- Fix it" }))
+      .toBe("Fix\n\nB\n\nIncludes 1 commit already on this branch:\n- Fix it");
+  });
+
   it("spells out hidden characters a participant wrote, in any part, under a warning", () => {
     const detail = pullRequestPreviewDetail({
       title: "Fix \u202eparser",
