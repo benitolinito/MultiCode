@@ -110,4 +110,18 @@ describe("verticalCursor", () => {
     expect(verticalCursor(at("abc\nde", 1), -1)).toBeUndefined();
     expect(verticalCursor(at("abc\nde", 5), 1)).toBeUndefined();
   });
+
+  it("moves between the rows a long line wraps to, as shown", () => {
+    // "aaa bbb " / "ccc ddd " / "ee", 8 columns wide.
+    const text = "aaa bbb ccc ddd ee";
+    expect(verticalCursor(at(text, 17), -1, 8)).toBe(9);
+    expect(verticalCursor(at(text, 9), -1, 8)).toBe(1);
+    expect(verticalCursor(at(text, 1), -1, 8)).toBeUndefined();
+    // The end of a wrapped row is its last character: one further is the next row.
+    expect(verticalCursor(at("aaaaaaaabbbbbbbb", 16), -1, 8)).toBe(7);
+    expect(verticalCursor(at(text, 14), 1, 8)).toBe(18);
+    expect(verticalCursor(at(text, 17), 1, 8)).toBeUndefined();
+    // A wide character is never split.
+    expect(verticalCursor(at("🙂🙂🙂\nabc", 10), -1)).toBe(2);
+  });
 });

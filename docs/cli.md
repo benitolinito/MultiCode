@@ -68,7 +68,9 @@ cursor, Option+D the word after, Ctrl+U and Ctrl+K delete to the start or end of
 line (Cmd+Backspace sends Ctrl+U in most macOS terminals), and Ctrl+A and Ctrl+E (or
 Home and End) jump there. Hold Shift with any of those movements to select text;
 Backspace, typing or pasting then replaces the selection. Shift+Enter, or a `\`
-before Enter, starts a new line.
+before Enter, starts a new line. ↑ and ↓ move between the rows of your prompt, then
+through the ones you sent before; ↓ past the newest brings back what you were writing,
+and after Esc or Ctrl+C clears a prompt, ↑ does.
 
 Press Ctrl+V (Alt+V on Windows) to attach the image on the clipboard to your next
 prompt, as in Claude Code. It shows as `[Image #1]` above the prompt; Backspace in an

@@ -76,6 +76,8 @@ export function InteractiveCli({
 }): React.JSX.Element {
   const { exit } = useApp();
   const { columns: width, rows } = useWindowSize();
+  /** The width the composer wraps its text at: a column of padding on each side, and "› ". */
+  const composerColumns = width - 4;
   const [screen, setScreen] = useState<Screen>("launcher");
   const [selected, setSelected] = useState(0);
   /** What was typed or pasted on the join screen: a token, or a whole invite message. */
@@ -94,6 +96,8 @@ export function InteractiveCli({
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number | undefined>(undefined);
+  /** What was being written when ↑ first recalled a prompt: ↓ past the newest one brings it back. */
+  const unsent = useRef<Draft>(emptyDraft);
   const [suggestionIndex, setSuggestion] = useState(0);
   // Starts on Deny, so enter alone never allows.
   const [approvalChoice, setApprovalChoice] = useState(1);
@@ -146,14 +150,24 @@ export function InteractiveCli({
   const currentQuestion = pendingQuestion?.questions[question.index];
   const freeformAnswer = Boolean(canPrompt && currentQuestion && !currentQuestion.options.length);
   const commands = useMemo(() => availableCommands(session), [session.room.localRole, session.room.agentConfig, session.room.participants, session.room.selfId, session.room.hostFeatures, working]);
+  /** The draft is a recalled prompt, as it was sent; one edited since is a draft of its own. */
+  const recalled = historyIndex !== undefined && draft.text === history[historyIndex];
   // A command typed in full comes first, so Enter on /review runs the project's /review, not /reviewer-invite.
-  const matches = draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)).sort((a, b) => Number(b.name === draft.text) - Number(a.name === draft.text)) : [];
+  // A recalled one has no menu, which would take the ↑ that goes on to the prompt before it.
+  const matches = !recalled && draft.text.startsWith("/") && !/\s/.test(draft.text) ? commands.filter((command) => command.name.startsWith(draft.text)).sort((a, b) => Number(b.name === draft.text) - Number(a.name === draft.text)) : [];
   const suggestion = suggestionIndex < matches.length ? suggestionIndex : 0;
   const decisionOpen = Boolean((approval && canApprove) || (pendingQuestion && canPrompt && !freeformAnswer));
   // A plan can be sent back with changes only to a host that takes them; an older one would drop them and only decline.
   // Feedback is instructions to the agent, so it takes the prompter role too (the host refuses it otherwise).
   const offerChanges = Boolean(approval?.isPlan && canApprove && can(session.room, "prompter") && hostOffers(session.room, hostFeature.planFeedback));
   const writingChanges = Boolean(offerChanges && approval && changesFor === approval.requestId);
+
+  /** Adds texts to what ↑ recalls, the last one newest. */
+  const remember = (...texts: string[]): void => {
+    const kept = texts.filter(Boolean);
+    setHistory((current) => [...current.filter((entry) => !kept.includes(entry)), ...kept].slice(-100));
+    setHistoryIndex(undefined);
+  };
 
   // The host refused an answer from here (a host from 0.7.3 says which): it can be given again, and changes to a plan
   // go to the history (↑) rather than being lost. Before the decision renders, so it no longer shows "Sending…".
@@ -164,7 +178,7 @@ export function InteractiveCli({
     sentDecisions.current.delete(id);
     const changes = sentChanges.current.get(id);
     sentChanges.current.delete(id);
-    if (changes) { setHistory((current) => [...current.filter((entry) => entry !== changes), changes].slice(-100)); setNotice("The host didn't take your changes: ↑ brings them back."); }
+    if (changes) { remember(changes); setNotice("The host didn't take your changes: ↑ brings them back."); }
   }
 
   // Each approval, and each question of a request, starts fresh and arms its keys in the render where this user can first
@@ -182,7 +196,7 @@ export function InteractiveCli({
       setChangesFor(undefined);
       setDraft(stashedDraft.current);
       stashedDraft.current = emptyDraft;
-      if (written) { setHistory((current) => [...current.filter((entry) => entry !== written), written].slice(-100)); setNotice("The plan was settled before your changes were sent: ↑ brings them back."); }
+      if (written) { remember(written); setNotice("The plan was settled before your changes were sent: ↑ brings them back."); }
     }
   }
   useEffect(() => { setSuggestion(0); }, [draft.text]);
@@ -391,8 +405,8 @@ export function InteractiveCli({
     const text = draft.text.trim();
     if (!text) return;
     setDraft(emptyDraft);
-    setHistoryIndex(undefined);
-    setHistory((current) => [...current.filter((entry) => entry !== text), text].slice(-100));
+    // A recalled prompt sent in place of what was being written: that is kept too.
+    remember(...(recalled ? [unsent.current.text.trim()] : []), text);
     if (freeformAnswer && pendingQuestion && currentQuestion) { answerQuestion(pendingQuestion, { ...question.answers, [currentQuestion.id]: text }); return; }
     if (text.startsWith("/")) { runCommand(text); return; }
     if (!canPrompt) { setNotice("You're following this room without permission to prompt."); return; }
@@ -465,6 +479,27 @@ export function InteractiveCli({
     if (sentDecisions.current.has(`input:${pending.requestId}`)) return;
     sentDecisions.current.add(`input:${pending.requestId}`);
     send(`/answer ${pending.requestId} ${JSON.stringify(answers)}`);
+  };
+
+  /** ↑ (-1) to an earlier prompt, ↓ (1) back towards the text being written, which waits below the newest one. */
+  const recall = (direction: -1 | 1): void => {
+    if (!recalled) unsent.current = draft;
+    const next = ((draft.text ? historyIndex : undefined) ?? history.length) + direction;
+    if (next < 0 || next > history.length) return;
+    const text = history[next];
+    setHistoryIndex(text === undefined ? undefined : next);
+    setDraft(text === undefined ? unsent.current : { text, cursor: text.length });
+    // A recalled prompt was written before a free-form question showed, so answering with it takes a pause too.
+    if (freeformAnswer) draftStartedAt.current = Number.NEGATIVE_INFINITY;
+  };
+
+  /** Esc or Ctrl+C empties the prompt box; ↑ brings back what was being written, unless it is a command only begun. */
+  const clearDraft = (): void => {
+    const written = (recalled ? unsent.current : draft).text.trim();
+    if (written && !/^\/\S*$/.test(written)) { remember(written); setNotice("Cleared · ↑ brings it back"); }
+    else setHistoryIndex(undefined);
+    setDraft(emptyDraft);
+    setAttachments([]);
   };
 
   /** Applies an editing key to the render-time draft; true when the key was an editing key. */
@@ -565,19 +600,19 @@ export function InteractiveCli({
         back();
         return;
       }
-      if ((key.upArrow || key.downArrow) && draft.text.includes("\n")) {
-        const cursor = verticalCursor(draft, key.upArrow ? -1 : 1);
+      if (key.upArrow || key.downArrow) {
+        const cursor = verticalCursor(draft, key.upArrow ? -1 : 1, composerColumns);
         if (cursor !== undefined) setDraft({ text: draft.text, cursor });
         return;
       }
-      if (key.upArrow || key.downArrow || key.tab) return;
+      if (key.tab) return;
       applyDraftKey(input, key);
       return;
     }
 
     if (key.ctrl && input === "c") {
       if (picker && !decisionOpen) { setPicker(undefined); return; }
-      if (draft.text || attachments.length) { setDraft(emptyDraft); setAttachments([]); return; }
+      if (draft.text || attachments.length) { clearDraft(); return; }
       if (Date.now() - leaveArmedAt.current < confirmMs) { leave(); return; }
       leaveArmedAt.current = Date.now();
       const again = `Press Ctrl+C again to ${hosting ? "end the room for everyone" : "leave the room"}.`;
@@ -671,7 +706,7 @@ export function InteractiveCli({
     if (input === "v" && (key.ctrl || (key.meta && process.platform === "win32"))) { pasteImage(); return; }
 
     if (key.escape) {
-      if (draft.text || attachments.length) { setDraft(emptyDraft); setAttachments([]); return; }
+      if (draft.text || attachments.length) { clearDraft(); return; }
       if (working && canPrompt) runCommand("/stop");
       return;
     }
@@ -704,23 +739,11 @@ export function InteractiveCli({
       return;
     }
 
-    // In a draft of several lines, ↑↓ move between its lines; past the first or last, a recalled prompt gives way to the next.
-    if ((key.upArrow || key.downArrow) && draft.text.includes("\n")) {
-      const cursor = verticalCursor(draft, key.upArrow ? -1 : 1);
-      if (cursor !== undefined) { setDraft({ text: draft.text, cursor }); return; }
-      // A draft being written stays: only one recalled from history gives way to the next.
-      if (historyIndex === undefined) return;
-    }
-
-    if ((key.upArrow || key.downArrow) && history.length) {
-      const index = key.upArrow
-        ? Math.max(0, (historyIndex ?? history.length) - 1)
-        : historyIndex === undefined ? undefined : historyIndex + 1 >= history.length ? undefined : historyIndex + 1;
-      setHistoryIndex(index);
-      // A recalled prompt was written before a free-form question showed, so answering with it takes a pause too.
-      if (freeformAnswer) draftStartedAt.current = Number.NEGATIVE_INFINITY;
-      const text = index === undefined ? "" : history[index] ?? "";
-      setDraft({ text, cursor: text.length });
+    // ↑↓ move between the rows of the draft; past the first or last, they go through the prompts sent before.
+    if (key.upArrow || key.downArrow) {
+      const direction = key.upArrow ? -1 : 1, cursor = verticalCursor(draft, direction, composerColumns);
+      if (cursor !== undefined) setDraft({ text: draft.text, cursor });
+      else recall(direction);
       return;
     }
 

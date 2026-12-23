@@ -1,6 +1,7 @@
 import React from "react";
 import { Box, Text, type Key } from "ink";
 import stringWidth from "string-width";
+import wrapAnsi from "wrap-ansi";
 import { describeSpend, formatCost, formatTokens, usageTotals } from "@multicode/protocol";
 import { canCompact, contextView, promptAllowance } from "@multicode/protocol/room-reducer";
 import { approvalModeLabel, effortLabel, oneLine, policyNotice, type SessionState, type SlashCommand } from "../session-model.js";
@@ -39,21 +40,37 @@ export function editDraft(draft: Draft, input: string, key: DraftKey): Draft | u
   return next.text === draft.text && next.cursor === draft.cursor && next.anchor === draft.anchor ? draft : next;
 }
 
+/** One row of the draft as the composer shows it. `wrapped`: the next row goes on with the same line. */
+interface DraftRow { start: number; end: number; wrapped: boolean }
+
+/** The rows the composer shows `text` on at `columns`: its lines, each wrapped as Ink wraps them. */
+function draftRows(text: string, columns: number): DraftRow[] {
+  let at = 0;
+  return text.split("\n").flatMap((line) => {
+    const wrapped = Number.isFinite(columns) && columns > 0 ? wrapAnsi(line, columns, { trim: false, hard: true }).split("\n") : [line];
+    // Wrapping only adds line breaks; if it changed the text too (it composes accents), its rows don't give positions in the line.
+    const parts = wrapped.join("") === line ? wrapped : [line];
+    const rows = parts.map((part, index) => { const start = at; at += part.length; return { start, end: at, wrapped: index < parts.length - 1 }; });
+    at += 1;
+    return rows;
+  });
+}
+
 /**
- * The cursor one line up (-1) or down (1) in a draft of several lines, at the same column or the line's end; undefined
- * on the first line going up or the last going down.
+ * The cursor one row up (-1) or down (1) in a draft shown on several rows, at the same column or the row's end;
+ * undefined on the first row going up or the last going down. `columns` is the width the composer wraps the text at.
  */
-export function verticalCursor({ text, cursor }: Draft, direction: -1 | 1): number | undefined {
-  const start = text.lastIndexOf("\n", cursor - 1) + 1, column = cursor - start;
-  if (direction < 0) {
-    if (start === 0) return undefined;
-    const previous = text.lastIndexOf("\n", start - 2) + 1;
-    return Math.min(previous + column, start - 1);
-  }
-  const end = text.indexOf("\n", cursor);
-  if (end === -1) return undefined;
-  const after = text.indexOf("\n", end + 1);
-  return Math.min(end + 1 + column, after === -1 ? text.length : after);
+export function verticalCursor({ text, cursor }: Draft, direction: -1 | 1, columns = Number.POSITIVE_INFINITY): number | undefined {
+  const rows = draftRows(text, columns);
+  const current = rows.filter((row) => row.start <= cursor).length - 1;
+  const from = rows[current], to = rows[current + direction];
+  if (!from || !to) return undefined;
+  const column = stringWidth(text.slice(from.start, cursor));
+  // The position after a wrapped row's last character is the start of the next row.
+  const last = to.wrapped ? previousCursor(text, to.end) : to.end;
+  let target = to.start;
+  while (target < last && stringWidth(text.slice(to.start, nextCursor(text, target))) <= column) target = nextCursor(text, target);
+  return target;
 }
 
 const isWordCharacter = (character: string | undefined): boolean => character !== undefined && /[\p{L}\p{N}_]/u.test(character);

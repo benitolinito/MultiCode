@@ -1102,6 +1102,89 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  describe("a draft not sent yet", () => {
+    const up = "\u001B[A", down = "\u001B[B", escape = "\u001B";
+    /** Presses `key`, then waits for the prompt box to show `text`. */
+    const press = async (instance: ReturnType<typeof render>, key: string, text: string) => {
+      instance.stdin.write(key);
+      await waitFor(() => expect(instance.lastFrame()).toContain(`› ${text}`));
+    };
+
+    it("waits below the prompts ↑ recalls, and ↓ never clears it", async () => {
+      const { instance, lines } = await startHost();
+      await press(instance, "first prompt", "first prompt");
+      instance.stdin.write("\r");
+      await waitFor(() => expect(lines).toEqual(["first prompt"]));
+      await press(instance, "half written", "half written");
+      instance.stdin.write(down);
+      await settle();
+      expect(instance.lastFrame()).toContain("› half written");
+      await press(instance, up, "first prompt");
+      // Nothing older: it stays.
+      await press(instance, up, "first prompt");
+      await press(instance, down, "half written");
+      // A recalled prompt that was edited is a draft too.
+      await press(instance, up, "first prompt");
+      await press(instance, ", edited", "first prompt, edited");
+      await press(instance, up, "first prompt, edited");
+      await press(instance, down, "first prompt, edited");
+      instance.cleanup();
+    });
+
+    it("comes back with ↑ after Esc or Ctrl+C cleared it, or another prompt was sent in its place", async () => {
+      const { instance, lines } = await startHost();
+      await press(instance, "cleared by escape", "cleared by escape");
+      await press(instance, escape, " Ask Claude");
+      await waitFor(() => expect(instance.lastFrame()).toContain("Cleared · ↑ brings it back"));
+      await press(instance, up, "cleared by escape");
+      await press(instance, " or not", "cleared by escape or not");
+      instance.stdin.write("\u0003");
+      await waitFor(() => expect(instance.lastFrame()).toMatch(/› +Ask Claude/));
+      await press(instance, up, "cleared by escape or not");
+      // A command only begun isn't worth recalling.
+      await press(instance, escape, " Ask Claude");
+      await press(instance, "/he", "/he");
+      await press(instance, escape, " Ask Claude");
+      await press(instance, "half written", "half written");
+      await press(instance, up, "cleared by escape or not");
+      instance.stdin.write("\r");
+      await waitFor(() => expect(lines).toEqual(["cleared by escape or not"]));
+      await press(instance, up, "cleared by escape or not");
+      await press(instance, up, "half written");
+      instance.cleanup();
+    });
+
+    it("goes on past a command ↑ recalled, without its menu taking the arrows", async () => {
+      const { instance, lines } = await startHost();
+      await press(instance, "earlier", "earlier");
+      instance.stdin.write("\r");
+      await waitFor(() => expect(lines).toEqual(["earlier"]));
+      await press(instance, "/usage", "/usage");
+      instance.stdin.write("\r");
+      await press(instance, "", " Ask Claude");
+      await press(instance, up, "/usage");
+      await press(instance, up, "earlier");
+      instance.cleanup();
+    });
+
+    it("moves between the rows of a long line before going to earlier prompts", async () => {
+      const { instance, lines } = await startHost();
+      resize(instance, 44);
+      await press(instance, "earlier", "earlier");
+      instance.stdin.write("\r");
+      await waitFor(() => expect(lines).toEqual(["earlier"]));
+      const long = "Look at why the session cookie expires early on Safari";
+      await press(instance, long, "Look at why");
+      instance.stdin.write(up);
+      await settle();
+      instance.stdin.write("!");
+      await waitFor(() => expect(instance.lastFrame()).toContain("Look at why the! session"));
+      await press(instance, up, "earlier");
+      await press(instance, down, "Look at why the! session");
+      instance.cleanup();
+    });
+  });
+
   it("takes a whole pasted invite message and joins with only its token", async () => {
     const child = new FakeSessionProcess();
     const spawnSession = vi.fn(() => child);
