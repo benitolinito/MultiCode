@@ -42,7 +42,7 @@ import type {
 import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, type PolicyVerdict } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, openedTarget, type PolicyVerdict } from "./policy.js";
 import { type LinuxSandboxProblem, executableOnPath, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
 import { mcpToolServer } from "./mcp-servers.js";
@@ -345,7 +345,7 @@ async function projectInstructions(cwd: string, policy: AgentPolicy): Promise<st
     const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     let bytes: Buffer;
     try {
-      if (!(await handle.stat()).isFile()) return undefined;
+      if (!await openedTarget(handle, target) || !(await handle.stat()).isFile()) return undefined;
       const buffer = Buffer.alloc(maximumProjectInstructionsBytes + 1);
       let length = 0;
       while (length < buffer.length) {
@@ -430,8 +430,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
   private interruptedTurnId: string | undefined;
-  /** The active turn's prompt, and whether Claude Code has started on it: it may still be replying about a finished background command. */
-  private activePrompt: { uuid: string; started: boolean } | undefined;
+  /**
+   * The active turn's prompt, or the steering resent in its place, and whether Claude Code has started on it: it may still
+   * be replying about a finished background command. `redirect`: steering is waiting, and the interrupt for it hit that reply.
+   */
+  private activePrompt: { uuid: string; started: boolean; redirect?: true } | undefined;
   /** Why a request aborted by the SDK right now was withdrawn; set while a steer or interrupt is landing. */
   private withdrawReason: string | undefined;
   /** Steering text waiting for the interrupted run to finish. */
@@ -1210,7 +1213,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
 
   private trackPromptStart(message: unknown): void {
     const frame = object(message);
-    if (this.activePrompt && frame?.type === "command_lifecycle" && frame.state === "started" && frame.command_uuid === this.activePrompt.uuid) this.activePrompt.started = true;
+    const prompt = this.activePrompt;
+    if (!prompt || prompt.started || frame?.type !== "command_lifecycle" || frame.state !== "started" || frame.command_uuid !== prompt.uuid) return;
+    prompt.started = true;
+    // The steering is sent when this run ends, as it would have been had the prompt been running when it came.
+    if (prompt.redirect && this.interruptedTurnId === this.activeTurnId) void this.query?.interrupt().catch(() => undefined);
   }
 
   /**
@@ -1298,7 +1305,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       this.interruptedTurnId = undefined;
       this.withdrawReason = undefined;
       this.cancelPending("Turn redirected by a collaborator");
-      this.pushUserMessage(steering, undefined, undefined, images);
+      // A background command that finished meanwhile can have Claude reply about it first, as before a prompt.
+      const uuid = randomUUID();
+      this.activePrompt = { uuid, started: false };
+      this.pushUserMessage(steering, uuid, undefined, images);
       return;
     }
     if (this.interruptedTurnId === event.turnId) event = { ...event, status: "interrupted" };
@@ -1551,9 +1561,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
           if (event.type === "agent.error" && this.interruptedTurnId === this.normalizer.turnId) continue;
           if (event.type === "agent.error") event = { ...event, message: this.redact(event.message) };
           if (event.type === "turn.completed" && this.endsBackgroundRun(message)) {
-            // Steering that waits for this run is sent once the prompt's own run ends, in the same turn.
+            const waiting = this.activePrompt as NonNullable<typeof this.activePrompt>;
+            if (this.pendingSteers.length) waiting.redirect = true;
             if (this.interruptedTurnId !== this.activeTurnId || this.pendingSteers.length) continue;
-            void this.cancelWaitingPrompt((this.activePrompt as { uuid: string }).uuid);
+            void this.cancelWaitingPrompt(waiting.uuid);
             this.finishRun(event);
             continue;
           }

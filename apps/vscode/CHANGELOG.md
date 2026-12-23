@@ -10,7 +10,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
   - MultiCode's own git checks could run a program that the agent had set up inside a submodule, outside the agent's sandbox. They no longer look inside submodules.
   - Claude could read and search files outside the workspace without asking when a path began with a space.
   - An `@` mention could attach a file from outside the workspace if a folder was swapped for a link at the right moment.
-- A prompt sent while Claude was replying about a finished background command gets its own answer. The room took that reply as the answer and started the next prompt, and the real answer belonged to no prompt. Stopping such a prompt keeps it from running.
+- A prompt sent while Claude was replying about a finished background command gets its own answer. The room took that reply as the answer and started the next prompt, and the real answer belonged to no prompt. Stopping such a prompt keeps it from running. Steering sent at that moment is answered in the same turn too.
 - Files the agent names in its answers are links: click `src/app.ts:42` to open the file at that line. A name without its folder, such as `session.ts`, opens the file in the room's workspace with that name, or asks which one.
 
 ## 0.7.11

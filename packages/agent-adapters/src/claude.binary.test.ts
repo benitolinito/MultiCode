@@ -119,7 +119,8 @@ async function trimmedPathsStayInside(binary: BinaryInfo): Promise<void> {
 }
 
 /** Claude replies unasked when a background command finishes. A prompt sent meanwhile gets its own answer, and one the room stops never runs. */
-async function promptDuringBackgroundReply(binary: BinaryInfo, stop: boolean): Promise<void> {
+async function promptDuringBackgroundReply(binary: BinaryInfo, then?: "stop" | "steer"): Promise<void> {
+  const stop = then === "stop";
   const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const reply = (text: string, before?: () => Promise<void>) => ({ content: [{ type: "text" as const, text }], ...(before ? { before } : {}) });
   const server = await fakeServer({ anthropic: [
@@ -140,9 +141,20 @@ async function promptDuringBackgroundReply(binary: BinaryInfo, stop: boolean): P
   await expect.poll(() => server.anthropic.mainRequests().length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
   const second = await send("two");
   if (stop) { await pause(300); await agent.adapter.interrupt(); }
+  if (then === "steer") { await pause(300); await agent.adapter.steer({ promptId: randomUUID(), text: "STEERED instead" }); }
   await agent.events.waitFor("turn.completed", (event) => event.turnId === second);
   expect(ends(), server.describeTraffic()).toEqual([[first, "completed"], [second, stop ? "interrupted" : "completed"]]);
   const answers = () => agent.events.all.flatMap((event) => event.type === "agent.message.completed" ? [[event.turnId, event.text]] : []);
+  if (then === "steer") {
+    // The steering is answered in the prompt's turn, and Claude has read both.
+    const last = JSON.stringify(server.anthropic.mainRequests().at(-1));
+    expect(last).toContain("STEERED instead");
+    expect(last).toContain("two");
+    expect(answers().at(-1)?.[0]).toBe(second);
+    await pause(1_500);
+    expect(ends()).toHaveLength(2);
+    return;
+  }
   if (!stop) { expect(answers()).toContainEqual([second, "SECOND answer"]); return; }
   // Nothing of the stopped prompt runs, and the next one is answered at once.
   const sentAt = Date.now(), third = await send("three");
@@ -581,8 +593,9 @@ describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?
   it("answers a plain prompt", () => plainReply(floor!), timeout);
   it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(floor!), timeout);
   it("refuses a path outside the workspace with a space before it", () => trimmedPathsStayInside(floor!), timeout);
-  it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(floor!, false), timeout);
-  it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(floor!, true), timeout);
+  it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(floor!), timeout);
+  it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(floor!, "steer"), timeout);
+  it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(floor!, "stop"), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(floor!), timeout);
   steeringChecks(() => floor!);
   isolationChecks(() => floor!);
@@ -592,8 +605,9 @@ describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.versio
   it("answers a plain prompt", () => plainReply(latest!), timeout);
   it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(latest!), timeout);
   it("refuses a path outside the workspace with a space before it", () => trimmedPathsStayInside(latest!), timeout);
-  it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(latest!, false), timeout);
-  it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(latest!, true), timeout);
+  it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(latest!), timeout);
+  it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(latest!, "steer"), timeout);
+  it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(latest!, "stop"), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(latest!), timeout);
   steeringChecks(() => latest!);
   isolationChecks(() => latest!);

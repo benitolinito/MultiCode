@@ -1643,6 +1643,49 @@ describe("Claude in-loop steering (inject mode)", () => {
       await adapter.stop();
     });
 
+    it("gives way to steering sent while it waits, once it starts", async () => {
+      const { query, adapter, turnId, completions, prompts } = await injecting(new ReceiptQuery(), { steering: "interrupt" });
+      query.push(lifecycle("queued", promptId));
+      await adapter.steer({ promptId: "00000000-0000-4000-8000-000000000503", text: "Do this instead" });
+      expect(query.interrupts).toBe(1);
+      query.push(result({ ...background, subtype: "error_during_execution" }));
+      await flush();
+      expect(query.interrupts).toBe(1);
+      query.push(lifecycle("started", promptId));
+      await flush();
+      expect(query.interrupts).toBe(2);
+      query.push(result({ subtype: "error_during_execution" }));
+      await flush();
+      const resent = (await prompts.next()).value;
+      expect(JSON.stringify(resent)).toContain("Do this instead");
+      expect(completions()).toEqual([]);
+      query.push(lifecycle("started", resent.uuid));
+      query.push(result());
+      await flush();
+      expect(query.interrupts).toBe(2);
+      expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+      await adapter.stop();
+    });
+
+    it("doesn't end the turn when the background reply runs before resent steering", async () => {
+      const { query, adapter, events, turnId, completions, prompts } = await injecting(new ReceiptQuery(), { steering: "interrupt" });
+      query.push(lifecycle("started", promptId));
+      await adapter.steer({ promptId: "00000000-0000-4000-8000-000000000503", text: "Do this instead" });
+      query.push(result({ subtype: "error_during_execution" }));
+      await flush();
+      query.push(reply("m1", "The build finished."));
+      query.push(result(background));
+      await flush();
+      expect(completions()).toEqual([]);
+      query.push(lifecycle("started", (await prompts.next()).value.uuid));
+      query.push(reply("m2", "Done instead."));
+      query.push(result());
+      await flush();
+      expect(completions()).toEqual([expect.objectContaining({ turnId, status: "completed" })]);
+      expect(events.filter((event) => event.type === "agent.message.completed").at(-1)).toMatchObject({ turnId, text: "Done instead." });
+      await adapter.stop();
+    });
+
     it.each([["cancelled in the queue", new CancellingQuery()], ["stopped as it starts", new ReceiptQuery()]] as const)("never runs once the room stops it: %s", async (_label, waiting) => {
       const { query, adapter, events, turnId, completions } = await injecting(waiting);
       query.push(lifecycle("queued", promptId));
