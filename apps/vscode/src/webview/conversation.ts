@@ -1,6 +1,6 @@
 // The conversation: messages, grouped agent activity, decisions and changes, reconciled in place by key.
 import type { WebviewTimelineItem } from "../webview-protocol.js";
-import { renderChanges, renderPlainDiff } from "./changes.js";
+import { hasChanges, renderChanges, renderPlainDiff } from "./changes.js";
 import { answerByKey, renderApproval, renderInput, updatePendingPill } from "./decisions.js";
 import { actionButton, chevron, elements, enterOnce, follower, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, renderSignature, signElement, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
 import { activitySummary, agentStatusLabel, clock, isActivity, isFailure, messageTime, plural, shortDuration, stepPresentation } from "./format.js";
@@ -130,7 +130,7 @@ function renderActivity(items: WebviewTimelineItem[], running: boolean, activity
     fragment.push(details);
   }
   // The turn's file changes are a row of their own, so they don't read as the output of the step above them.
-  const changes = diff?.changes?.files?.length ? renderChanges(diff, diff.id === latestChanges)
+  const changes = diff && hasChanges(diff) ? renderChanges(diff, diff.id === latestChanges)
     : diff && diff.text && diff.text !== 'No tracked workspace changes.' ? renderPlainDiff(diff) : undefined;
   return { rows: fragment, changes };
 }
@@ -211,7 +211,7 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
     return wrap;
   }
   if (item.kind === 'diff') {
-    wrap.append(item.changes?.files?.length ? renderChanges(item, item.id === latestChanges) : renderPlainDiff(item));
+    wrap.append(hasChanges(item) ? renderChanges(item, item.id === latestChanges) : renderPlainDiff(item));
     return wrap;
   }
   if (item.kind === 'error') {
@@ -333,7 +333,7 @@ export function renderConversation() {
   if (state.connection === 'idle' && state.timeline.length <= 1) desiredChildren.push(renderEmpty());
   else {
     const timeline = state.timeline;
-    const latestChanges = [...timeline].reverse().find(item => item.kind === 'diff' && item.changes?.files?.length)?.id;
+    const latestChanges = [...timeline].reverse().find(item => item.kind === 'diff' && hasChanges(item))?.id;
     // Group consecutive agent work. Groups are keyed by their first item so a turn
     // split by an approval still yields unique keys.
     const groups: Segment[] = [];

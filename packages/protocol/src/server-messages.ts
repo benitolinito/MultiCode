@@ -56,7 +56,7 @@ const agentConfig = z.looseObject({
   models: z.array(z.looseObject({ supportedReasoningEfforts: z.array(z.looseObject({})) })),
   capabilities: z.looseObject({}),
 });
-const diff = z.looseObject({ revision: text, text, files: z.array(z.looseObject({})).optional() });
+const diff = z.looseObject({ revision: text, text, files: z.array(z.looseObject({})).optional(), commits: z.looseObject({ count: z.number(), subjects: z.array(text) }).optional() });
 /** What a host's `usage` and `limit` commands reply (`UsageReport` in usage.ts, kept zod-free for the browser reducer). */
 export const usageReportSchema = z.object({
   usage: z.array(z.object({ name: z.string(), prompts: z.number(), tokens: z.number(), costUsd: z.number().exactOptional() })),

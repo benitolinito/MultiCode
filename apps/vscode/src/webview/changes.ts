@@ -1,4 +1,4 @@
-// The changes card: a turn's files with accept, revert, undo, review and pull request.
+// The changes card: a turn's files and commits with accept, revert, undo, review and pull request.
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 import { actionButton, chevron, glyph, icon, node, rememberOpen, toggleDetailsInPlace, togglePreviewInPlace } from "./dom.js";
 import { plural } from "./format.js";
@@ -7,6 +7,9 @@ import { post } from "./vscode-api.js";
 const expandedChangeCards = new Set<string>();
 const collapsedChangeCards = new Set<string>();
 const expandedDiffFiles = new Set<string>();
+
+/** Whether a turn left something for the card: changed files, or commits. */
+export const hasChanges = (item: WebviewTimelineItem) => Boolean(item.changes?.files?.length || item.changes?.commits);
 
 /** "N files changed", with the verb in its own span so a narrow sidebar can drop it before the count is cut. */
 function changesTitle(count: number) {
@@ -18,6 +21,7 @@ function changesTitle(count: number) {
 export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   const key = item.id;
   const files = item.changes!.files;
+  const commits = item.changes!.commits;
   // A div rather than <details>: the Review button cannot live inside a <summary>.
   const details = node('div', 'changes');
   const open = expandedChangeCards.has(key) || (latest && !collapsedChangeCards.has(key));
@@ -26,24 +30,28 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   summary.setAttribute('aria-expanded', String(open));
   const totals = node('span', 'totals num');
   totals.append(node('span', 'add', '+' + item.changes!.additions), node('span', 'del', '−' + item.changes!.deletions));
-  const review = actionButton('secondary review', 'eye', 'Review', 'Open Source Control', () => post('reviewChanges'), 'Review', 'action-label review-label');
-  summary.append(glyph('files'), changesTitle(files.length), totals, node('span', 'spacer'), chevron());
+  // Once everything is committed, Source Control has nothing to review.
+  const review = files.length > 0 && actionButton('secondary review', 'eye', 'Review', 'Open Source Control', () => post('reviewChanges'), 'Review', 'action-label review-label');
+  if (files.length) summary.append(glyph('files'), changesTitle(files.length), totals);
+  else summary.append(glyph('commit'), node('span', 'changes-title', plural(commits?.count ?? 0, 'commit', 'commits')));
+  summary.append(node('span', 'spacer'), chevron());
   // In a narrow sidebar the label folds away and the icon stays, so the "N files changed" title keeps its room.
   const pullRequest = latest && state.mode === 'host' && state.connection === 'connected'
     ? actionButton('secondary pull-request', 'pullRequest', 'Pull request', "Open a draft pull request with the room's changes, crediting everyone who prompted", () => post('openPullRequest'), 'Pull request')
     : undefined;
-  summary.setAttribute('aria-label', plural(files.length, 'file', 'files') + ' changed, ' + item.changes!.additions + ' additions, ' + item.changes!.deletions + ' deletions');
+  if (files.length) summary.setAttribute('aria-label', plural(files.length, 'file', 'files') + ' changed, ' + item.changes!.additions + ' additions, ' + item.changes!.deletions + ' deletions');
   head.append(summary);
+  const commitsStay = commits ? '. Its commits stay.' : '';
   const turnUndone = Boolean(item.turnId && (state.undoneTurnIds || []).includes(item.turnId));
   if (turnUndone) {
     head.append(node('span', 'undone-label', 'Undone'));
   } else if (item.turnId && item.turnId === state.undoableTurnId && state.canApprove && state.connection === 'connected') {
-    head.append(actionButton('secondary undo', 'undo', 'Undo', 'Undo the files this turn changed', () => post('undoTurn', { turnId: item.turnId }), 'Undo'));
+    head.append(actionButton('secondary undo', 'undo', 'Undo', 'Undo the files this turn changed' + commitsStay, () => post('undoTurn', { turnId: item.turnId }), 'Undo'));
   } else if (item.turnId && state.undoableTurnId && state.canRewind && state.connection === 'connected') {
     // An older turn: going back to it undoes every later turn too. Offered only while nothing runs (undoableTurnId is set).
     head.append(actionButton('secondary undo rewind', 'undo', 'Rewind', 'Restore the files to before this turn, undoing it and every later turn', () => post('rewindTurn', { turnId: item.turnId }), 'Rewind'));
   }
-  head.append(review);
+  if (review) head.append(review);
   if (pullRequest) head.append(pullRequest);
   // Diffs are against HEAD, so per-file accept and revert only act on the newest card.
   const fileActions = latest && !turnUndone && state.canApprove && state.connection === 'connected';
@@ -53,6 +61,18 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   const template = node('div');
   template.innerHTML = item.diffHtml || '';
   const sections = new Map([...template.querySelectorAll('.diff-file-preview')].map(section => [section.querySelector('.diff-file-heading')?.textContent || '', section]));
+  if (commits) {
+    const rows = commits.subjects.map(subject => {
+      const row = node('div', 'change-commit');
+      const label = node('span', 'change-commit-subject', subject);
+      label.title = subject;
+      row.append(icon('commit'), label);
+      return row;
+    });
+    const more = commits.count - commits.subjects.length;
+    if (more > 0) rows.push(node('div', 'change-commit more', 'and ' + more + ' more'));
+    list.append(...rows);
+  }
   for (const file of files) {
     const entry = node('div', 'change-file-entry');
     const line = node('div', 'change-file-row');

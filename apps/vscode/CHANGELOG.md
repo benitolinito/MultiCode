@@ -7,6 +7,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - Terminal commands such as `multicode status` and `multicode prompt --session` take the room code as the invite shows it, `K7MNP-4XQ2R`. With the dash they failed with a file error. A code that isn't a room on this computer, or a room that isn't running, now says so.
 - `multicode end --session` also ends a paused room.
 - `multicode export` lists the files it leaves out because they may hold secrets, such as `.env`.
+- When the agent commits, the chat lists the commits it made, with the Pull request button. The card with the changed files used to turn into an empty "Workspace changes" box, and every question that changed no file left one too.
 
 ## 0.7.7
 

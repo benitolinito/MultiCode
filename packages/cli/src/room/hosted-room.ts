@@ -10,7 +10,7 @@ import { AgentPolicy } from "@multicode/agent-adapters";
 import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, denyUnsupportedStructuredInput, launchedClaudeSandbox, legacyModeNotice, markAgentConfigPublished, rememberAgentSession } from "../agent.js";
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
 import { type HostRoomOptions, defaultRelayUrl, inviteUrl, joinInstructions, type JoinInstructions, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
-import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, readWorkspaceDiff } from "../room-workspace.js";
+import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, commitsSince, readTurnStart, readWorkspaceDiff, type TurnStart } from "../room-workspace.js";
 import { PartialRewindError, TurnHistory, expandFileMentionsWithReport, withLastTurn } from "../workspace-actions.js";
 import { openPullRequest, previewPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
@@ -136,6 +136,8 @@ export class HostedRoom implements HostEngine {
   private workspaceWatcher!: HostWorkspaceWatcher;
   private authority!: RoomAuthority;
   private snapshotter!: WorkspaceSnapshotter;
+  /** The checkout when the latest prompt went to the agent; a paused room's next host doesn't know it. */
+  private turnStart: TurnStart | undefined;
   /** The handoff under way, and whom it goes to. */
   private handoff: { sender: TransferSender; participantId: string; name: string } | undefined;
   /** A room handed to this machine: what its agent is told with the first prompt (see transfer-package.ts). */
@@ -230,6 +232,7 @@ export class HostedRoom implements HostEngine {
         await this.publishUnlessPaused();
         const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withArrivalNote(this.withWorkspaceNote(composed)));
         await turns.beforePrompt(prompt.participantName);
+        this.turnStart = await readTurnStart(workspacePath);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
         if (this.threadId) void rememberAgentSession(adapter, this.threadId, prompt.text);
@@ -754,7 +757,10 @@ export class HostedRoom implements HostEngine {
         const warnTurn = (error: unknown) => { if (!safety.pausedBy(error)) reporter.warn(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`); };
         // The new version is announced before the turn's diff, as mirroring clients expect.
         await turns.turnCompleted(event.turnId).then(() => this.checkpoints.publish()).then(() => this.checkpoints.mirrored()).catch(warnTurn);
-        await readWorkspaceDiff(this.workspacePath, event.turnId, safety.consent).then((diff) => room.publishWorkspaceDiff(diff)).catch(warnTurn);
+        await readWorkspaceDiff(this.workspacePath, event.turnId, safety.consent).then(async (diff) => {
+          const commits = this.turnStart && await commitsSince(this.workspacePath, this.turnStart);
+          room.publishWorkspaceDiff({ ...diff, ...(commits ? { commits } : {}) });
+        }).catch(warnTurn);
       } else if (event.type === "command.exited") { previewWatcher.reconcileNow(); workspaceWatcher.nudge(); }
       else if (event.type === "tool.completed") workspaceWatcher.nudge();
       room.publishAgentEvent(event);

@@ -321,6 +321,11 @@ button.changes-toggle:focus-visible { outline-offset: -2px; }
 .changes button.review, .changes button.pull-request { min-height: 22px; padding: 2px 8px; font-size: var(--text-label); }
 .change-files { border-top: 1px solid var(--line); }
 .change-file-entry + .change-file-entry { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.change-commit { display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 3px 10px 3px 8px; font-size: var(--text-small); }
+.change-commit svg.i { flex: none; width: 13px; height: 13px; color: var(--muted); }
+.change-commit.more { padding-left: 28px; color: var(--muted); }
+.change-commit-subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.change-commit + .change-commit, .change-commit + .change-file-entry { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
 .changes button.undo { gap: 4px; min-height: 22px; padding: 2px 8px 2px 6px; font-size: var(--text-label); }
 .changes button.undo svg.i, .changes button.pull-request svg.i { width: 13px; height: 13px; }
 .changes button.pull-request, .changes button.review { gap: 4px; padding-left: 6px; }

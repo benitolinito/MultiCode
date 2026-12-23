@@ -545,6 +545,26 @@ describe("HostedRoom", () => {
     }
   });
 
+  it("tells the room which commits a turn made, and only with that turn's diff", async () => {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const published = vi.spyOn(room.room, "publishWorkspaceDiff");
+    const turn = async (number: number, work: () => Promise<unknown>) => {
+      room.room.submitHostPrompt(`prompt ${number}`);
+      await vi.waitFor(() => expect(agent.log).toContain(`prompt:prompt ${number}`), { timeout: 10_000 });
+      await work();
+      agent.emit({ type: "turn.completed", threadId: "thread-1", turnId: `turn-${number}`, status: "completed" });
+      await vi.waitFor(() => expect(published).toHaveBeenCalledTimes(number), { timeout: 10_000 });
+      return published.mock.lastCall?.[0];
+    };
+    expect(await turn(1, () => run("git", ["commit", "-q", "--allow-empty", "-m", "Fix the parser"], { cwd: repo }))).toMatchObject({ revision: "turn-1", files: [], commits: { count: 1, subjects: ["Fix the parser"] } });
+    const second = await turn(2, async () => undefined);
+    expect(second).toMatchObject({ revision: "turn-2", files: [] });
+    expect(second).not.toHaveProperty("commits");
+  });
+
   it("(d) settles done with 'ended' after an IPC end", async () => {
     await freshRepo();
     const room = await open(scriptedAgent());

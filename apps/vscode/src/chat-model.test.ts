@@ -552,6 +552,23 @@ describe("ChatModel", () => {
     ]));
   });
 
+  it("shows no card for a clean checkout, and drops the live one once the agent has committed its changes", () => {
+    const model = new ChatModel();
+    model.handle(welcome());
+    const clean = { text: "Status:\n(clean)", truncated: false, createdAt: new Date(0).toISOString(), additions: 0, deletions: 0, files: [] };
+    const cards = () => model.snapshot().timeline.filter((item) => item.kind === "diff");
+    model.handle({ type: "workspace.diff", diff: { revision: "question", ...clean } });
+    expect(cards()).toEqual([]);
+
+    model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } });
+    model.previewWorkspaceDiff("turn", 1, { ...clean, revision: "ignored", text: "Status:\n M a.ts", files: [{ path: "a.ts", additions: 1, deletions: 0 }] });
+    expect(cards()).toHaveLength(1);
+    model.previewWorkspaceDiff("turn", 2, { ...clean, revision: "ignored" });
+    expect(cards()).toEqual([]);
+    model.handle({ type: "workspace.diff", diff: { revision: "turn", ...clean, commits: { count: 1, subjects: ["Fix a"] } } });
+    expect(cards()).toEqual([expect.objectContaining({ id: "diff:turn", changes: { additions: 0, deletions: 0, files: [], commits: { count: 1, subjects: ["Fix a"] } } })]);
+  });
+
   it("keeps live and final agent diffs inside their turn activity", () => {
     const model = new ChatModel();
     model.handle(welcome());

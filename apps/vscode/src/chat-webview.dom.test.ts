@@ -1187,6 +1187,23 @@ describe("changes", () => {
     expect(m.actions.reviewChanges).toHaveBeenCalledTimes(1);
   });
 
+  it("shows what the agent committed, with the pull request, and leaves the older card no file actions", async () => {
+    const m = await mountRoom();
+    const finished = (turnId: string, commits?: { count: number; subjects: string[] }) => ({ type: "workspace.diff" as const, diff: { revision: turnId, text: "Status:\n(clean)", truncated: false, createdAt: new Date(0).toISOString(), additions: 0, deletions: 0, files: [], ...(commits ? { commits } : {}) } });
+    await m.room(...changedTurn(), turnStarted("t2"), finished("t2", { count: 7, subjects: ["<b>Fix</b> a", "Fix b"] }), turnCompleted("t2"));
+    // A question afterwards changes nothing, and adds nothing.
+    await m.room(turnStarted("t3"), finished("t3"), turnCompleted("t3"));
+    const [older, card] = $$("#conversation .changes");
+    expect($$("#conversation .changes")).toHaveLength(2);
+    expect($$("#conversation details.plain")).toHaveLength(0);
+    expect(text($(".changes-title", card))).toBe("7 commits");
+    expect($$(".change-commit", card).map((row) => row.textContent)).toEqual(["<b>Fix</b> a", "Fix b", "and 5 more"]);
+    expect($$("button.review", card)).toHaveLength(0);
+    await click($("button.pull-request", card));
+    expect(m.actions.openPullRequest).toHaveBeenCalledTimes(1);
+    expect($$("button.pull-request, .file-action", older)).toHaveLength(0);
+  });
+
   it("rewinds to an older turn, and offers no rewind when the host can't", async () => {
     const second = () => [
       turnStarted("t2"),

@@ -3,7 +3,7 @@ import { constants, watch } from "node:fs";
 import path from "node:path";
 import { open } from "node:fs/promises";
 import { loadOrCreateRoomSecret } from "@multicode/session-core";
-import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffFile } from "@multicode/protocol";
+import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffCommits, type WorkspaceDiffFile } from "@multicode/protocol";
 import { committedAttributesArgs, egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, registerConfigGuard, RepositoryConfigGuard, type MirrorTreeFilter } from "@multicode/workspace";
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
@@ -144,6 +144,27 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
     deletions,
     files,
   };
+}
+
+/** The checkout as a turn begins: its commit, and when. */
+export interface TurnStart { head: string; at: number }
+
+export async function readTurnStart(cwd: string): Promise<TurnStart | undefined> {
+  const at = Date.now();
+  return gitRaw(cwd, ["rev-parse", "--verify", "HEAD"]).then((head) => ({ head: head.trim(), at }), () => undefined);
+}
+
+/**
+ * The commits made since `start`, which the turn's diff, being against HEAD, no longer shows. By date too, so that pulling or
+ * switching branches doesn't count the commits that brings in.
+ */
+export async function commitsSince(cwd: string, start: TurnStart): Promise<WorkspaceDiffCommits | undefined> {
+  // Commit dates are whole seconds.
+  const since = new Date(Math.floor(start.at / 1_000) * 1_000).toISOString();
+  const log = await gitRaw(cwd, ["log", "--no-show-signature", "--no-color", "-z", "--format=%s", `--since=${since}`, "--max-count=1000", `${start.head}..HEAD`]).catch(() => "");
+  if (!log) return undefined;
+  const subjects = log.replace(/\0$/, "").split("\0");
+  return { count: subjects.length, subjects: subjects.slice(0, 5).map((subject) => subject.slice(0, 200)) };
 }
 
 export function safeRoomFile(root: string, file: string): { fileId: string; target: string } {

@@ -375,8 +375,12 @@ export class ChatModel {
     const files = counted.map((file) => ({ ...file }));
     const id = `diff:${turnId ?? diff.revision}`;
     const existed = Boolean(this.find(id));
-    // A report that nothing changed isn't worth an empty "Workspace changes" card.
-    if (!existed && !files.length && !diff.text?.trim()) return;
+    const commits = diff.commits?.count ? { count: diff.commits.count, subjects: [...diff.commits.subjects] } : undefined;
+    // A clean checkout (which hosts describe as below) isn't worth a card; one that showed the turn's changes so far goes.
+    if (!files.length && !commits && /^(?:Status:\s*\(clean\))?$/.test(diff.text?.trim() ?? "")) {
+      if (existed) this.timeline.splice(this.timeline.findIndex((item) => item.id === id), 1);
+      return;
+    }
     this.upsert(
       at,
       id,
@@ -388,10 +392,11 @@ export class ChatModel {
       {
         timestamp: diff.createdAt,
         ...(turnId ? { turnId } : {}),
-        ...(files.length ? { changes: {
+        ...(files.length || commits ? { changes: {
           additions: diff.additions ?? files.reduce((total, file) => total + file.additions, 0),
           deletions: diff.deletions ?? files.reduce((total, file) => total + file.deletions, 0),
           files,
+          ...(commits ? { commits } : {}),
         } } : {}),
       },
     );

@@ -85,6 +85,20 @@ const secondTurn = (): RoomServerMessage[] => [
   contextUsage(64_000, 200_000),
   roomUsage([{ name: "Grace", prompts: 3, tokens: 41_000, costUsd: 0.92 }, { name: "Ada", prompts: 2, tokens: 23_000, costUsd: 0.51 }]),
 ];
+/** The agent commits everything, then answers a question without touching a file: the host reports a clean checkout after both. */
+const committedTurn = (): RoomServerMessage[] => [
+  promptStarted(p2), turnStarted("t2"),
+  commandStarted("t2", "c2", "git commit -am \"Set the session cookie from the server\""),
+  commandExited("t2", "c2", 0),
+  agentMessage("t2", "m2", "I added the regression test and committed both changes."),
+  { type: "workspace.diff", diff: { revision: "t2", text: "Status:\n(clean)", truncated: false, createdAt: new Date(0).toISOString(), additions: 0, deletions: 0, files: [],
+    commits: { count: 2, subjects: ["Set the session cookie from the server, so Safari keeps it for 30 days", "Test the Safari cookie cap"] } } },
+  turnCompleted("t2"),
+  promptStarted(q2), turnStarted("t3"),
+  agentMessage("t3", "m3", "No, the mobile app keeps its own token and never reads this cookie."),
+  { type: "workspace.diff", diff: { revision: "t3", text: "Status:\n(clean)", truncated: false, createdAt: new Date(0).toISOString(), additions: 0, deletions: 0, files: [] } },
+  turnCompleted("t3"),
+];
 const join = (v: MultiCodeChatView, extra: Parameters<typeof welcome>[0] = {}, mode: "host" | "join" = "host") => {
   v.start(mode, undefined, mode === "host" ? plan : undefined);
   v.handle(welcome({ participants: everyone, ...extra }));
@@ -105,6 +119,7 @@ describe.skipIf(!out)("chat preview", () => it("captures every state", async () 
   await capture("question-multi", (v) => { join(v); v.handle(promptStarted(p2)); v.handle(turnStarted("t2"));
     v.handle(inputRequested("in2", [question("q1", "Which checks should run?", ["lint", "test", "types"], { multiSelect: true }), question("q2", "Anything else?", [], { allowFreeform: true })])); });
   await capture("host-capped", (v) => { v.start("host", undefined, apiKey); v.handle(welcome({ participants: everyone })); v.ready("ABCDE-23456"); for (const m of [...firstTurn(), ...secondTurn()]) v.handle(m); v.handle({ type: "room.usage", usage: [{ name: "Ada", prompts: 5, tokens: 90_000, costUsd: 4.1 }], promptLimit: null, spendLimitUsd: 5 } as RoomServerMessage); });
+  await capture("committed", (v) => { join(v); for (const m of [...firstTurn(), ...committedTurn()]) v.handle(m); });
   await capture("guest-reviewer", (v) => { join(v, { selfId: reviewerPerson.id }, "join"); for (const m of [...firstTurn(), ...secondTurn()]) v.handle(m); });
   await capture("guest-viewer", (v) => { join(v, { selfId: viewerPerson.id }, "join"); for (const m of [...firstTurn(), ...secondTurn()]) v.handle(m); });
   await capture("empty-room", (v) => { v.start("host", undefined, plan); v.handle(welcome({ participants: [hostPerson] })); v.ready("ABCDE-23456"); });

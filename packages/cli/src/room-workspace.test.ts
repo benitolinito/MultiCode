@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GitConfigChangedError, registerConfigGuard, RepositoryConfigGuard } from "@multicode/workspace";
 import { EventEmitter } from "node:events";
-import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, readWorkspaceDiff, WorkspaceWatch, type WatchFactory } from "./room-workspace.js";
+import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, commitsSince, readTurnStart, readWorkspaceDiff, WorkspaceWatch, type WatchFactory } from "./room-workspace.js";
 
 const fsSpy = vi.hoisted(() => ({ opened: [] as string[] }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -312,6 +312,25 @@ describe("readWorkspaceDiff", () => {
     const withheld = await readWorkspaceDiff(root, "r2");
     expect(withheld.text).toBe("Status:\n(clean)");
     expect(withheld.files).toEqual([]);
+  });
+
+  it("lists the commits a turn made, not older ones it pulled in, and none when it made none", async () => {
+    const root = await repository({ "a.txt": "one\n" });
+    const git = (args: string[], env = {}) => promisify(execFile)("git", args, { cwd: root, env: { ...process.env, ...env } });
+    const branch = (await git(["branch", "--show-current"])).stdout.trim();
+    await git(["switch", "-qc", "theirs"]);
+    await git(["commit", "-q", "--allow-empty", "-m", "Someone else's, years ago"], { GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z" });
+    await git(["switch", "-q", branch]);
+    const start = await readTurnStart(root);
+    if (!start) throw new Error("no commit to start from");
+    expect(await commitsSince(root, start)).toBeUndefined();
+
+    await git(["merge", "-q", "--ff-only", "theirs"]);
+    expect(await commitsSince(root, start)).toBeUndefined();
+
+    for (let index = 1; index <= 7; index += 1) await git(["commit", "-q", "--allow-empty", "-m", `Step ${index}\n\nDetails`]);
+    expect(await commitsSince(root, start)).toEqual({ count: 7, subjects: ["Step 7", "Step 6", "Step 5", "Step 4", "Step 3"] });
+    expect(await commitsSince(root, { ...start, head: "0".repeat(40) })).toBeUndefined();
   });
 
   it("caps the diff text by UTF-8 bytes, cut between characters", async () => {

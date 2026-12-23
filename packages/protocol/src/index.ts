@@ -573,7 +573,12 @@ export interface WorkspaceDiff {
   additions?: number;
   deletions?: number;
   files?: WorkspaceDiffFile[];
+  /** The commits made while the turn ran, which `text` and `files` no longer hold: they compare with the newest one. Only on a finished turn's diff. */
+  commits?: WorkspaceDiffCommits;
 }
+
+/** `subjects`: the newest few, newest first. */
+export interface WorkspaceDiffCommits { count: number; subjects: string[] }
 
 export interface WorkspaceDiffFile {
   path: string;
