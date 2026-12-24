@@ -86,8 +86,15 @@ function hostProof(token: string, challenge: string): string {
   return createHmac("sha256", token).update(`multicode host proof:${challenge}`).digest("base64url");
 }
 
+const unprovenHost = "The process on this room's control socket could not prove it is the room's host";
+
 /** What a host before challenges answers one with, as it does any request without the token. */
 const legacyRefusal = "Unauthorized local IPC request";
+
+/** The most a client reads from what answers it before that has proved it is the host: a proof, or an old host's refusal, is one short line. */
+const maxProofChars = 4 * 1024;
+/** The longest line either side reads after that, well above any reply or request, so a peer that never ends its line can't fill the memory. */
+const maxLineChars = 64 * 1024 * 1024;
 
 /** Something listens on a Windows room's bare pipe name, where only a host from before pipe names had a suffix would be. */
 class OlderHostError extends Error {}
@@ -158,7 +165,7 @@ export class LocalIpcServer {
     socket.setEncoding("utf8"); let buffer = "";
     // A client that hangs up mid-response (or after timing out) makes the write fail; that must not crash the host.
     socket.on("error", () => socket.destroy());
-    socket.on("data", (data: string) => { buffer += data; const lines = buffer.split("\n"); buffer = lines.pop() ?? ""; for (const line of lines) void this.receive(socket, line); });
+    socket.on("data", (data: string) => { buffer += data; const lines = buffer.split("\n"); buffer = lines.pop() ?? ""; for (const line of lines) void this.receive(socket, line); if (buffer.length > maxLineChars) socket.destroy(); });
   }
   private async receive(socket: Socket, line: string): Promise<void> {
     let response: string;
@@ -193,13 +200,14 @@ export async function requestLocalIpc<T = unknown>(socketPath: string, token: st
     socket.once("connect", () => socket.write(`${JSON.stringify({ challenge })}\n`));
     socket.on("data", (data: string) => {
       buffer += data;
+      if (!verified && buffer.length > maxProofChars) { fail(new Error(unprovenHost)); return; }
       for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
         const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
         let response: { ok?: boolean; result?: T; error?: string; proof?: unknown };
         try { response = (JSON.parse(line) ?? {}) as typeof response; } catch (error) { fail(error); return; }
         if (!verified) {
           const legacy = platform !== "win32" && response.ok === false && response.error === legacyRefusal && response.proof === undefined;
-          if (!legacy && !provesToken(response.proof, token, challenge)) { fail(new Error("The process on this room's control socket could not prove it is the room's host")); return; }
+          if (!legacy && !provesToken(response.proof, token, challenge)) { fail(new Error(unprovenHost)); return; }
           verified = true;
           socket.write(`${JSON.stringify({ token, id: randomUUID(), payload })}\n`);
           continue;
@@ -208,6 +216,7 @@ export async function requestLocalIpc<T = unknown>(socketPath: string, token: st
         response.ok ? resolve(response.result as T) : reject(new Error(response.error ?? "Session daemon request failed"));
         return;
       }
+      if (buffer.length > maxLineChars) fail(new Error("The room's host sent a longer reply than expected"));
     });
     socket.once("error", (error: NodeJS.ErrnoException) => {
       failed = true; clearTimeout(timer);

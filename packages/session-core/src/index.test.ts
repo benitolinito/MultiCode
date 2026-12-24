@@ -84,6 +84,27 @@ describe("authenticated room IPC", () => {
     }
   });
 
+  it("stops reading a process that sends data without end instead of a proof", async () => {
+    const { socketPath } = await freshEndpoint();
+    const address = controlAddress(socketPath, "secret-token");
+    let sent = 0, stopped = false;
+    const server = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.on("close", () => { stopped = true; });
+      // No newline ever comes, so the line never ends.
+      const chunk = "x".repeat(64 * 1024);
+      const pour = () => { while (!stopped && sent < 256 * 1024 * 1024) { sent += chunk.length; if (!socket.write(chunk)) { socket.once("drain", pour); return; } } };
+      pour();
+    });
+    await new Promise<void>((resolve) => server.listen(address, resolve));
+    try {
+      await expect(requestLocalIpc(socketPath, "secret-token", { type: "end" })).rejects.toThrow("could not prove it is the room's host");
+      expect(sent).toBeLessThan(16 * 1024 * 1024);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("refuses an answer that isn't an object instead of crashing", async () => {
     const { socketPath } = await freshEndpoint();
     const forger = await stranger(controlAddress(socketPath, "secret-token"), () => null);
