@@ -1,6 +1,6 @@
 import { approvalOutcome, approvalText, decisionDigest, type DecisionRequest, sessionGrantText, describeSpend, describeUsage, formatCost, formatTokens, hostFeature, projectCommandsOf, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
-import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, newestText, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
@@ -9,6 +9,10 @@ export type { ChatSnapshot } from "./chat-snapshot.js";
 type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input" | "images" | "digest" | "replaced">>;
 
 const maxTimelineItems = 300;
+/** The most characters the timeline holds in all, with what its approvals, questions and change lists carry. Every message sends the whole timeline to the panel. */
+const maxTimelineChars = 4_000_000;
+/** How many thoughts are remembered, and their characters in all, to write a turn's Thinking entry from. */
+const maxThoughts = 2_000, maxThoughtChars = 1_000_000;
 /** The first line once older entries have been dropped. */
 const trimmedMarkerId = "timeline-trimmed";
 const startingLine = { host: "Starting a shared agent room…", join: "Joining the shared agent room…" } as const;
@@ -26,6 +30,17 @@ function promptView(prompt: QueuedPrompt, selfId?: string) {
 
 /** Settles a decision nobody made. */
 const expire = (item: TimelineItem | undefined, expiredReason: string): void => { if (item) Object.assign(item, { status: "expired", expiredReason }); };
+
+/** The size of what an entry carries besides its text; each is replaced, not changed, when it is updated. */
+const payloadChars = new WeakMap<object, number>();
+function charsOf(payload: object | undefined): number {
+  if (!payload) return 0;
+  const chars = payloadChars.get(payload) ?? JSON.stringify(payload).length;
+  payloadChars.set(payload, chars);
+  return chars;
+}
+/** Room messages are cast, not validated, so a text may be missing. */
+const itemChars = (item: TimelineItem): number => ((item.text as string | undefined)?.length ?? 0) + (item.command?.length ?? 0) + charsOf(item.approval) + charsOf(item.input) + charsOf(item.changes);
 
 export class ChatModel {
   private connection: ConnectionState = "idle";
@@ -168,7 +183,7 @@ export class ChatModel {
       case "streamDelta": case "streamCompleted": {
         const completed = fact.kind === "streamCompleted", text = completed ? fact.text : fact.chunk;
         if (fact.stream === "reasoning") this.updateReasoning(at, fact.turnId, fact.itemId, text, completed);
-        else this.upsert(at, `message:${fact.itemId}`, "assistant", completed ? text : `${this.find(`message:${fact.itemId}`)?.text ?? ""}${text}`, agentName, completed ? "completed" : undefined, undefined, { turnId: fact.turnId });
+        else this.upsert(at, `message:${fact.itemId}`, "assistant", completed ? text : newestText(`${this.find(`message:${fact.itemId}`)?.text ?? ""}${text}`), agentName, completed ? "completed" : undefined, undefined, { turnId: fact.turnId });
         break;
       }
       case "toolStarted": {
@@ -179,7 +194,7 @@ export class ChatModel {
       case "toolOutput": {
         // Late output for an item a turn end already settled does not set it spinning again.
         const id = `${fact.toolKind}:${fact.itemId}`, current = this.find(id);
-        this.upsert(at, id, "command", `${current?.text ?? ""}${fact.chunk}`, undefined, current?.status ?? "running");
+        this.upsert(at, id, "command", newestText(`${current?.text ?? ""}${fact.chunk}`), undefined, current?.status ?? "running");
         break;
       }
       case "toolFinished": {
@@ -453,11 +468,18 @@ export class ChatModel {
     const current = this.reasoningItems.get(itemId);
     this.reasoningItems.set(itemId, {
       turnId,
-      text: completed ? (text || current?.text || "") : `${current?.text ?? ""}${text}`,
+      text: completed ? (text || current?.text || "") : newestText(`${current?.text ?? ""}${text}`),
       completed,
       startedAt: current?.startedAt ?? at,
       ...(completed ? { finishedAt: current?.finishedAt ?? at } : {}),
     });
+    // The oldest are forgotten: a Thinking entry already written keeps its text.
+    let chars = [...this.reasoningItems.values()].reduce((total, item) => total + item.text.length, 0);
+    for (const [id, item] of this.reasoningItems) {
+      if (this.reasoningItems.size <= maxThoughts && chars <= maxThoughtChars) break;
+      this.reasoningItems.delete(id);
+      chars -= item.text.length;
+    }
     this.renderReasoning(at, turnId);
   }
 
@@ -465,7 +487,7 @@ export class ChatModel {
   private renderReasoning(at: number, turnId: string, turnEnded = false): void {
     const items = [...this.reasoningItems.values()].filter((item) => item.turnId === turnId);
     if (!items.length) return;
-    const text = items.map((item) => item.text.trim()).filter(Boolean).join("\n\n");
+    const text = newestText(items.map((item) => item.text.trim()).filter(Boolean).join("\n\n"));
     const done = items.every((item) => item.completed);
     const headline = reasoningHeadline(text, !done);
     // Time spent thinking, not counting the tool calls between thoughts.
@@ -507,17 +529,23 @@ export class ChatModel {
       else delete current.status;
       if (approval) current.approval = { ...approval };
       if (metadata) Object.assign(current, metadata);
+      this.trim();
       return;
     }
     this.timeline.push({ id, kind, text, ...(title ? { title } : {}), ...(status ? { status } : {}), ...(approval ? { approval: { ...approval } } : {}), timestamp: metadata?.timestamp ?? new Date(at).toISOString(), ...metadata });
     this.trim();
   }
 
-  /** Keeps the latest `maxTimelineItems`, with a first line that says earlier ones aren't shown, so a long room doesn't seem to start mid-way. */
+  /** Keeps the latest entries, within `maxTimelineItems` and `maxTimelineChars`, with a first line that says earlier ones aren't shown, so a long room doesn't seem to start mid-way. */
   private trim(): void {
-    if (this.timeline.length <= maxTimelineItems) return;
-    const marked = this.timeline[0]?.id === trimmedMarkerId;
-    const removed = this.timeline.splice(marked ? 1 : 0, this.timeline.length - maxTimelineItems + (marked ? 0 : 1));
-    if (!marked) this.timeline.unshift({ id: trimmedMarkerId, kind: "system", text: `${historyTruncatedNotice}: this panel keeps the latest ${maxTimelineItems} entries.`, timestamp: removed.at(-1)?.timestamp ?? new Date().toISOString() });
+    let chars = this.timeline.reduce((total, item) => total + itemChars(item), 0);
+    if (this.timeline.length <= maxTimelineItems && chars <= maxTimelineChars) return;
+    const marked = this.timeline[0]?.id === trimmedMarkerId, first = marked ? 1 : 0;
+    // The marker is one of the entries, and the newest one always stays.
+    let end = first;
+    while (end < this.timeline.length - 1 && (this.timeline.length - end + 1 > maxTimelineItems || chars > maxTimelineChars)) chars -= itemChars(this.timeline[end++] as TimelineItem);
+    const removed = this.timeline.splice(first, end - first);
+    if (!removed.length) return;
+    if (!marked) this.timeline.unshift({ id: trimmedMarkerId, kind: "system", text: `${historyTruncatedNotice}: this panel keeps the latest part of a long conversation.`, timestamp: removed.at(-1)?.timestamp ?? new Date().toISOString() });
   }
 }

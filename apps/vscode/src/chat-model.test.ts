@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { approvalView, type AgentConfig, type AgentEvent, type AgentPolicySummary, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
+import { maxStreamedText } from "@multicode/protocol/room-reducer";
 import { ChatModel } from "./chat-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: new Date(0).toISOString(), host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer"] };
@@ -90,10 +91,55 @@ describe("ChatModel", () => {
     for (let index = 0; index < 320; index += 1) model.handle(status(index));
     const timeline = model.snapshot().timeline;
     expect(timeline).toHaveLength(300);
-    expect(timeline[0]?.text).toBe("Earlier conversation not shown: this panel keeps the latest 300 entries.");
+    expect(timeline[0]?.text).toBe("Earlier conversation not shown: this panel keeps the latest part of a long conversation.");
     expect(timeline.filter((item) => item.text.startsWith("Earlier conversation"))).toHaveLength(1);
     expect(timeline.at(-1)?.text).toBe("Note 319");
     expect(timeline[1]?.text).toBe("Note 21");
+  });
+
+  it("keeps the newest part of text that is streamed without end", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const send = (event: object) => model.handle({ type: "agent.event", event: { threadId: "t", turnId: "turn", ...event } } as RoomServerMessage);
+    const text = (kind: string) => model.snapshot().timeline.find((item) => item.kind === kind)?.text ?? "";
+    send({ type: "turn.started" });
+    for (let index = 0; index < 30; index += 1) {
+      const chunk = `${"x".repeat(50_000)}\n${index}\n`;
+      send({ type: "agent.message.delta", itemId: "m", text: chunk });
+      send({ type: "command.output", itemId: "c", text: chunk });
+      send({ type: "agent.reasoning.delta", itemId: "r", text: chunk });
+    }
+    // Many thoughts in one turn are one entry.
+    for (let index = 0; index < 30; index += 1) send({ type: "agent.reasoning.completed", itemId: `r${index}`, text: `${"y".repeat(50_000)} ${index}` });
+    for (const kind of ["assistant", "command", "reasoning"]) {
+      expect(text(kind).length, kind).toBeLessThanOrEqual(maxStreamedText);
+      expect(text(kind), kind).toMatch(/^… \(earlier text isn't shown\)\n[^]*\b29\s*$/);
+    }
+    // What the agent settles on replaces what was streamed.
+    send({ type: "agent.message.completed", itemId: "m", text: "Done." });
+    expect(text("assistant")).toBe("Done.");
+    const thoughts = (model as unknown as { reasoningItems: Map<string, { text: string }> }).reasoningItems;
+    expect([...thoughts.values()].reduce((total, item) => total + item.text.length, 0)).toBeLessThanOrEqual(1_000_000);
+    for (let index = 0; index < 3_000; index += 1) send({ type: "agent.reasoning.delta", itemId: `s${index}`, text: "" });
+    expect(thoughts.size).toBeLessThanOrEqual(2_000);
+  });
+
+  it("drops the oldest entries when all of them together are too large, whatever they are made of", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const send = (event: object) => model.handle({ type: "agent.event", event: { threadId: "t", turnId: "turn", ...event } } as RoomServerMessage);
+    const total = () => JSON.stringify(model.snapshot().timeline).length;
+    for (let index = 0; index < 60; index += 1) send({ type: "agent.message.completed", itemId: `m${index}`, text: `${index} ${"x".repeat(150_000)}` });
+    expect(total()).toBeLessThan(4_100_000);
+    expect(model.snapshot().timeline[0]?.text).toMatch(/^Earlier conversation not shown/);
+    expect(model.snapshot().timeline.at(-1)?.text).toMatch(/^59 /);
+    for (let index = 0; index < 60; index += 1) send({ type: "input.requested", requestId: `q${index}`, questions: [{ id: "q", header: "Q", question: "Which?", options: [{ label: "z".repeat(150_000), description: "" }] }] });
+    expect(total()).toBeLessThan(4_100_000);
+    const timeline = model.snapshot().timeline;
+    expect(timeline.at(-1)).toMatchObject({ id: "input:q59", status: "pending" });
+    expect(timeline.filter((item) => item.text.startsWith("Earlier conversation"))).toHaveLength(1);
   });
 
   it("times a replayed command from its history entries, not from when the replay arrived", () => {

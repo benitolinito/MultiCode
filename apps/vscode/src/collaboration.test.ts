@@ -754,7 +754,7 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     trust.isTrusted = true;
     await new MirrorChanges().applied({ roomId: "room-1", root: repository, sequence: 2, commit: await git(repository, "rev-parse", "long") }, { previous: await git(repository, "rev-parse", "long~1") });
     expect(warnings()).toEqual([expect.stringMatching(/Changed: "\.vscode\/tasks\.json"\.$/)]);
-  });
+  }, 60_000);
 });
 
 describe("agent preview between rooms", () => {

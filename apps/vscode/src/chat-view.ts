@@ -90,6 +90,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private rendered = new Map<string, { source: string; html: string }>();
   /** The source of each item part whose HTML the webview holds from the last state posted to it. */
   private posted = new Map<string, string>();
+  /** When the last state was posted, how long that took, and the state waiting to be (see `publishSoon`). */
+  private lastPublish = { at: -Infinity, took: 0 };
+  private publishTimer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -121,8 +124,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   /** A line in the conversation from MultiCode itself, such as how a handoff went. */
   note(text: string, warning = false): void { this.model.note(text, warning); this.publish(); }
   fail(message: string): void { this.model.fail(message); this.publish(); }
-  previewWorkspaceDiff(turnId: string, revision: number, diff: WorkspaceDiff): void { this.model.previewWorkspaceDiff(turnId, revision, diff); this.publish(); }
-  handle(message: RoomServerMessage): void { this.model.handle(message); this.refillFrom(message); this.publish(); }
+  previewWorkspaceDiff(turnId: string, revision: number, diff: WorkspaceDiff): void { this.model.previewWorkspaceDiff(turnId, revision, diff); this.publishSoon(); }
+  handle(message: RoomServerMessage): void { this.model.handle(message); this.refillFrom(message); this.publishSoon(); }
 
   /** Whether a room message needs the person using this window. Call before `handle`. */
   alertFor(message: RoomServerMessage): RoomAlert | undefined { return this.model.alertFor(message); }
@@ -158,6 +161,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
 
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.publishTimer);
     this.view = undefined;
   }
 
@@ -284,8 +288,23 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     }
   }
 
+  /**
+   * For what the room sends, which may come faster than it can be shown: at once when the last state went out a while
+   * ago, otherwise together with whatever else arrives until then. A state that takes long to render waits longer, so
+   * that a busy room leaves most of the extension host's time to the other extensions in the window.
+   */
+  private publishSoon(): void {
+    if (this.publishTimer) return;
+    const wait = this.lastPublish.at + Math.min(1_000, Math.max(33, this.lastPublish.took * 4)) - performance.now();
+    if (wait <= 0) this.publish();
+    else this.publishTimer = setTimeout(() => this.publish(), wait);
+  }
+
   private publish(): void {
+    clearTimeout(this.publishTimer);
+    this.publishTimer = undefined;
     if (this.disposed || !this.view) return;
+    const started = performance.now();
     const state = this.model.snapshot();
     // Every room message publishes, so an item is rendered again only when its source changed, and its HTML is
     // posted again only when the webview does not hold it from the last state. The caches keep only what this
@@ -323,6 +342,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       ? { value: waiting, tooltip: `${waiting} ${waiting === 1 ? "request waits" : "requests wait"} for a decision` }
       : undefined;
     this.post({ type: "state", state: renderedState });
+    const at = performance.now();
+    this.lastPublish = { at, took: at - started };
   }
 
   private post(message: HostToWebview): void {

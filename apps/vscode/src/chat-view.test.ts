@@ -192,6 +192,7 @@ describe("MultiCodeChatView", () => {
     const view = new MultiCodeChatView({} as never, actions);
     (view as unknown as { view: unknown }).view = { webview: { postMessage: (message: never) => { posted.push(JSON.parse(JSON.stringify(message))); return Promise.resolve(true); } } };
     view.start("host");
+    const show = () => (view as unknown as { publish(): void }).publish();
     const files = [
       { path: "new.ts", change: "create", content: "line 1\nline 2" },
       { path: "old.ts", change: "overwrite", content: "x" },
@@ -202,6 +203,7 @@ describe("MultiCodeChatView", () => {
       { path: "blob.bin", change: "binary-delta", bytes: 12 },
     ];
     view.handle({ type: "agent.event", event: { type: "approval.requested", requestId: 1, approvalKind: "item/fileChange/requestApproval", details: {}, request: { kind: "file-change", title: "Allow Codex to change files?", files: files as never } } });
+    show();
     const item = posted.at(-1)?.state?.timeline.find((entry) => entry.id === "approval:1");
     expect((item?.approval as { files: unknown }).files).toEqual([...files.slice(0, 6), { path: "blob.bin", change: "unknown" }]);
     const html = item?.diffHtml as string;
@@ -211,6 +213,7 @@ describe("MultiCodeChatView", () => {
     expect(html).not.toContain("blob.bin");
     // Settled, the patch is no longer rendered.
     view.handle({ type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Ana" } });
+    show();
     const settled = posted.at(-1)?.state?.timeline.find((entry) => entry.id === "approval:1");
     expect(settled).toMatchObject({ status: "approved", approval: { actorName: "Ana" } });
     expect(settled?.diffHtml).toBeUndefined();
@@ -221,15 +224,18 @@ describe("MultiCodeChatView", () => {
     const view = new MultiCodeChatView({} as never, actions);
     (view as unknown as { view: unknown }).view = { webview: { postMessage: (message: never) => { posted.push(message); return Promise.resolve(true); } } };
     view.start("host");
+    const show = () => (view as unknown as { publish(): void }).publish();
     const text = "```js\n" + "a ".repeat(29_995) + "\n```";
     view.handle({ type: "prompt.started", prompt: { promptId: "p1", participantId: "guest", participantName: "Grace", text, submittedAt: new Date().toISOString() } });
     view.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId: "turn" } });
     const diff = "diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-old\n+new";
     view.handle({ type: "workspace.diff", diff: { revision: "turn", text: diff, truncated: false, createdAt: new Date(0).toISOString(), additions: 1, deletions: 1, files: [{ path: "a.ts", additions: 1, deletions: 1 }] } });
+    show();
     renderers.markdown.mockClear();
     renderers.diff.mockClear();
     for (let delta = 0; delta < 20; delta += 1) {
       view.handle({ type: "agent.event", event: { type: "agent.message.delta", threadId: "t", turnId: "turn", itemId: "m", text: "ok " } });
+      show();
     }
     // Only the growing reply renders again; the prompt and the diff come from the cache.
     expect(renderers.markdown.mock.calls.map(([source]) => source)).toEqual(Array.from({ length: 20 }, (_, index) => "ok ".repeat(index + 1)));
@@ -252,6 +258,32 @@ describe("MultiCodeChatView", () => {
     expect(timeline.some((item) => item.sameHtml)).toBe(false);
     expect(timeline.find((item) => item.id === "prompt:p1")?.markdownHtml).toContain('<code class="language-js">a a a');
     expect(timeline.find((item) => item.kind === "diff")?.diffHtml).toContain('class="diff-line diff-add"');
+  });
+
+  it("shows messages that come faster than they can be shown together, the last ones included", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const posted: Array<{ state?: { timeline: Array<{ kind: string; text: string }> } }> = [];
+      const view = new MultiCodeChatView({} as never, actions);
+      (view as unknown as { view: unknown }).view = { webview: { postMessage: (message: never) => { posted.push(message); return Promise.resolve(true); } } };
+      const delta = () => view.handle({ type: "agent.event", event: { type: "agent.message.delta", threadId: "t", turnId: "turn", itemId: "m", text: "a" } });
+      const shown = () => posted.at(-1)?.state?.timeline.find((item) => item.kind === "assistant")?.text.length;
+      view.start("join");
+      await vi.advanceTimersByTimeAsync(1_000);
+      posted.length = 0;
+      // The first is shown at once.
+      delta();
+      expect([posted.length, shown()]).toEqual([1, 1]);
+      for (let index = 0; index < 5_000; index += 1) delta();
+      expect(posted).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect([posted.length, shown()]).toEqual([2, 5_001]);
+      // Nothing is posted once the view is gone.
+      delta(); delta();
+      view.dispose();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(posted).toHaveLength(3);
+    } finally { vi.useRealTimers(); }
   });
 
   it("puts a rewound prompt back only once the room says the agent forgot its turn", () => {

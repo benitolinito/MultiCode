@@ -339,6 +339,9 @@ async function mount(options: { store?: Store; actions?: Partial<ChatActions> } 
     getState,
     async room(...messages) {
       for (const message of messages) view.handle(message);
+      // Messages that come close together are shown together a moment later; don't wait for it here.
+      const waiting = view as unknown as { publishTimer?: unknown; publish(): void };
+      if (waiting.publishTimer) waiting.publish();
       await settle();
     },
   };

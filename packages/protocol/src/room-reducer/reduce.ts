@@ -4,7 +4,8 @@ import { approvalView, decisionKey, decisionTransition, type DecisionKey } from 
 import { hostFeatures } from "../features.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
-import type { DecisionExpiry, LocalRole, PendingApproval, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
+import { newestText } from "./streamed-text.js";
+import type { DecisionExpiry, LocalRole, OpenStream, PendingApproval, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
 
 /** An empty view. A client that knows its role up front (the VS Code host UI) passes it; the CLI learns it from `hosting` or a welcome. */
 export function createRoomView(init: { localRole?: LocalRole } = {}): RoomView {
@@ -38,6 +39,9 @@ export function hostingView(view: RoomView, hosting: { self: RoomParticipant; ro
     ...(hosting.agentConfig ? { agentConfig: hosting.agentConfig } : {}),
   };
 }
+
+/** The most streams, tools and turns a view holds open at once. No agent comes near it; a host that never closes any would otherwise fill the client's memory. */
+const maxOpen = 200;
 
 type FactBody = RoomFact extends infer F ? F extends unknown ? Omit<F, "at" | "replayed"> : never : never;
 type Emit = (fact: FactBody) => void;
@@ -186,7 +190,7 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
     case "agent.reasoning.delta": {
       const stream = event.type === "agent.message.delta" ? "message" : "reasoning", chunk = event.text ?? "", open = view.streams.find((item) => item.itemId === event.itemId);
       emit({ kind: "streamDelta", stream, itemId: event.itemId, turnId: event.turnId, chunk });
-      return { ...view, streams: open ? view.streams.map((item) => item === open ? { ...item, text: item.text + chunk } : item) : [...view.streams, { itemId: event.itemId, turnId: event.turnId, stream, text: chunk, startedAt: at }] };
+      return { ...view, streams: open ? view.streams.map((item) => item === open ? { ...item, text: newestText(item.text + chunk) } : item) : [...view.streams, { itemId: event.itemId, turnId: event.turnId, stream, text: newestText(chunk), startedAt: at } satisfies OpenStream].slice(-maxOpen) };
     }
     case "agent.message.completed":
     case "agent.reasoning.completed": {
@@ -201,7 +205,7 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
         ? { itemId: event.itemId, turnId: event.turnId, kind: "command", name: "Shell", detail: unwrapShellCommand(event.command ?? ""), ...(event.cwd ? { cwd: event.cwd } : {}), startedAt: at }
         : { itemId: event.itemId, turnId: event.turnId, kind: "tool", name: event.displayName, detail: event.summary ?? "", startedAt: at };
       emit({ kind: "toolStarted", tool });
-      return { ...view, tools: [...view.tools, tool] };
+      return { ...view, tools: [...view.tools, tool].slice(-maxOpen) };
     }
     case "command.output":
     case "tool.output":
@@ -226,7 +230,7 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
     case "turn.started":
       if (isTurnRunning(view, event.turnId)) return view;
       emit({ kind: "turnStarted", turnId: event.turnId });
-      return { ...view, activeTurns: [...view.activeTurns, { turnId: event.turnId, startedAt: at }], activePromptStartedAt: view.activePromptStartedAt ?? at, acceptedFiles: [] };
+      return { ...view, activeTurns: [...view.activeTurns, { turnId: event.turnId, startedAt: at }].slice(-maxOpen), activePromptStartedAt: view.activePromptStartedAt ?? at, acceptedFiles: [] };
     case "turn.completed": {
       const startedAt = view.activePromptStartedAt ?? view.activeTurns.find((turn) => turn.turnId === event.turnId)?.startedAt;
       emit({ kind: "turnEnded", turnId: event.turnId, ...(event.status ? { status: event.status } : {}), ...(startedAt !== undefined ? { durationMs: at - startedAt } : {}), ...(view.plan?.turnId === event.turnId ? { plan: view.plan } : {}) });

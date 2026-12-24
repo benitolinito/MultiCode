@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { wireCaptures, wireFrames } from "../testing/wire-fixtures.js";
 import type { AgentConfig, AgentEvent, QueuedPrompt, RoomParticipant, RoomServerMessage } from "../index.js";
-import { activeTurnIds, alertContext, createRoomView, participantGroups, promptAllowance, self, filesFromPatch, hostingView, isTurnRunning, isWorking, livePlan, planView, reduceRoom, undoAuthor, undoableTurnId, workspaceActionText, type RoomFact, type RoomView } from "./index.js";
+import { activeTurnIds, alertContext, createRoomView, participantGroups, promptAllowance, self, filesFromPatch, hostingView, isTurnRunning, isWorking, livePlan, maxStreamedText, newestText, planView, reduceRoom, undoAuthor, undoableTurnId, workspaceActionText, type RoomFact, type RoomView } from "./index.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "2026-01-01T00:00:00.000Z", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 
@@ -572,6 +572,38 @@ describe("reduceRoom family 5: streamed text and running tools", () => {
  * exit. Its facts are snapshotted (minus each `received` fact's view), so any
  * change in what the reducer says about a real conversation shows up in review.
  */
+describe("what a host never finishes sending", () => {
+  const send = (view: RoomView, event: object): RoomView => reduceRoom(view, { type: "agent.event", event: { threadId: "t", turnId: "turn", ...event } } as RoomServerMessage, 0).view;
+
+  it("keeps the newest part of one long stream, and says earlier text isn't shown", () => {
+    let view = createRoomView();
+    for (let index = 0; index < 100; index += 1) view = send(view, { type: "agent.message.delta", itemId: "m", text: `${"x".repeat(9_000)} ${index}\n` });
+    const text = view.streams[0]?.text ?? "";
+    expect(text.length).toBeLessThanOrEqual(maxStreamedText);
+    expect(text.length).toBeGreaterThan(maxStreamedText / 2);
+    expect(text).toMatch(/^… \(earlier text isn't shown\)\n/);
+    expect(text.endsWith(" 99\n")).toBe(true);
+    expect(text.match(/earlier text isn't shown/g)).toHaveLength(1);
+  });
+
+  it("leaves shorter text alone and never starts within a surrogate pair", () => {
+    expect(newestText("a".repeat(maxStreamedText))).toBe("a".repeat(maxStreamedText));
+    for (const lead of ["", "a"]) expect(newestText(`${lead}${"😀".repeat(maxStreamedText)}`)).not.toMatch(/\p{Cs}/u);
+    for (const end of ["", "a"]) expect(newestText(`${"😀".repeat(maxStreamedText)}${end}`)).not.toMatch(/\p{Cs}/u);
+  });
+
+  it("holds a bounded number of open streams, tools and turns, the newest ones", () => {
+    let view = createRoomView();
+    for (let index = 0; index < 500; index += 1) {
+      view = send(view, { type: "turn.started", turnId: `t${index}` });
+      view = send(view, { type: "agent.message.delta", itemId: `m${index}`, text: "a" });
+      view = send(view, { type: "command.started", itemId: `c${index}`, command: "ls" });
+    }
+    expect([view.streams.length, view.tools.length, view.activeTurns.length]).toEqual([200, 200, 200]);
+    expect([view.streams.at(-1)?.itemId, view.tools.at(-1)?.itemId, view.activeTurns.at(-1)?.turnId]).toEqual(["m499", "c499", "t499"]);
+  });
+});
+
 describe("golden conversation", () => {
   const conversation = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/conversation.json"), "utf8")) as Array<{ now: number; message: RoomServerMessage }>;
   const compact = (fact: RoomFact) => fact.kind === "received" ? { kind: fact.kind, at: fact.at, replayed: fact.replayed, type: fact.message.type } : fact;
