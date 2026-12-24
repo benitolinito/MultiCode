@@ -379,7 +379,7 @@ async function offerWithQueuedPrompt(room: Room): Promise<{ offer: TransferOffer
   return { offer, promptId, text };
 }
 
-/** The new host has the room: same invite, Carol kept her place and role, the queued prompt ran on Bob's Codex. */
+/** The new host has the room: same invite, Carol kept her place, the queued prompt ran on Bob's Codex. */
 async function roomCarriesOnAtB(room: Room, hostB: HostProcess, queued: { promptId: string; text: string }, carolFrom: number): Promise<void> {
   const invite = await hostB.invite({ timeoutMs: 30_000 });
   expect(invite.token).toBe(room.invite.token);
@@ -390,10 +390,10 @@ async function roomCarriesOnAtB(room: Room, hostB: HostProcess, queued: { prompt
   await expect(room.hostA.exited).resolves.toEqual({ code: 0, signal: null });
   expect(handoffExit(room.windowA.handoff("Bob"))).toMatchObject({ outcome: "handed-off", text: expect.stringContaining("Bob is hosting the room now") });
 
-  // Carol reconnects to the new host as herself, with the role she had.
+  // Carol reconnects to the new host as herself. She can still prompt, but whom Alice let review is not for her to say on Bob's machine.
   const again = await room.carol.welcome(carolFrom);
   expect(again.selfId).toBe(room.carolId);
-  expect(capabilitiesOf(again)).toContain("reviewer");
+  expect(capabilitiesOf(again)).toEqual(["viewer", "prompter"]);
   expect(room.carol.fatal.items).toEqual([]);
 
   // Her prompt, queued while the room moved, runs on Bob's machine, after the note about the handoff.
@@ -442,7 +442,7 @@ async function endAndRemove(room: Room, hostB: HostProcess | undefined): Promise
 // ---------------------------------------------------------------------------
 
 describe("handing a room from one VS Code window to another (process-level)", () => {
-  it("moves the room, its changes, invite, roles and queue to the window that accepts, which hosts it on the handoff branch", async () => {
+  it("moves the room, its changes, invite, people and queue to the window that accepts, which hosts it on the handoff branch", async () => {
     const room = await roomOfThree();
     const { windowB, cloneB, repoA } = room;
     const queued = await offerWithQueuedPrompt(room);

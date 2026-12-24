@@ -15,7 +15,7 @@ import { RoomStateStore } from "./room/room-state.js";
 import { conversationLine, HandoffTarget } from "./room/transfer-package.js";
 import { ShownOffers, TransferReceiver, isTransferServerMessage } from "./room/transfer-receiver.js";
 import { updateHint } from "./distribution.js";
-import { sanitizeTerminalText, sanitizeTerminalValue } from "./terminal-text.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 
 export const outdatedHint = updateHint();
 
