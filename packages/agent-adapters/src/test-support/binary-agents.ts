@@ -120,7 +120,8 @@ function minimalEnvironment(home: string): NodeJS.ProcessEnv {
     HOME: home,
     TMPDIR: process.env.TMPDIR ?? os.tmpdir(),
     LANG: "C.UTF-8",
-    ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+    // Without TEMP and TMP, programs on Windows put their temporary files in the system's own folder.
+    ...Object.fromEntries(["SystemRoot", "TEMP", "TMP"].flatMap((name) => process.env[name] ? [[name, process.env[name]]] : [])),
   };
 }
 
