@@ -250,6 +250,7 @@ function savedRoomSchema(warnings: string[]) {
     }),
     // Any string: the CLI's --name has no limits, and a stricter check would end rooms it saved.
     hostName: z.string(),
+    handedTo: optional(z.string()),
     checkpoint: z.object({ sequence: z.number().int().min(0), parent: z.string().regex(objectIdPattern) }),
     room,
     turns,

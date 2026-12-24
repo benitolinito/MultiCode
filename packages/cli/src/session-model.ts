@@ -10,6 +10,7 @@ import {
   currentHostFeatures,
   describeAgentPolicy,
   diffHunks,
+  handoffOfferText,
   hostFeature,
   describeMcpServers,
   describeProjectCommands,
@@ -29,7 +30,6 @@ import {
 import { canCompact, canRewindConversation, decisionExpiryNotice, filesFromPatch, historyTruncatedNotice, hostingView, createRoomView, isWorking, newPolicyWarnings, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type OpenStream, type PendingQuestion, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import type { UiEvent } from "./ui-events.js";
-import { handoffOfferText } from "./room/transfer-receiver.js";
 
 type Distribute<T> = T extends unknown ? T & { id: number } : never;
 
@@ -149,7 +149,7 @@ const slashCommands: SlashCommand[] = [
   { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", command: "revoke" },
   { name: "/revoke-grants", description: "Drop every command allowed for this session", command: "revoke-grants" },
   { name: "/invite", description: "Show the invite again", command: "invite" },
-  { name: "/handoff", args: "<name> full|summary | cancel", description: "Hand the room to someone, who hosts it from their machine and agent account", command: "handoff" },
+  { name: "/handoff", args: "<id> full|summary | cancel", description: "Hand the room to someone, who hosts it from their machine and agent account", command: "handoff" },
   { name: "/accept-handoff", description: "Take over the room you were offered" },
   { name: "/decline-handoff", description: "Say no to hosting the room you were offered" },
   { name: "/reviewer-invite", args: "[new]", description: "Show the reviewer invite; new replaces it", command: "reviewer-invite" },
@@ -366,12 +366,15 @@ export function applyLogLine(state: SessionState, raw: string): SessionState {
 
 export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now()): SessionState {
   switch (event.kind) {
-    case "hosting":
+    case "hosting": {
+      // The agent's names can be another person's text: a room handed over keeps the model its old host chose.
+      const hosting = sanitizeTerminalValue(event);
       return append(
-        { ...state, room: hostingView(state.room, event), connection: "connected" },
-        { kind: "log", level: "success", text: `Room ${event.roomCode} is open${event.agentConfig ? ` · ${event.agentConfig.displayName} is ready` : ""}` },
-        ...policyItems(state.room.agentConfig, event.agentConfig),
+        { ...state, room: hostingView(state.room, hosting), connection: "connected" },
+        { kind: "log", level: "success", text: `Room ${hosting.roomCode} is open${hosting.agentConfig ? ` · ${hosting.agentConfig.displayName} is ready` : ""}` },
+        ...policyItems(state.room.agentConfig, hosting.agentConfig),
       );
+    }
     case "connection":
       // Events written just before the process exited can arrive after it was marked ended.
       return state.connection === "ended" || state.connection === event.state ? state : { ...state, connection: event.state };
@@ -387,7 +390,7 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
       return next;
     }
     case "transfer": {
-      if (event.state === "offered") return append({ ...state, handoffOffer: event.offer }, ...handoffOfferText(sanitizeTerminalValue(event.offer)).map((text, index): NewItem => ({ kind: "event", tone: index ? "muted" : "warning", text })));
+      if (event.state === "offered") return append({ ...state, handoffOffer: event.offer }, ...handoffOfferText(event.offer, "terminal").map((text, index): NewItem => ({ kind: "event", tone: index ? "muted" : "warning", text })));
       if (event.state === "notice") return append(state, { kind: "event", tone: "warning", text: sanitizeTerminalValue(event.text) });
       const { handoffOffer: _offer, ...rest } = state;
       return event.state === "hosting" ? { ...rest, handedOver: true } : rest;

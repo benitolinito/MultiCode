@@ -68,6 +68,14 @@ describe("session model", () => {
     expect(state.transcript.at(-1)).toEqual(expect.objectContaining({ kind: "prompt", text: "Look", images: 2 }));
   });
 
+  it("shows the agent settings a handed-over room came with as plain text", () => {
+    const self = { id: "h", name: "Ben", joinedAt: "", host: true, synced: true, capabilities: ["viewer" as const] };
+    const agentConfig = { provider: "claude" as const, displayName: "Claude Code\u001B]0;owned\u0007", model: "opus\u009b2J", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
+    const state = applyUiEvent(initialSession(), { kind: "hosting", self, roomCode: "ROOM1-CODE2", agentConfig });
+    expect(state.room.agentConfig).toMatchObject({ displayName: "Claude Code", model: "opus" });
+    expect(state.transcript.at(-1)).toMatchObject({ text: "Room ROOM1-CODE2 is open · Claude Code is ready" });
+  });
+
   it("tells the host /quit ends the room for everyone, and offers only the host the invite commands", () => {
     const hosting = applyUiEvent(initialSession(), { kind: "hosting", self: { id: "h", name: "Ben", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] }, roomCode: "ROOM1-CODE2" });
     const commands = availableCommands(hosting);

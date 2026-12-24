@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { canRun, decisionDigest, decisionKey, hostingClientFeatures, newRejoinIdentity, type TransferOffer, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type DecisionKey, type DecisionRequest, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { canRun, handoffOfferText, decisionDigest, decisionKey, hostingClientFeatures, newRejoinIdentity, type TransferOffer, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type DecisionKey, type DecisionRequest, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { canRewindConversation, createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
@@ -13,7 +13,7 @@ import { readGitAuthor } from "./pull-request.js";
 import { hostRoom } from "./host.js";
 import { RoomStateStore } from "./room/room-state.js";
 import { conversationLine, HandoffTarget } from "./room/transfer-package.js";
-import { TransferReceiver, handoffOfferText, isTransferServerMessage } from "./room/transfer-receiver.js";
+import { ShownOffers, TransferReceiver, isTransferServerMessage } from "./room/transfer-receiver.js";
 import { updateHint } from "./distribution.js";
 import { sanitizeTerminalText, sanitizeTerminalValue } from "./terminal-text.js";
 
@@ -285,21 +285,29 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
     if (!room.send(message) && !room.admitted) console.error(err.warning("Not connected; that was not sent."));
   };
 
-  const target = new HandoffTarget({ code: invite.code, identity, cwd: process.cwd(), name: options.name, store: new RoomStateStore() });
+  const target = new HandoffTarget({ code: invite.code, identity, cwd: process.cwd(), name: options.name, relay: invite.baseUrl, store: new RoomStateStore() });
   /** A line about the handoff: a notice in the terminal UI, a warning or success line in a plain terminal. Plain text in, sanitized here. */
   const say = (text: string, good = false): void => {
     const clean = sanitizeTerminalText(text);
     if (uiEventsEnabled()) emitUiEvent({ kind: "transfer", state: "notice", text: clean }); else console.error(good ? err.success(clean) : err.warning(clean));
+  };
+  const offers = new ShownOffers((offer) => handoffOfferText(offer, "terminal").join("\n"));
+  const showOffer = (offer: TransferOffer): void => {
+    offers.shown(offer);
+    emitUiEvent({ kind: "transfer", state: "offered", offer });
+    if (!uiEventsEnabled()) handoffOfferText(offer, "terminal").forEach((line, index) => console.error(index ? `  ${line}` : err.info("◆", line)));
   };
   const receiver = new TransferReceiver({
     code: invite.code,
     identity,
     send: (message) => room.send(message),
     onOffer: (offer) => void target.refusal(offer).then((refusal) => {
-      if (refusal) { receiver.decline(refusal); say(`${offer.from.name} offered you the room, but it can't move here: ${refusal}`); return; }
-      emitUiEvent({ kind: "transfer", state: "offered", offer });
-      if (!uiEventsEnabled()) handoffOfferText(sanitizeTerminalValue(offer)).forEach((line, index) => console.error(index ? `  ${line}` : err.info("◆", line)));
+      // Withdrawn while the checkout was looked at, and maybe replaced: what was found is about this offer only.
+      if (receiver.pending !== offer) return;
+      if (refusal) { receiver.decline(refusal, offer); say(`${offer.from.name} offered you the room, but it can't move here: ${refusal}`); return; }
+      showOffer(offer);
     }),
+    onUnusable: (from, reason) => say(`${from} offered you the room, but it can't be taken over here: ${reason}`),
     applyPackage: (offer, plaintext) => target.applyPackage(offer, plaintext),
     applyCommit: (offer, plaintext) => target.applyCommit(offer, plaintext),
     onEnd: (outcome, offer) => {
@@ -323,9 +331,16 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
       if (text === "/accept-handoff" || text === "/decline-handoff") {
         const offered = receiver.pending;
         if (!offered) { console.error(err.error("No one has offered you the room.")); return; }
-        if (text === "/decline-handoff") { receiver.decline(); emitUiEvent({ kind: "transfer", state: "cleared" }); return; }
-        if (!receiver.accept()) console.error(err.error("Not connected; the handoff wasn't accepted."));
-        else say("Receiving the room…", true);
+        if (text === "/decline-handoff") { offers.answered(); receiver.decline(); emitUiEvent({ kind: "transfer", state: "cleared" }); return; }
+        const answer = offers.accept(offered);
+        if (answer === "unseen") { console.error(err.warning("Still looking at the offer; it's shown here in a moment.")); return; }
+        if (answer === "again") {
+          console.error(err.warning("This offer took the place of an earlier one, so nothing was accepted. Here it is again; /accept-handoff takes it."));
+          showOffer(offered);
+          return;
+        }
+        if (!receiver.accept(offered)) console.error(err.error("Not connected; the handoff wasn't accepted."));
+        else { offers.answered(); say("Receiving the room…", true); }
         return;
       }
       const command = participantCommand(text, view);

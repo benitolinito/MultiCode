@@ -89,7 +89,7 @@ async function carry(cwd: string, setup: Awaited<ReturnType<typeof room>>) {
     store,
     dataDirectory: data,
   });
-  write({ kind: "start", code, name: "Grace", identity: identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), offer });
+  write({ kind: "start", code, name: "Grace", identity: identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), relay: "wss://relay.example", offer });
   return { done, lines, store, sender, outcome, offer, identity, write };
 }
 

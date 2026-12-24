@@ -71,6 +71,11 @@ export interface SavedRoom {
     conversation?: AgentConversationTurn[];
   };
   hostName: string;
+  /**
+   * Whom a handoff sent this room's credentials to without them being seen to take it over, until this host has the
+   * room back: they may have it, which is what a relay refusing to resume it then most likely means.
+   */
+  handedTo?: string;
   /** The host process that saved it, so a restarted host can wait for it to exit. Missing or damaged means not running. */
   pid?: number;
   checkpoint: { sequence: number; parent: string };

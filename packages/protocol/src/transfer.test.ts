@@ -109,5 +109,6 @@ describe("room handoff crypto", () => {
     expect(() => decodeTransferPackage(encoded.subarray(0, encoded.byteLength - 1))).toThrow(TransferIntegrityError);
     expect(() => decodeTransferPackage(new Uint8Array())).toThrow(/no header/);
     expect(() => decodeTransferPackage(encodeTransferPackage({}).subarray(0, 4))).toThrow(TransferIntegrityError);
+    expect(() => decodeTransferPackage(encodeTransferPackage({}, Array.from({ length: 1_000 }, () => new Uint8Array())))).toThrow(/too many parts/);
   });
 });

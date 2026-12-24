@@ -1,6 +1,7 @@
 import {
   newTransferExchange,
   openTransfer,
+  readTransferOffer,
   transferProof,
   TransferAssembly,
   transferKey,
@@ -22,19 +23,32 @@ export function isTransferServerMessage(message: RoomServerMessage): message is 
 /** How a handoff ended for the person it was offered to. `hosting`: the room is theirs to start. */
 export type ReceiveOutcome = { outcome: "hosting" } | { outcome: "declined" | "cancelled" | "failed"; reason: string };
 
-/** What an offer says to the person it is made to, as plain lines: who, what it costs them, and what moves. Sanitize the offer first. */
-export function handoffOfferText(offer: TransferOffer): string[] {
-  const agent = offer.agent.provider === "claude" ? "Claude" : "Codex";
-  const size = offer.bytes >= 1024 * 1024 ? `${(offer.bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.max(1, Math.round(offer.bytes / 1024))} KiB`;
-  const list = (paths: readonly string[]) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}`;
-  return [
-    `${offer.from.name} offers to hand you this room. You'd host it from this checkout, and its ${agent} agent would run on your account and bill to you.`,
-    `${offer.workspace.changedFiles === 1 ? "1 changed file arrives" : `${offer.workspace.changedFiles} changed files arrive`} as uncommitted changes on a new branch from ${offer.workspace.baseCommit.slice(0, 12)} (${size}).`,
-    `The agent gets ${offer.conversation === "transcript" ? "the full conversation" : "a summary of the conversation"}${offer.agent.model ? `, on ${offer.agent.model}` : ""}, in ${offer.agent.permissionMode ?? "its default"} mode${offer.agent.provider === "claude" ? `, ${offer.agent.sandboxed ? "inside" : "without"} Claude's sandbox` : ""}.`,
-    ...(offer.workspace.held.length ? [`Kept as they are here (settings, hooks and CI never come from another machine): ${list(offer.workspace.held)}`] : []),
-    ...(offer.workspace.withheld.length ? [`Staying on ${offer.from.name}'s machine: ${list(offer.workspace.withheld)}`] : []),
-    "/accept-handoff to take it, /decline-handoff to say no.",
-  ];
+/**
+ * What the person has read of the offers made to them, so an answer goes to the offer they read. An offer that took the
+ * place of a different one they hadn't answered is shown once more before it can be taken: `/accept-handoff` may have
+ * been meant for the first.
+ */
+export class ShownOffers {
+  private current: { offer: TransferOffer; text: string; replaced: boolean } | undefined;
+
+  constructor(private readonly text: (offer: TransferOffer) => string) {}
+
+  /** The person was shown this offer. */
+  shown(offer: TransferOffer): void {
+    const before = this.current, text = this.text(offer);
+    this.current = { offer, text, replaced: before !== undefined && (before.replaced || before.text !== text) };
+  }
+
+  /** They answered, so the next offer stands on its own. */
+  answered(): void { this.current = undefined; }
+
+  /** What an accept of the pending offer means: take it, show it `again` first, or it was `unseen` so far. */
+  accept(pending: TransferOffer): "take" | "again" | "unseen" {
+    if (this.current?.offer !== pending) return "unseen";
+    if (!this.current.replaced) return "take";
+    this.current.replaced = false;
+    return "again";
+  }
 }
 
 /** Acknowledge every this many chunks, and the last one. */
@@ -62,7 +76,10 @@ export class TransferReceiver {
     code: string;
     identity: RejoinIdentity;
     send: (message: RoomClientMessage) => boolean;
+    /** The offer as `readTransferOffer` gives it: checked, with the host's text safe to show. */
     onOffer: (offer: TransferOffer) => void;
+    /** An offer this client can't take as it is, already declined; `reason` is plain text about the room. */
+    onUnusable?: (from: string, reason: string) => void;
     applyPackage: (offer: TransferOffer, plaintext: Buffer) => Promise<void>;
     applyCommit: (offer: TransferOffer, plaintext: Buffer) => Promise<void>;
     onEnd: (outcome: ReceiveOutcome, offer: TransferOffer) => void;
@@ -79,7 +96,14 @@ export class TransferReceiver {
 
   receive(message: TransferServerMessage): void {
     if (message.type === "room.transfer.offer") {
-      const offer = message.offer;
+      const read = readTransferOffer(message.offer);
+      if (!read.ok) {
+        // Without a usable ID there is nothing the host could match an answer to.
+        if (read.transferId) this.options.send({ type: "room.transfer.answer", transferId: read.transferId, accept: false, reason: `The room can't be taken over here: ${read.reason}`.slice(0, 300) });
+        if (this.state.stage === "idle") this.options.onUnusable?.(read.from, read.reason);
+        return;
+      }
+      const { offer } = read;
       // One handoff at a time; a new offer while one runs is a mistake on the host's side.
       if (this.state.stage !== "idle") { this.options.send({ type: "room.transfer.answer", transferId: offer.transferId, accept: false, reason: "Another handoff is already under way" }); return; }
       // Said rather than dropped: the host's clock may just be ahead of this one.
@@ -138,10 +162,12 @@ export class TransferReceiver {
     });
   }
 
-  /** Accept the pending offer. */
-  accept(): boolean {
-    if (this.state.stage !== "offered") return false;
-    const { offer } = this.state;
+  /**
+   * Accept `offer`, the one the person was shown. False when it is no longer the pending one: a host can withdraw an
+   * offer and make another while they answer.
+   */
+  accept(offer: TransferOffer): boolean {
+    if (this.state.stage !== "offered" || this.state.offer !== offer) return false;
     const exchange = newTransferExchange();
     const binding: TransferBinding = { transferId: offer.transferId, code: this.options.code, hostDh: offer.hostDh, targetDh: exchange.publicKey };
     if (!this.options.send({ type: "room.transfer.answer", transferId: offer.transferId, accept: true, targetDh: exchange.publicKey, proof: transferProof(this.options.identity, binding) })) return false;
@@ -150,9 +176,9 @@ export class TransferReceiver {
     return true;
   }
 
-  /** Decline the pending offer, saying why. */
-  decline(reason = "They declined"): boolean {
-    if (this.state.stage !== "offered") return false;
+  /** Decline the pending offer, saying why; with `offer`, only while that is the one pending. */
+  decline(reason = "They declined", offer?: TransferOffer): boolean {
+    if (this.state.stage !== "offered" || (offer && this.state.offer !== offer)) return false;
     this.options.send({ type: "room.transfer.answer", transferId: this.state.offer.transferId, accept: false, reason: reason.slice(0, 300) });
     this.end({ outcome: "declined", reason });
     return true;

@@ -724,5 +724,6 @@ export * from "./host-identity.js";
 export * from "./decision-digest.js";
 export * from "./session-status.js";
 export * from "./transfer.js";
+export * from "./transfer-offer.js";
 export * from "./usage.js";
 export * from "./version.js";

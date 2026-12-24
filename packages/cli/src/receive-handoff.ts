@@ -7,7 +7,7 @@
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import type { HandoffReceiveInput, HandoffReceiveOutput, RejoinIdentity } from "@multicode/protocol";
+import { readTransferOffer, type HandoffReceiveInput, type HandoffReceiveOutput, type RejoinIdentity } from "@multicode/protocol";
 import { conversationLine, HandoffTarget } from "./room/transfer-package.js";
 import { TransferReceiver, isTransferServerMessage } from "./room/transfer-receiver.js";
 import { RoomStateStore } from "./room/room-state.js";
@@ -55,8 +55,10 @@ export async function receiveHandoff(options: {
   const lines = createInterface({ input: options.input, crlfDelay: Infinity });
 
   const start = (line: Extract<HandoffReceiveInput, { kind: "start" }>): void => {
+    const read = readTransferOffer(line.offer);
+    if (!read.ok) { output({ kind: "end", outcome: "failed", reason: read.reason }); finish(); return; }
     const identity = identityFrom(line.identity);
-    const target = new HandoffTarget({ code: line.code, identity, cwd: options.cwd, name: line.name, store: options.store ?? new RoomStateStore(), ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}), ...(options.install ? { install: options.install } : {}) });
+    const target = new HandoffTarget({ code: line.code, identity, cwd: options.cwd, name: line.name, ...(line.relay ? { relay: line.relay } : {}), store: options.store ?? new RoomStateStore(), ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}), ...(options.install ? { install: options.install } : {}) });
     const created: TransferReceiver = receiver = new TransferReceiver({
       code: line.code,
       identity,
@@ -67,7 +69,7 @@ export async function receiveHandoff(options: {
           if (ended) return;
           // Not declined: the person picked this folder, and may pick another for the same offer.
           if (refusal) { output({ kind: "refused", reason: pickedFolderRefusal(refusal) }); finish(); return; }
-          created.accept();
+          created.accept(offer);
         }, (error: unknown) => {
           if (!ended) created.decline(`The folder couldn't be checked: ${error instanceof Error ? error.message : String(error)}`);
         });

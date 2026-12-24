@@ -48,9 +48,12 @@ export interface TransferOffer {
   hostDh: string;
   /** Milliseconds since the epoch, by the host's clock. */
   expiresAt: number;
-  agent: { provider: AgentProvider; model?: string; effort?: string; permissionMode?: AgentPermissionMode; sandboxed?: boolean };
+  /** `sandboxDomains`: with `sandboxed`, what sandboxed commands may reach; older hosts don't say. */
+  agent: { provider: AgentProvider; model?: string; effort?: string; permissionMode?: AgentPermissionMode; sandboxed?: boolean; sandboxDomains?: string[] };
   conversation: "transcript" | "summary";
   workspace: { baseCommit: string; branch?: string; changedFiles: number; withheld: string[]; held: string[] };
+  /** The room's limits, which the new host pays under: prompts a person, and dollars for the room. Older hosts don't say. */
+  limits?: { prompts: number | null; spendUsd: number | null };
   bytes: number;
 }
 
@@ -185,12 +188,16 @@ export function encodeTransferPackage(header: unknown, parts: readonly Uint8Arra
   return Buffer.concat(pieces);
 }
 
+/** More parts than any package has: each is an object of its own, so a package of empty ones would fill the memory. */
+const maxPackageParts = 8;
+
 /** The header (parsed JSON, still unchecked) and the binary parts of `encodeTransferPackage`. */
 export function decodeTransferPackage(bytes: Uint8Array): { header: unknown; parts: Buffer[] } {
   const buffer = Buffer.from(bytes);
   const pieces: Buffer[] = [];
   let offset = 0;
   while (offset < buffer.byteLength) {
+    if (pieces.length > maxPackageParts) throw new TransferIntegrityError("The room handoff has too many parts");
     if (offset + 4 > buffer.byteLength) throw new TransferIntegrityError("The room handoff ends partway through a part");
     const length = buffer.readUInt32BE(offset);
     offset += 4;

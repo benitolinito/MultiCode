@@ -4,18 +4,23 @@
  * The package (sent first, after the person accepts) holds the room's files as a thin bundle and the conversation:
  * Claude's transcript when the old host chose to send it, and always a summary, which the new host falls back to
  * when the transcript can't be resumed. The commit (sent once the package is in place) holds the room itself: its
- * code and secret, the relay credentials that let the new host take it over, the reviewer invites, the room's
- * state (participants' roles, queue, conversation shown to clients) and any files that changed since the package.
+ * code and secret, the relay credentials that let the new host take it over, the room's state (who is remembered,
+ * queue, conversation shown to clients) and any files that changed since the package.
+ *
+ * The person accepted what the offer said, so that is what is installed: the agent, its mode, sandbox and limits come
+ * from the offer (`installedAgent`), the relay is the one they are in the room through, and a conversation is resumed
+ * only if this handoff put it here. Who may approve what the agent does is theirs to choose, so no reviewer comes along.
  */
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { exportClaudeTranscript, installClaudeTranscript, type ClaudeTranscript, type ClaudeTranscriptInstall } from "@multicode/agent-adapters";
+import { exportClaudeTranscript, installClaudeTranscript, parseSandboxDomains, type ClaudeTranscript, type ClaudeTranscriptInstall } from "@multicode/agent-adapters";
 import { canonicalRoomCode, decodeTransferPackage, delegatedHostIdentity, encodeTransferPackage, hostDelegationsSchema, type RejoinIdentity, type TransferOffer, type TranscriptEntry } from "@multicode/protocol";
 import { adoptDirectHostedWorkspace, inspectAdoptableCheckout, receiveHandoffBundle } from "@multicode/workspace";
 import { z } from "zod";
 import type { RoomHostSnapshot } from "./room-host.js";
+import { defaultRelayUrl, remoteUrl } from "../room-common.js";
 import { currentRoomStateVersion, parseSavedRoom } from "./room-state-schema.js";
-import type { RoomStateStore, SavedRoom } from "./room-state.js";
+import { savedAgentMode, savedAgentModeFields, type RoomStateStore, type SavedRoom } from "./room-state.js";
 
 /** The most summary text the new host's agent is given, in UTF-8 bytes. */
 export const maxSummaryBytes = 24_000;
@@ -41,20 +46,25 @@ const commitHeaderSchema = z.object({
   room: z.object({
     code: z.string(),
     secret: z.string(),
-    reviewerSecret: z.string().optional(),
-    reviewerKeys: z.array(z.unknown()).optional(),
     /** For a room whose host signs its frames: the handoffs that led to this one, the last naming the target's rejoin key. */
     hostDelegations: hostDelegationsSchema.optional(),
     relay: z.object({ url: z.string(), resumeToken: z.string().min(1) }),
   }),
-  agent: z.looseObject({ provider: z.enum(["claude", "codex"]) }),
+  /** Only compared with the offer (see `agentMismatch`); anything else in it is dropped. */
+  agent: z.object({
+    provider: z.enum(["claude", "codex"]),
+    model: z.string().optional(),
+    effort: z.string().optional(),
+    mode: z.string().optional(),
+    permissionMode: z.string().optional(),
+    claudeSandbox: z.object({ allowedDomains: z.array(z.string()) }).optional(),
+  }),
   checkpointSequence: z.number().int().nonnegative(),
   /** The final handoff commit; when it is not the package's, the delta bundle is the commit's first part. */
   handoff: z.object({ commit, ref }),
   room_state: z.unknown(),
 });
-export type CommitHeader = Omit<z.infer<typeof commitHeaderSchema>, "agent" | "room_state" | "room"> & {
-  room: Omit<z.infer<typeof commitHeaderSchema>["room"], "reviewerKeys"> & { reviewerKeys?: SavedRoom["reviewerKeys"] };
+export type CommitHeader = Omit<z.infer<typeof commitHeaderSchema>, "agent" | "room_state"> & {
   agent: Omit<SavedRoom["agent"], "threadId" | "conversation">;
   room_state: RoomHostSnapshot;
 };
@@ -105,21 +115,24 @@ export interface HandoffNote {
   branch: string;
   held: string[];
   withheld: string[];
+  /** Domains the old host's sandbox allowed that its offer didn't mention, so they weren't taken over. */
+  droppedDomains?: string[];
 }
 
 export const handoffNoteFile = "handoff.json";
 
-/** The handoff note in a session directory, removed as it is read so a later restart doesn't repeat it. */
-export async function takeHandoffNote(sessionDirectory: string): Promise<HandoffNote | undefined> {
-  const file = path.join(sessionDirectory, handoffNoteFile);
+/** The handoff note in a session directory, there until the room has started here once (see `clearHandoffNote`). */
+export async function readHandoffNote(sessionDirectory: string): Promise<HandoffNote | undefined> {
   try {
-    const note = JSON.parse(await readFile(file, "utf8")) as HandoffNote;
-    await rm(file, { force: true });
+    const note = JSON.parse(await readFile(path.join(sessionDirectory, handoffNoteFile), "utf8")) as HandoffNote;
     return typeof note.from === "string" && typeof note.workspace === "string" ? note : undefined;
   } catch {
     return undefined;
   }
 }
+
+/** Forget the handoff note, so a later restart doesn't repeat it. */
+export async function clearHandoffNote(sessionDirectory: string): Promise<void> { await rm(path.join(sessionDirectory, handoffNoteFile), { force: true }).catch(() => undefined); }
 
 /** The package's plaintext, on the old host. */
 export async function encodePackage(options: { baseCommit: string; handoff: { commit: string; ref: string; bundle?: Buffer }; summary: string; transcriptOf?: { sessionId: string; cwd: string } }): Promise<{ plaintext: Buffer; conversation: "transcript" | "summary"; transcriptError?: string }> {
@@ -149,7 +162,7 @@ export function encodeCommit(header: CommitHeader, delta?: Buffer): Buffer {
 export interface AdoptedRoom { code: string; root: string; branch: string; conversation: "transcript" | "summary"; transcript?: TranscriptOutcome; held: string[]; note?: string }
 
 /** How the transcript arrived, when the agent resumes it (see ClaudeTranscriptInstall). */
-export type TranscriptOutcome = Exclude<ClaudeTranscriptInstall, "unreadable">;
+export type TranscriptOutcome = Exclude<ClaudeTranscriptInstall["outcome"], "unreadable">;
 
 /** A line for the people in the room about where the agent's conversation came from. */
 export function conversationLine(conversation: "transcript" | "summary", transcript: TranscriptOutcome | undefined): string {
@@ -159,11 +172,36 @@ export function conversationLine(conversation: "transcript" | "summary", transcr
   return "The agent carries on the same conversation.";
 }
 
+/** The agent settings an accepted offer installs. Nothing else of the old host's agent comes along, a conversation to resume least of all. */
+export function installedAgent(offer: TransferOffer["agent"]): Omit<SavedRoom["agent"], "threadId" | "conversation"> {
+  return {
+    provider: offer.provider,
+    ...(offer.model ? { model: offer.model } : {}),
+    ...(offer.effort ? { effort: offer.effort } : {}),
+    ...savedAgentModeFields(offer.provider, offer.permissionMode),
+    ...(offer.sandboxed && offer.provider === "claude" ? { claudeSandbox: { allowedDomains: parseSandboxDomains(offer.sandboxDomains ?? []) } } : {}),
+  };
+}
+
+/** The room's state as it moves to another host: people keep their prompting role, and nobody is a reviewer or host there. */
+export function stateToHandOver(state: RoomHostSnapshot, limits: TransferOffer["limits"]): RoomHostSnapshot {
+  return {
+    ...state,
+    returning: state.returning.filter(([, remembered]) => remembered.id !== "host").map(([key, { id, capabilities }]) => [key, { id, capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host") }]),
+    // "host" is whoever hosts: a prompt the old host queued is one more participant's now, not the new host's own.
+    queue: state.queue.map((prompt) => prompt.participantId === "host" ? { ...prompt, participantId: "previous-host" } : prompt),
+    ...(limits ? { promptLimit: limits.prompts, spendLimitUsd: limits.spendUsd } : {}),
+  };
+}
+
 /** Why the room's agent can't come as it was offered, or nothing when it matches. */
 export function agentMismatch(offer: TransferOffer["agent"], agent: CommitHeader["agent"]): string | undefined {
   if (agent.provider !== offer.provider) return `the offer was for a ${offer.provider} agent, but ${agent.provider} arrived`;
-  if ((agent.permissionMode ?? undefined) !== (offer.permissionMode ?? undefined)) return `the offer was for ${offer.permissionMode ?? "the default"} mode, but ${agent.permissionMode ?? "the default"} arrived`;
+  const { mode, ignored } = savedAgentMode(agent);
+  if (ignored !== undefined || mode !== offer.permissionMode) return `the offer was for ${offer.permissionMode ?? "the default"} mode, but ${mode ?? "another"} arrived`;
   if (Boolean(agent.claudeSandbox) !== Boolean(offer.sandboxed)) return offer.sandboxed ? "the offer was for a sandboxed agent, but it arrived without the sandbox" : "the offer was for an agent without the sandbox, but it arrived sandboxed";
+  const allowed = new Set(agent.claudeSandbox?.allowedDomains), offered = offer.sandboxDomains;
+  if (offered && (offered.length !== allowed.size || offered.some((domain) => !allowed.has(domain)))) return "the sandbox arrived with other allowed domains than the offer named";
   return undefined;
 }
 
@@ -187,6 +225,8 @@ export class HandoffTarget {
     cwd: string;
     /** The new host's display name. */
     name: string;
+    /** The relay this client is in the room through, where the room stays. */
+    relay?: string;
     store: RoomStateStore;
     dataDirectory?: string;
     install?: (transcript: ClaudeTranscript, cwd: string) => Promise<ClaudeTranscriptInstall>;
@@ -199,12 +239,24 @@ export class HandoffTarget {
   /** Why this checkout can't take the room over, or nothing when it can. */
   async refusal(offer: TransferOffer): Promise<string | undefined> {
     try {
+      // Before anything is answered, so settings that can't be installed don't fail once the credentials are here.
+      installedAgent(offer.agent);
       const { root } = await inspectAdoptableCheckout({ cwd: this.options.cwd, baseCommit: offer.workspace.baseCommit });
       if (root !== await realpath(this.options.cwd)) return `Run multicode join from the repository's top folder (${root}) to take the room over`;
       return undefined;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
+  }
+
+  /**
+   * The relay to carry the room on through: the one this client reached it by, whatever the old host names. A client
+   * that didn't say (an older VS Code extension with this CLI) can only be on the public one.
+   */
+  private relayFor(named: string): string {
+    if (this.options.relay) return this.options.relay;
+    if (remoteUrl(named, "").href !== remoteUrl(defaultRelayUrl, "").href) throw new Error("This MultiCode extension is too old to take a room over on this relay. Update it, then ask for the room again");
+    return defaultRelayUrl;
   }
 
   async applyPackage(offer: TransferOffer, plaintext: Buffer): Promise<void> {
@@ -217,7 +269,7 @@ export class HandoffTarget {
     const [bundle, transcriptPart] = parts;
     if (bundle?.byteLength) await receiveHandoffBundle({ cwd: this.options.cwd, roomId: this.roomId, baseCommit: offer.workspace.baseCommit, bundle, ref: parsed.data.handoff.ref, commit: parsed.data.handoff.commit });
     let transcript: ClaudeTranscript | undefined;
-    if (parsed.data.transcript && transcriptPart) {
+    if (offer.conversation === "transcript" && parsed.data.transcript && transcriptPart) {
       try {
         transcript = { ...parsed.data.transcript, files: JSON.parse(transcriptPart.toString("utf8")) as ClaudeTranscript["files"] };
       } catch {
@@ -236,6 +288,7 @@ export class HandoffTarget {
     const header = parsed.data as unknown as CommitHeader;
     const roomId = this.roomId;
     if (canonicalRoomCode(header.room.code)?.replace("-", "") !== roomId) throw new Error("The room's state is for another room");
+    const relay = this.relayFor(header.room.relay.url);
     // Without the old host's signature for this machine's key, the people in the room would refuse it as their host.
     const hostIdentity = header.room.hostDelegations ? delegatedHostIdentity(header.room.code, header.room.secret, header.room.hostDelegations, this.options.identity) : undefined;
     // The person accepted the agent the offer described; one that runs differently is refused, not adopted.
@@ -251,9 +304,9 @@ export class HandoffTarget {
     // The conversation first, so a transcript that can't be resumed falls back before anything changes.
     let threadId: string | undefined;
     let transcript: TranscriptOutcome | undefined;
-    if (header.agent.provider === "claude" && received.transcript) {
-      const installed = await (this.options.install ?? installClaudeTranscript)(received.transcript, root).catch(() => "unreadable" as const);
-      if (installed !== "unreadable") { threadId = received.transcript.sessionId; transcript = installed; }
+    if (offer.agent.provider === "claude" && offer.conversation === "transcript" && received.transcript) {
+      const installed = await (this.options.install ?? installClaudeTranscript)(received.transcript, root).catch(() => ({ outcome: "unreadable" }) as const);
+      if (installed.outcome !== "unreadable") { threadId = installed.sessionId; transcript = installed.outcome; }
     }
     const conversation = threadId ? "transcript" as const : "summary" as const;
     const draft = (workspace: string, checkpointParent: string): SavedRoom => ({
@@ -261,13 +314,11 @@ export class HandoffTarget {
       roomId,
       code: header.room.code,
       secret: header.room.secret,
-      ...(header.room.reviewerSecret ? { reviewerSecret: header.room.reviewerSecret } : {}),
-      ...(header.room.reviewerKeys?.length ? { reviewerKeys: header.room.reviewerKeys } : {}),
       ...(hostIdentity ? { hostIdentity } : {}),
-      transport: { kind: "relay", url: header.room.relay.url, resumeToken: header.room.relay.resumeToken },
+      transport: { kind: "relay", url: relay, resumeToken: header.room.relay.resumeToken },
       workspace,
       baseCommit: offer.workspace.baseCommit,
-      agent: { ...header.agent, ...(threadId ? { threadId } : {}) },
+      agent: { ...installedAgent(offer.agent), ...(threadId ? { threadId } : {}) },
       hostName: this.options.name,
       pid: process.pid,
       checkpoint: { sequence: header.checkpointSequence, parent: checkpointParent },
@@ -277,11 +328,14 @@ export class HandoffTarget {
     // Checked as a restarted host will read it, before the checkout changes.
     const check = parseSavedRoom(JSON.parse(JSON.stringify(draft(root, header.handoff.commit))));
     if (!check.ok) throw new Error(`The room's state can't be resumed here (${check.reason})`);
+    // Whatever the old host's version sent.
+    check.room.room = stateToHandOver(check.room.room, offer.limits);
 
     const branch = `multicode/handoff-${roomId.toLowerCase()}`;
     const adopted = await adoptDirectHostedWorkspace({ cwd: root, roomId, baseCommit: offer.workspace.baseCommit, commit: header.handoff.commit, branch, ...(this.options.dataDirectory ? { dataDirectory: this.options.dataDirectory } : {}) });
     const workspace = adopted.hosted.workspacePath;
-    const note: HandoffNote = { from: header.from, workspace, conversation, ...(transcript ? { transcript } : {}), summary: received.header.summary, branch: adopted.branch, held: adopted.held, withheld: offer.workspace.withheld };
+    const droppedDomains = offer.agent.sandboxed && !offer.agent.sandboxDomains ? header.agent.claudeSandbox?.allowedDomains ?? [] : [];
+    const note: HandoffNote = { from: offer.from.name, workspace, conversation, ...(transcript ? { transcript } : {}), summary: received.header.summary, branch: adopted.branch, held: adopted.held, withheld: offer.workspace.withheld, ...(droppedDomains.length ? { droppedDomains } : {}) };
     const noteFile = path.join(adopted.hosted.sessionDirectory, handoffNoteFile);
     // The note first and the saved room last: a saved room here is the room's credentials on a second machine, so
     // it exists only once everything else is in place, and is taken back out if saving it fails part-way.

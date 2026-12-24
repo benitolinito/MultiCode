@@ -15,8 +15,11 @@ import type { TransferOffer, TransferPhase } from "./transfer.js";
  * command that key (`identity`, PKCS#8 DER, base64url) on its stdin, never on the command line or in the environment.
  */
 export type HandoffReceiveInput =
-  /** The first line: the room, the new host's display name, the connection's rejoin key, and the offer they accepted. */
-  | { kind: "start"; code: string; name: string; identity: string; offer: TransferOffer }
+  /**
+   * The first line: the room, the new host's display name, the connection's rejoin key, and the offer they accepted.
+   * `relay`: the relay the client is in the room through, where the room stays.
+   */
+  | { kind: "start"; code: string; name: string; identity: string; relay?: string; offer: TransferOffer }
   /** A `room.transfer.chunk` or `room.transfer.cancelled` from the host. */
   | { kind: "message"; message: Extract<RoomServerMessage, { type: "room.transfer.chunk" | "room.transfer.cancelled" }> }
   /** The client lost its room connection, or the person gave up: the command tells the host and ends. */

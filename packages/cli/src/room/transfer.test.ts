@@ -1,6 +1,6 @@
-import { newRejoinIdentity, rejoinPublicKey, transferChunkBytes, type RoomClientMessage, type RoomServerMessage, type TransferOffer } from "@multicode/protocol";
+import { handoffOfferText, newRejoinIdentity, rejoinPublicKey, transferChunkBytes, type RoomClientMessage, type RoomServerMessage, type TransferOffer } from "@multicode/protocol";
 import { describe, expect, it } from "vitest";
-import { TransferReceiver, isTransferServerMessage, type ReceiveOutcome } from "./transfer-receiver.js";
+import { ShownOffers, TransferReceiver, isTransferServerMessage, type ReceiveOutcome } from "./transfer-receiver.js";
 import { TransferSender, type TransferClientMessage, type TransferTimeouts } from "./transfer-sender.js";
 
 const code = "ABCDE-FGHJK";
@@ -93,7 +93,7 @@ describe("room handoff, sender and receiver", () => {
     run.sender.start();
     await settled(() => Boolean(run.offered));
     expect(run.offered).toMatchObject({ transferId: run.sender.transferId, from: { name: "Ada" }, bytes: run.packagePlaintext.byteLength + 28 });
-    expect(run.receiver.accept()).toBe(true);
+    expect(run.receiver.accept(run.offered!)).toBe(true);
     await settled(() => run.targetEnd !== undefined);
     expect(run.committed).toBe(true);
     expect(run.received.package?.equals(run.packagePlaintext)).toBe(true);
@@ -118,7 +118,7 @@ describe("room handoff, sender and receiver", () => {
     const run = pair({ identity: newRejoinIdentity() });
     run.sender.start();
     await settled(() => Boolean(run.offered));
-    run.receiver.accept();
+    run.receiver.accept(run.offered!);
     await expect(run.sender.done).resolves.toMatchObject({ outcome: "failed", reason: expect.stringMatching(/didn't come from the person the room admitted/) });
     await settled(() => run.targetEnd !== undefined);
     expect(run.targetEnd).toMatchObject({ outcome: "cancelled" });
@@ -138,7 +138,7 @@ describe("room handoff, sender and receiver", () => {
     const run = pair({ applyPackage: () => new Promise((resolve) => setTimeout(resolve, 50)) });
     run.sender.start();
     await settled(() => Boolean(run.offered));
-    run.receiver.accept();
+    run.receiver.accept(run.offered!);
     await settled(() => run.toTarget.some((message) => message.type === "room.transfer.chunk"));
     expect(run.sender.cancel("Changed my mind")).toBe(true);
     await expect(run.sender.done).resolves.toEqual({ outcome: "cancelled", reason: "Changed my mind" });
@@ -154,7 +154,7 @@ describe("room handoff, sender and receiver", () => {
       const run = pair({ applyPackage: () => { applying = true; return new Promise<void>((resolve) => { finishApply = resolve; }); } });
       run.sender.start();
       await settled(() => Boolean(run.offered));
-      run.receiver.accept();
+      run.receiver.accept(run.offered!);
       await settled(() => applying);
       if (how === "fail") {
         run.receiver.fail("The window closed");
@@ -181,7 +181,7 @@ describe("room handoff, sender and receiver", () => {
     const run = pair({ stallMs: 60, applyPackage: () => { applying = true; return new Promise(() => undefined); } });
     run.sender.start();
     await settled(() => Boolean(run.offered));
-    run.receiver.accept();
+    run.receiver.accept(run.offered!);
     await settled(() => applying);
     run.receiver.fail("The window closed");
     expect(run.targetEnd).toBeUndefined();
@@ -197,7 +197,7 @@ describe("room handoff, sender and receiver", () => {
     const stalled = pair({ timeouts: { stallMs: 40 }, drop: new Set(["room.transfer.progress"]) });
     stalled.sender.start();
     await settled(() => Boolean(stalled.offered));
-    stalled.receiver.accept();
+    stalled.receiver.accept(stalled.offered!);
     await expect(stalled.sender.done).resolves.toMatchObject({ outcome: "timed-out", reason: "the transfer stalled" });
   });
 
@@ -205,7 +205,7 @@ describe("room handoff, sender and receiver", () => {
     const run = pair({ stallMs: 40, drop: new Set(["room.transfer.chunk"]) });
     run.sender.start();
     await settled(() => Boolean(run.offered));
-    run.receiver.accept();
+    run.receiver.accept(run.offered!);
     await settled(() => run.targetEnd !== undefined);
     expect(run.targetEnd).toMatchObject({ outcome: "failed" });
     await expect(run.sender.done).resolves.toMatchObject({ outcome: "failed" });
@@ -215,13 +215,13 @@ describe("room handoff, sender and receiver", () => {
     const refused = pair({ applyPackage: async () => { throw new Error("This checkout has uncommitted changes"); } });
     refused.sender.start();
     await settled(() => Boolean(refused.offered));
-    refused.receiver.accept();
+    refused.receiver.accept(refused.offered!);
     await expect(refused.sender.done).resolves.toEqual({ outcome: "failed", reason: "This checkout has uncommitted changes" });
 
     const gone = pair({ applyPackage: () => new Promise(() => undefined) });
     gone.sender.start();
     await settled(() => Boolean(gone.offered));
-    gone.receiver.accept();
+    gone.receiver.accept(gone.offered!);
     await settled(() => gone.toTarget.some((message) => message.type === "room.transfer.chunk"));
     gone.leave();
     await expect(gone.sender.done).resolves.toEqual({ outcome: "failed", reason: "they left the room" });
@@ -231,7 +231,7 @@ describe("room handoff, sender and receiver", () => {
     const run = pair({ timeouts: { takeoverMs: 30 } });
     run.sender.start();
     await settled(() => Boolean(run.offered));
-    run.receiver.accept();
+    run.receiver.accept(run.offered!);
     await expect(run.sender.done).resolves.toMatchObject({ outcome: "timed-out", reason: "the new host didn't take the room over" });
     expect(run.committed).toBe(true);
   });
@@ -241,7 +241,7 @@ describe("room handoff, sender and receiver", () => {
     const run = pair({ commitBytes: transferChunkBytes * 3, applyCommit: () => new Promise<void>((resolve) => { release = resolve; }), timeouts: { takeoverMs: 400 } });
     run.sender.start();
     await settled(() => Boolean(run.offered));
-    run.receiver.accept();
+    run.receiver.accept(run.offered!);
     await settled(() => run.toTarget.some((message) => message.type === "room.transfer.chunk" && message.phase === "commit"));
     // From the first chunk of the commit, not its last acknowledgement: the target may already hold the credentials.
     expect(run.sender.committed).toBe(true);
@@ -267,5 +267,55 @@ describe("room handoff, sender and receiver", () => {
     run.sender.start();
     await expect(run.sender.done).resolves.toMatchObject({ outcome: "declined", reason: expect.stringMatching(/already expired by this machine's clock/) });
     expect(run.offered).toBeUndefined();
+  });
+
+  /** A target's receiver on its own, for what a host of another make sends. */
+  function lone() {
+    const sent: RoomClientMessage[] = [], unusable: string[] = [];
+    let offered: TransferOffer | undefined;
+    const receiver = new TransferReceiver({ code, identity: newRejoinIdentity(), send: (message) => { sent.push(message); return true; }, onOffer: (value) => { offered = value; }, onUnusable: (from, reason) => unusable.push(`${from}: ${reason}`), applyPackage: async () => undefined, applyCommit: async () => undefined, onEnd: () => undefined });
+    const full = (id: string, overrides: Partial<TransferOffer> = {}): TransferOffer => ({ ...offer, transferId: id.repeat(22), hostDh: "h".repeat(43), expiresAt: Date.now() + 60_000, bytes: 10, ...overrides });
+    return { receiver, sent, unusable, full, offered: () => offered as TransferOffer };
+  }
+
+  it("accepts only the offer it is given, not one that took its place", () => {
+    const { receiver, sent, full, offered } = lone();
+    receiver.receive({ type: "room.transfer.offer", offer: full("a") });
+    const first = offered();
+    receiver.receive({ type: "room.transfer.cancelled", transferId: first.transferId, reason: "Changed" });
+    receiver.receive({ type: "room.transfer.offer", offer: full("b", { agent: { provider: "claude", permissionMode: "auto-edit" } }) });
+    expect(receiver.accept(first)).toBe(false);
+    expect(receiver.decline("This checkout can't take it", first)).toBe(false);
+    expect(sent).toEqual([]);
+    expect(receiver.accept(offered())).toBe(true);
+    expect(sent).toEqual([expect.objectContaining({ transferId: "b".repeat(22), accept: true })]);
+  });
+
+  it("declines an offer it can't show or use as it is, saying why on both sides", () => {
+    const { receiver, sent, unusable, full } = lone();
+    receiver.receive({ type: "room.transfer.offer", offer: full("a", { from: { name: "Ada\nx" }, agent: { provider: "claude", permissionMode: "yolo" as never } }) });
+    expect(receiver.pending).toBeUndefined();
+    expect(sent).toEqual([expect.objectContaining({ transferId: "a".repeat(22), accept: false, reason: expect.stringContaining("Update MultiCode") })]);
+    expect(unusable).toEqual([expect.stringContaining("Ada x: its agent runs in a mode this MultiCode doesn't know")]);
+  });
+
+  it("shows an offer again before it is taken when it replaced another the person hadn't answered", () => {
+    const { full } = lone();
+    const offers = new ShownOffers((value) => handoffOfferText(value, "terminal").join("\n"));
+    const first = full("a"), second = full("b", { conversation: "transcript" }), same = full("c", { conversation: "transcript" });
+    expect(offers.accept(first)).toBe("unseen");
+    offers.shown(first);
+    expect(offers.accept(first)).toBe("take");
+    expect(offers.accept(second)).toBe("unseen");
+    offers.shown(second);
+    expect(offers.accept(second)).toBe("again");
+    offers.shown(second);
+    expect(offers.accept(second)).toBe("take");
+    // The same words again are the same offer to the person; and once answered, the next stands on its own.
+    offers.shown(same);
+    expect(offers.accept(same)).toBe("take");
+    offers.answered();
+    offers.shown(first);
+    expect(offers.accept(first)).toBe("take");
   });
 });

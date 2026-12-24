@@ -196,7 +196,8 @@ export interface HostCommandResults {
   /** `reason`: why nothing resumed (the queue wasn't paused, or the agent has stopped). */
   "resume-queue": { resumed: boolean; reason?: string };
   /** The offer went out; how it ends is told in the room. */
-  transfer: { offered: true; participant: string };
+  /** `participantId`: whom, as names are labels anyone can choose; older hosts don't say. */
+  transfer: { offered: true; participant: string; participantId?: string };
   /** `cancelled`: false when there was nothing to cancel, or the new host already has the room. */
   "transfer-cancel": { cancelled: boolean };
   /** `entries`: how many rows the transcript has; `truncated`: earlier activity is missing from it. */

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { clientFeature, closeCode, decodeTransferPackage, delegatedHostIdentity, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent } from "@multicode/protocol";
+import { clientFeature, closeCode, decodeTransferPackage, delegatedHostIdentity, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent, type TransferOffer } from "@multicode/protocol";
 import { createAgentAdapter, readProjectCommands } from "@multicode/agent-adapters";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
@@ -18,6 +18,7 @@ import type { HostReporter } from "./host-reporter.js";
 import { agentPromptText, HostedRoom, stopPlan, withCommand, withImageNote, withWorkspaceChanges, workspaceChangeNote, type HostedRoomOptions } from "./hosted-room.js";
 import { endPausedRoom, launchOptions } from "./resume.js";
 import { RoomStateStore, type SavedRoom } from "./room-state.js";
+import { handoffNoteFile } from "./transfer-package.js";
 import { TransferReceiver, isTransferServerMessage } from "./transfer-receiver.js";
 import { DirectTransport, RelayTransport } from "./transports.js";
 
@@ -294,7 +295,7 @@ describe("HostedRoom", () => {
     const again = await savedRoom();
     expect(again.agent.claudeSandbox).toEqual({ allowedDomains: ["registry.npmjs.org"] });
     // End it on the relay, which counts paused rooms against this address's limit. Its saved pid is this test's.
-    await expect(endPausedRoom(store, again, () => false)).resolves.toBe(true);
+    await expect(endPausedRoom(store, again, () => false)).resolves.toBe("ended");
   });
 
   it("(rewind) takes the agent's conversation back with the files, saves where its turns sit, and follows a new thread", async () => {
@@ -674,9 +675,13 @@ describe("HostedRoom", () => {
     clients.push(bob);
     bob.start();
     await vi.waitFor(() => expect(welcomed.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
-    await expect(room.transfer("Bob", "summary")).resolves.toMatchObject({ offered: true });
+    const { id } = room.status().participants.find((participant) => participant.name === "Bob") as { id: string };
+    // A name is only a label: it gets the host the id to use, never the room handed to whoever has it now.
+    await expect(room.transfer("bob", "summary")).rejects.toThrow(`/handoff ${id.slice(0, 8)} full|summary`);
+    await expect(room.transfer(id.slice(0, 8), "summary")).resolves.toEqual({ offered: true, participant: "Bob", participantId: id });
     return { identity };
   }
+  const note = { from: "Ada", workspace: "/w", conversation: "summary", summary: "", branch: "multicode/handoff-x", held: [], withheld: [] };
   const handoffStatuses = () => statuses.flatMap((event) => event.kind === "handoff" ? [event] : []);
 
   it("(handoff) pauses, never ends or carries on, when a handoff fails after the room's credentials went out", async () => {
@@ -684,7 +689,7 @@ describe("HostedRoom", () => {
     const room = await open(scriptedAgent());
     await room.start();
     // Bob takes the package, then fails putting the room in place: the commit, and the credentials in it, reached him.
-    await handoffTo(room, (receiver) => { receiver.accept(); }, async () => { throw new Error("disk full"); });
+    await handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async () => { throw new Error("disk full"); });
     expect(await room.done).toBe("paused");
     // The parent hears the pause before the process exits, with whom it was offered to and why.
     const [offered, paused, ...rest] = handoffStatuses();
@@ -697,7 +702,70 @@ describe("HostedRoom", () => {
     // The saved state stays, so the host can take the room back, and the relay holds the room paused, not ended.
     const saved = await savedRoom();
     if (saved.transport.kind !== "relay") throw new Error("expected a relay room");
-    await expect(new RelayTransport(relayUrl).endPausedRoom(saved.code, saved.transport.resumeToken)).resolves.toBeUndefined();
+    await expect(new RelayTransport(relayUrl).endPausedRoom(saved.code, saved.transport.resumeToken)).resolves.toBe(true);
+  });
+
+  /** Another machine taking the room over with its copy of the credentials, as a host does: the relay's new token saved, so every other copy stops working. */
+  async function takeOver(saved: SavedRoom, token: string): Promise<void> {
+    const takeover = new RelayTransport(relayUrl);
+    takeovers.push(takeover);
+    await takeover.reopen(saved.code, token);
+    takeover.tokenSaved(takeover.credentials.resumeToken);
+  }
+
+  it("(handoff) says who most likely has the room when its own copy of the credentials stopped working", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async () => { throw new Error("disk full"); });
+    expect(await room.done).toBe("paused");
+    const saved = await savedRoom();
+    expect(saved.handedTo).toBe("Bob");
+    await takeOver(saved, await savedToken());
+    const resumed = await open(scriptedAgent(), saved);
+    await expect(resumed.start()).rejects.toThrow(/can't be hosted from here anymore: Bob most likely took the room over, or it has closed/);
+    expect(statuses.at(-1)).toEqual({ kind: "resume-failed", reason: "Bob most likely took the room over, or it has closed" });
+  });
+
+  it("(handoff) says so to the new host too when the old one took the room back first", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await room.pause();
+    const saved = await savedRoom();
+    await writeFile(path.join(process.env.HOME as string, ".multicode", "sessions", saved.roomId.toLowerCase(), handoffNoteFile), JSON.stringify(note));
+    await takeOver(saved, await savedToken());
+    const resumed = await open(scriptedAgent(), saved);
+    await expect(resumed.start()).rejects.toThrow(/Ada most likely took the room back, or it was ended/);
+  });
+
+  it("(handoff) starts a room handed over once with its news, and warns on a relay that can't cancel the old host's copy", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await room.pause();
+    const saved = await savedRoom();
+    const noteFile = path.join(process.env.HOME as string, ".multicode", "sessions", saved.roomId.toLowerCase(), handoffNoteFile);
+    await writeFile(noteFile, JSON.stringify({ ...note, droppedDomains: ["old.example"] }));
+    const reopen = RelayTransport.prototype.reopen;
+    const older = vi.spyOn(RelayTransport.prototype, "reopen").mockImplementation(async function (this: RelayTransport, ...args) { return { ...await reopen.apply(this, args), renewed: false }; });
+    try {
+      const resumed = await open(scriptedAgent(), saved);
+      await resumed.start();
+      const said = JSON.stringify((await savedRoom()).room.transcript.entries);
+      expect(said).toContain("Reviewer roles and reviewer invites from before the handoff ended with it: Ada decides");
+      expect(said).toContain("allowed old.example");
+      expect(said).toContain("so they can take the room back at any time");
+      await expect(readFile(noteFile)).rejects.toThrow();
+      // Still said once the note is gone, as the other copy still works.
+      expect((await savedRoom()).handedTo).toBe("Ada");
+      await resumed.pause();
+    } finally {
+      older.mockRestore();
+    }
+    const again = await open(scriptedAgent(), await savedRoom());
+    await again.start();
+    expect((await savedRoom()).handedTo).toBeUndefined();
   });
 
   it("(handoff) tells its parent the room was handed off when the new host takes it over", async () => {
@@ -705,7 +773,7 @@ describe("HostedRoom", () => {
     const room = await open(scriptedAgent());
     await room.start();
     let committed = false;
-    await handoffTo(room, (receiver) => { receiver.accept(); }, async () => { committed = true; return undefined; });
+    await handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async () => { committed = true; return undefined; });
     await vi.waitFor(() => expect(committed).toBe(true), { timeout: 5_000 });
     // The new host resumes the room with the credentials the commit carried, as a takeover does.
     const saved = await savedRoom();
@@ -724,11 +792,11 @@ describe("HostedRoom", () => {
     await freshRepo();
     const room = await open(scriptedAgent());
     await room.start();
-    await expect(handoffTo(room, (receiver) => { receiver.accept(); }, async () => undefined, [clientFeature.hostTransfer])).rejects.toThrow("Bob's MultiCode is too old");
+    await expect(handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async () => undefined, [clientFeature.hostTransfer])).rejects.toThrow("Bob's MultiCode is too old");
     clients.at(-1)?.close();
     await vi.waitFor(() => expect(room.status().participants).toHaveLength(1), { timeout: 5_000 });
     let commit: Buffer | undefined;
-    const { identity } = await handoffTo(room, (receiver) => { receiver.accept(); }, async (plaintext) => { commit = plaintext; return undefined; });
+    const { identity } = await handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async (plaintext) => { commit = plaintext; return undefined; });
     await vi.waitFor(() => expect(commit).toBeDefined(), { timeout: 5_000 });
     const saved = await savedRoom();
     expect(new HostIdentity(saved.code, saved.secret, saved.hostIdentity as SavedHostIdentity).delegations).toEqual([]);
