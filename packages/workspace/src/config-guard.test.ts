@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, chmod, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,6 +104,20 @@ describe("RepositoryConfigGuard", () => {
     await git(root, "config", "--unset", "filter.evil.clean");
     expect(await guard.check()).toEqual({ ok: true });
     expect(await createWorkspaceCheckpoint({ cwd: root, roomId: "guarded", sequence: 1, baseCommit })).not.toBeNull();
+  });
+
+  it("stops git once core.worktree points it at another folder, without a word about a submodule's own", async () => {
+    const { root } = await repository();
+    const elsewhere = path.join(path.dirname(root), "elsewhere");
+    await mkdir(elsewhere);
+    await writeFile(path.join(elsewhere, "private.txt"), "not the room's\n");
+    const guard = await RepositoryConfigGuard.snapshot(root);
+    cleanup.push(registerConfigGuard(root, guard));
+    await git(root, "config", "core.worktree", elsewhere);
+    await expect(captureWorkspaceTree(root)).rejects.toBeInstanceOf(GitConfigChangedError);
+    expect(await guard.check()).toEqual({ ok: false, changed: ["core.worktree"] });
+    await git(root, "config", "core.worktree", root);
+    expect((await RepositoryConfigGuard.snapshot(root)).riskyKeys()).toEqual(["remote.origin.url"]);
   });
 
   it("is not tripped by git push -u recording the upstream branch", async () => {

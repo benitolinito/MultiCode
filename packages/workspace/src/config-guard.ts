@@ -9,7 +9,7 @@ import { type GitConfigCheck, gitRawUnguarded } from "./git.js";
  * connects, or change what it reads while MultiCode works on the checkout.
  */
 const riskyKeyPatterns: readonly RegExp[] = [
-  /^core\.(fsmonitor|hookspath|sshcommand|pager|editor|askpass|gitproxy|attributesfile)$/,
+  /^core\.(fsmonitor|hookspath|sshcommand|pager|editor|askpass|gitproxy|attributesfile|worktree)$/,
   /^filter\./,
   /^diff\..+\.(textconv|command)$/,
   /^merge\..+\.driver$/,
@@ -98,8 +98,11 @@ export class RepositoryConfigGuard implements GitConfigCheck {
     return new RepositoryConfigGuard(root, baseline, await stamp(baseline.watched));
   }
 
-  /** The risky keys the repository's local config set when the room started, for a one-time note to the host. */
-  riskyKeys(): string[] { return [...new Set(this.baseline.entries.map((entry) => entry.key))].sort(); }
+  /**
+   * The risky keys the repository's local config set when the room started, for a one-time note to the host. Not
+   * `core.worktree`: git writes it itself in every submodule, so only a change to it says anything.
+   */
+  riskyKeys(): string[] { return [...new Set(this.baseline.entries.map((entry) => entry.key))].filter((key) => key !== "core.worktree").sort(); }
 
   check(): Promise<{ ok: true } | { ok: false; changed: string[] }> {
     this.pending ??= this.recheck().finally(() => { this.pending = undefined; });
