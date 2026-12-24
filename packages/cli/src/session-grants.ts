@@ -1,10 +1,15 @@
+import { lstatSync, readlinkSync } from "node:fs";
+import path from "node:path";
+import { isNetworkPath } from "@multicode/agent-adapters";
 import { approvalView, sessionGrantOptionId, type AgentEvent, type ApprovalDecision, type ApprovalOption, type ApprovalScope, type ResolveDecisionOptions, type SessionGrant } from "@multicode/protocol";
 
 /*
  * "Allow this command for the session", managed by the host (owner decision, docs/design/hardening/DECISIONS.md).
  *
  * - Only the host or a reviewer grants, by accepting a request that offered it; RoomHost checks the offer remotely.
- * - A grant is one exact command in one exact directory: never a prefix or pattern.
+ * - A grant is one exact command in one exact directory: never a prefix or pattern. It also holds what each name in
+ *   the command led to: once a file is replaced by a link to another, the command asks again.
+ * - A reviewer's grant lasts as long as the role: when the host takes it away, or it lapses, their commands ask again.
  * - MultiCode answers a matching request itself with a plain accept. The agent's settings are never written, and
  *   Codex's acceptForSession is never sent, so nothing outlives this process.
  * - Grants are announced to the whole room when made and when revoked, and revoked on a mode change, an agent
@@ -12,8 +17,8 @@ import { approvalView, sessionGrantOptionId, type AgentEvent, type ApprovalDecis
  */
 
 type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
-/** `outside`: Claude asked to run it outside its sandbox, so a grant made inside never covers it (nor the reverse). */
-type Subject = { command: string; cwd?: string; outside?: true };
+/** `targets`: where the directory and each name in the command lead, with links followed (commandTargets). `outside`: Claude asked to run it outside its sandbox, so a grant made inside never covers it (nor the reverse). */
+type Subject = { command: string; cwd: string; targets: string[]; outside?: true };
 
 /**
  * Programs a session grant can cover: nothing in the workspace changes what they do. Every other program is refused,
@@ -97,16 +102,71 @@ export function runsRepositoryCode(command: string): boolean {
     if (redirected >= 0 && rest.slice(redirected).some((word) => !word.redirection)) return true;
     const values = rest.flatMap((word) => word.redirection ? [] : [word.text]);
     // ripgrep runs a preprocessor (--pre, --pre-glob) or a hostname program given as an option.
+    // A recursive search or listing that follows links reads whatever a link made after the grant leads to.
+    if (followsLinks[first.text] && values.some((value) => followsLinks[first.text]?.test(value))) return true;
     if (first.text === "rg" && values.some((value) => value.startsWith("--pre") || value.startsWith("--hostname-bin"))) return true;
   }
   return false;
 }
 
+/** The options with which these programs follow the links they find in a folder (BSD's `grep -S` too). */
+const followsLinks: Readonly<Record<string, RegExp>> = { grep: /^-[^-]*[RS]|^--der/, rg: /^-[^-]*L|^--follow/, ls: /^-[^-]*L|^--dereference/ };
+
+/**
+ * Where `target` leads once every link on the way is followed; the part that doesn't exist stays as written. Throws when
+ * that can't be told, or when a link leads to another machine (isNetworkPath), which is not contacted to find out.
+ */
+function linkTarget(target: string, base: string): string {
+  const { root: baseRoot } = path.parse(base);
+  let links = 0;
+  let { root } = path.parse(target);
+  let done = root;
+  let left = target.slice(root.length).split(path.sep).filter(Boolean);
+  for (let part = left.shift(); part !== undefined; part = left.shift()) {
+    if (isNetworkPath(root) && root.toLowerCase() !== baseRoot.toLowerCase()) throw new Error("on another machine");
+    const next = path.join(done, part);
+    let link: string | undefined;
+    try { link = lstatSync(next).isSymbolicLink() ? readlinkSync(next) : undefined; }
+    catch (error) {
+      if (["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "")) return path.join(next, ...left);
+      throw error;
+    }
+    if (link === undefined) { done = next; continue; }
+    if ((links += 1) > 40) throw new Error("too many links");
+    const led = path.resolve(done, link);
+    ({ root } = path.parse(led));
+    left = [...led.slice(root.length).split(path.sep).filter(Boolean), ...left];
+    done = root;
+  }
+  return done;
+}
+
+/**
+ * Where the command's directory and every name in it lead now: each word, and the value an option carries (`--file=x`,
+ * `-fx`), read as a path, since only the program knows which are. Undefined when that can't be told.
+ */
+function commandTargets(command: string, cwd: string): string[] | undefined {
+  const names = (simpleCommands(command) ?? []).flatMap((words) => words.slice(1)).flatMap(({ text, redirection }) =>
+    redirection ? [] : [text, ...(text.includes("=") ? [text.slice(text.indexOf("=") + 1)] : []), ...(/^-[^-]/.test(text) ? [text.slice(2)] : [])]);
+  try {
+    return [cwd, ...new Set(names)].map((name, index) => {
+      if (index > 0 && process.platform === "win32" && name.startsWith("/")) {
+        // Git Bash writes D:\ as /d/; its other rooted paths are in its own install folder.
+        if (!/^\/[A-Za-z](?:\/|$)/.test(name)) throw new Error("unknown root");
+        name = name.replace(/^\/([A-Za-z])\/?/, "$1:/");
+      }
+      const target = path.resolve(cwd, name);
+      if (isNetworkPath(target) && path.parse(target).root.toLowerCase() !== path.parse(cwd).root.toLowerCase()) throw new Error("on another machine");
+      return linkTarget(target, cwd);
+    });
+  } catch { return undefined; }
+}
+
 /**
  * What a session grant for this request would cover, or undefined when it can't have one: only a plain command (Claude's
  * Bash, Codex's commandExecution of kind "command") with a typed request, never one that widens access (writeStdin,
- * additionalPermissions, network), one AgentPolicy flagged (`details.policy`: protected or sensitive paths), or one that
- * runs repository-defined code.
+ * additionalPermissions, network), one AgentPolicy flagged (`details.policy`: protected or sensitive paths), one that
+ * runs repository-defined code, or one whose directory, or what its names lead to, isn't known.
  */
 export function sessionGrantSubject(event: Requested): Subject | undefined {
   const details: Record<string, unknown> = event.details && typeof event.details === "object" ? event.details : {};
@@ -119,16 +179,25 @@ export function sessionGrantSubject(event: Requested): Subject | undefined {
   if (details.additionalPermissions != null || details.networkApprovalContext != null || details.policy != null) return undefined;
   if (runsRepositoryCode(command)) return undefined;
   const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : {};
-  return { command, ...(view.cwd ? { cwd: view.cwd } : {}), ...(input.dangerouslyDisableSandbox === true ? { outside: true as const } : {}) };
+  const cwd = view.cwd;
+  const targets = cwd && path.isAbsolute(cwd) ? commandTargets(command, cwd) : undefined;
+  if (!cwd || !targets) return undefined;
+  return { command, cwd, targets, ...(input.dangerouslyDisableSandbox === true ? { outside: true as const } : {}) };
 }
 
-/** Canonical: the exact command text and directory, nothing else. */
-const grantKey = (subject: Subject): string => JSON.stringify([subject.command, subject.cwd ?? null, subject.outside ?? false]);
-const where = (subject: Subject): string => subject.cwd ? ` in ${subject.cwd}` : "";
+/** Canonical: the exact command text and directory, and where they lead. */
+const grantKey = (subject: Subject): string => JSON.stringify([subject.command, subject.cwd, subject.targets, subject.outside ?? false]);
+const where = (subject: Subject): string => ` in ${subject.cwd}`;
+
+/** Who answers a request: a participant by the room's id for them, or the host, who has none here. */
+export interface GrantActor { name: string; participantId?: string }
+type Grant = Subject & { actorName: string; participantId?: string };
 
 interface SessionGrantHost {
   /** The adapter's resolveApproval. */
   resolveApproval(requestId: string | number, decision: ApprovalDecision, options: ResolveDecisionOptions): Promise<void>;
+  /** Whether this participant still has the reviewer role (RoomHost.isReviewer). */
+  isReviewer(participantId: string): boolean;
   /** Tell the whole room (and the host's terminal) about a grant or a revoke. */
   announce(text: string): void;
   warn(text: string): void;
@@ -136,7 +205,7 @@ interface SessionGrantHost {
 
 /** The host's session grants: which requests offered one, the grants made, and the requests they answered. */
 export class SessionGrants {
-  private readonly grants = new Map<string, SessionGrant & Subject>();
+  private readonly grants = new Map<string, Grant>();
   /** Open requests that offered a grant, by request ID. */
   private readonly offered = new Map<string, Subject>();
   /** Requests settled by or for a grant, whose approval.resolved the room sees with the scope and command. */
@@ -147,7 +216,19 @@ export class SessionGrants {
   /** The agent's mode as the room last saw it; see `modeChanged`. */
   private mode: { current: string | undefined } | undefined;
 
-  list(): SessionGrant[] { return [...this.grants.values()].map(({ command, cwd, actorName }) => ({ command, ...(cwd ? { cwd } : {}), actorName })); }
+  list(): SessionGrant[] { return [...this.grants.values()].filter((grant) => this.stands(grant)).map(({ command, cwd, actorName }) => ({ command, cwd, actorName })); }
+
+  /** Whether whoever made the grant could still make it. */
+  private stands(grant: Grant): boolean { return grant.participantId === undefined || this.host.isReviewer(grant.participantId); }
+
+  /** The grant that covers `subject`. One whose maker is no longer a reviewer is dropped, with their others. */
+  private grantFor(subject: Subject): Grant | undefined {
+    const grant = this.grants.get(grantKey(subject));
+    if (!grant || this.stands(grant)) return grant;
+    for (const [key, other] of this.grants) if (other.participantId === grant.participantId) this.grants.delete(key);
+    this.host.announce(`${grant.actorName} is no longer a reviewer: the commands they allowed for this session ask for approval again.`);
+    return undefined;
+  }
 
   /** The agent's configuration was published: a mode other than the last one revokes every grant. */
   modeChanged(mode: string | undefined): void {
@@ -163,7 +244,7 @@ export class SessionGrants {
     if (event.type === "approval.requested") {
       const subject = sessionGrantSubject(event);
       if (!subject) return event;
-      const id = String(event.requestId), grant = this.grants.get(grantKey(subject));
+      const id = String(event.requestId), grant = this.grantFor(subject);
       if (grant) {
         this.stamps.set(id, { command: subject.command, actorName: grant.actorName });
         void this.host.resolveApproval(event.requestId, "accept", { actorName: grant.actorName }).catch((error: unknown) => {
@@ -188,15 +269,15 @@ export class SessionGrants {
   }
 
   /**
-   * Answer a request as `actorName`; a session scope also grants its command, once the agent took the accept. `feedback`
+   * Answer a request as `actor`; a session scope also grants its command, once the agent took the accept. `feedback`
    * goes to the agent with a decline (a plan sent back with changes; the agent refuses it on anything else).
    */
-  async resolve(requestId: string | number, decision: ApprovalDecision, actorName: string, scope?: ApprovalScope, feedback?: string): Promise<void> {
+  async resolve(requestId: string | number, decision: ApprovalDecision, { name: actorName, participantId }: GrantActor, scope?: ApprovalScope, feedback?: string): Promise<void> {
     if (scope !== "session") return this.host.resolveApproval(requestId, decision, { actorName, ...(feedback !== undefined ? { feedback } : {}) });
     const id = String(requestId), subject = this.offered.get(id);
     if (decision !== "accept") throw new Error("Only an accept can be for the session.");
     if (!subject) throw new Error("That request can't be allowed for the session.");
-    const key = grantKey(subject), grant: SessionGrant & Subject = { ...subject, actorName };
+    const key = grantKey(subject), grant: Grant = { ...subject, actorName, ...(participantId !== undefined ? { participantId } : {}) };
     // Granted and stamped before the call: the agent may ask again as soon as it has the accept.
     const previous = this.grants.get(key);
     this.grants.set(key, grant);

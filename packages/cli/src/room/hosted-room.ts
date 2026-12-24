@@ -202,7 +202,7 @@ export class HostedRoom implements HostEngine {
     if (!saved) this.mintReviewerInvite(true);
     const authority = this.authority = await RoomAuthority.create({ roomId, code, secret, workspacePath, sessionDirectory: hosted.sessionDirectory });
     const adapter = this.adapter = await (this.deps.createAdapter ?? ((launch, id) => adapterFor(launch, { roomId: id })))(options, roomId);
-    const grants = this.grants = new SessionGrants({ resolveApproval: (requestId, decision, resolve) => adapter.resolveApproval(requestId, decision, resolve), announce: (text) => this.announce(text), warn: reporter.warn });
+    const grants = this.grants = new SessionGrants({ resolveApproval: (requestId, decision, resolve) => adapter.resolveApproval(requestId, decision, resolve), isReviewer: (participantId) => this.room.isReviewer(participantId), announce: (text) => this.announce(text), warn: reporter.warn });
     // One persistent private index (a disposable cache, removed with the session) for checkpoints and undo snapshots alike.
     const snapshotter = this.snapshotter = await WorkspaceSnapshotter.open({ root: workspacePath, indexPath: path.join(hosted.sessionDirectory, "snapshot.index") });
     const turns = this.turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy, async () => (await snapshotter.capture()).tree);
@@ -249,7 +249,7 @@ export class HostedRoom implements HostEngine {
         }
       },
       // The adapter stamps the name only if this call is the one that settles the request. RoomHost checked a scope's offer.
-      onApproval: async (participant, requestId, decision, { scope, feedback }) => grants.resolve(requestId, decision, participant.name, scope, feedback),
+      onApproval: async (participant, requestId, decision, { scope, feedback }) => grants.resolve(requestId, decision, { name: participant.name, participantId: participant.id }, scope, feedback),
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
       onCheckpointRequest: async (participantId, sequence, { windowed, have }) => this.mirror?.bundleFor(participantId, sequence, { windowed, ...(have ? { have } : {}) }),
       onMirrorParticipant: () => this.mirror?.demand(),
@@ -390,7 +390,7 @@ export class HostedRoom implements HostEngine {
   /** `feedback`: the host sends a plan back with changes, counted as their prompt as a participant's is (RoomHost.recordPlanFeedback). */
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope, feedback?: string): Promise<void> {
     if (feedback !== undefined && decision !== "decline") throw new Error("Only a plan that is declined can be sent back with changes.");
-    await this.grants.resolve(requestId, decision, this.options.name, scope, feedback);
+    await this.grants.resolve(requestId, decision, { name: this.options.name }, scope, feedback);
     if (feedback !== undefined) this.room.recordPlanFeedback(this.options.name, feedback);
   }
   revokeGrants(): number { return this.grants.revokeAll(`${this.options.name} revoked them`); }

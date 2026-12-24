@@ -42,6 +42,11 @@ export class ReturningParticipants {
     return rejoinKey ? this.byKey.get(rejoinKey) : undefined;
   }
 
+  /** Whether someone the room remembers had this role when they were last here. */
+  hadRole(participantId: string, role: Capabilities[number]): boolean {
+    return [...this.byKey.values()].some((remembered) => remembered.id === participantId && remembered.capabilities.includes(role));
+  }
+
   snapshot(): Array<[string, Remembered]> {
     return [...this.byKey].map(([key, remembered]) => [key, copy(remembered)]);
   }

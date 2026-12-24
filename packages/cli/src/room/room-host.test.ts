@@ -890,10 +890,11 @@ describe("RoomHost over the relay", () => {
         if (!pending.delete(String(requestId))) throw new Error(`Approval request ${requestId} is no longer pending`);
         queueMicrotask(() => publish({ type: "approval.resolved", requestId, decision, ...(options.actorName ? { actorName: options.actorName } : {}) }));
       },
+      isReviewer: (participantId) => room.isReviewer(participantId),
       announce: (text) => publish(agentStatus("th", "session-grant", text, { tone: "warning" })),
       warn: () => undefined,
     });
-    const { room, join, code } = await setUp({ onApproval: async (participant, requestId, decision, { scope }) => grants.resolve(requestId, decision, participant.name, scope) });
+    const { room, join, code } = await setUp({ onApproval: async (participant, requestId, decision, { scope }) => grants.resolve(requestId, decision, { name: participant.name, participantId: participant.id }, scope) });
     publish = (event) => {
       if (event.type === "approval.requested") pending.add(String(event.requestId));
       const shown = grants.agentEvent(event);
@@ -940,6 +941,20 @@ describe("RoomHost over the relay", () => {
     grace.send({ type: "approval.resolve", requestId: 5, decision: "accept", scope: "session", digest: decisionDigest(cut) });
     expect((await grace.next("room.error")).message).toMatch(/too large to show/);
     expect(pending.has("5")).toBe(true);
+
+    // A reviewer who leaves keeps what they allowed; one the host takes the role from doesn't, connected or not.
+    const participantId = room.participants()[0]!.id;
+    expect(grants.list()).toHaveLength(1);
+    room.setParticipantCapabilities(participantId, ["viewer", "prompter"]);
+    expect(grants.list()).toEqual([]);
+    publish(command(7, "ls -la"));
+    expect(((await grace.next("agent.event", (message) => message.event.type === "agent.status")).event as { text: string }).text).toMatch(/^Grace is no longer a reviewer/);
+    expect((await requested(7)).requestId).toBe(7);
+    room.setParticipantCapabilities(participantId, ["viewer", "prompter", "reviewer"]);
+    publish(command(8, "ls -la"));
+    grace.send({ type: "approval.resolve", requestId: 8, decision: "accept", scope: "session", digest: decisionDigest(await requested(8)) });
+    await vi.waitFor(() => expect(grants.list()).toHaveLength(1));
+    expect(((await grace.next("agent.event", (message) => message.event.type === "agent.status")).event as { text: string }).text).toMatch(/^Grace allowed/);
 
     // After /revoke-grants the same command asks the room again.
     expect(grants.revokeAll("Ada revoked them")).toBe(1);

@@ -418,6 +418,12 @@ export class RoomHost {
   /** A line in the room's conversation from the host itself (see `notice`). */
   announce(kind: string, text: string, tone: "muted" | "warning" = "muted"): void { this.notice(kind, text, tone); }
 
+  /** Whether a participant is a reviewer: as they are connected now, else as the room remembers them. */
+  isReviewer(participantId: string): boolean {
+    const connected = this.participants().find((participant) => participant.id === participantId);
+    return connected ? connected.capabilities.includes("reviewer") : this.returning.hadRole(participantId, "reviewer");
+  }
+
   participants(): RoomParticipant[] {
     return [...this.connections.values()].flatMap((connection) => connection.stage === "admitted" ? [connection.participant] : []);
   }
