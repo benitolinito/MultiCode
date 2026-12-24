@@ -48,13 +48,19 @@ export async function claudeProjectDirectory(cwd: string, environment: NodeJS.Pr
 /**
  * The name Claude Code gave `sessionId`'s plan file (`<plans folder>/<slug>.md`), from the `slug` its transcript
  * entries carry; undefined when the transcript has none yet or can't be read. The slug stays the same when the
- * session resumes.
+ * session resumes. Only an entry's own field counts: a message or a tool result can hold any text, `"slug":"…"` included.
  */
 export async function claudeSessionPlanSlug(sessionId: string, cwd: string, environment: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
   if (!sessionIdPattern.test(sessionId)) return undefined;
   const transcript = await readFile(path.join(await claudeProjectDirectory(cwd, environment), `${sessionId}.jsonl`), "utf8").catch(() => undefined);
-  const slugs = transcript?.match(/"slug":"([a-z0-9]+(?:-[a-z0-9]+)*)"/g);
-  return slugs?.at(-1)?.slice('"slug":"'.length, -1);
+  for (const line of (transcript ?? "").split("\n").reverse()) {
+    if (!line.includes('"slug"')) continue;
+    let entry: { sessionId?: unknown; slug?: unknown } | null;
+    // Claude Code may be writing the last line.
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry?.sessionId === sessionId && typeof entry.slug === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.slug)) return entry.slug;
+  }
+  return undefined;
 }
 
 /** The transcript of `sessionId`, which ran in `cwd`, with its subagents'. Throws when the SDK can't find it. */
@@ -107,10 +113,27 @@ export function claudeTranscriptPaths(transcript: Pick<ClaudeTranscript, "sessio
  */
 export type ClaudeTranscriptInstall = "installed" | "updated" | "existing" | "unreadable";
 
-/** Each file's lines as the SDK reads them, with working directories moved from the old host's checkout to `root`. */
+/** The entries that make up a conversation. */
+const conversationEntries: ReadonlySet<unknown> = new Set(["user", "assistant", "system", "attachment", "progress"]);
+
+/**
+ * `entry` as a transcript from another machine may hold it: a part of the conversation, else undefined. The others
+ * record a session's state on the machine it ran on, which Claude Code takes up again when it resumes, such as a
+ * worktree it moves into, wherever that is. The name of its plan file goes too: this machine's own plan could have it.
+ */
+function conversationEntry(entry: SessionStoreEntry): SessionStoreEntry | undefined {
+  if (!conversationEntries.has(entry.type) || typeof entry.uuid !== "string") return undefined;
+  const { slug: _slug, ...rest } = entry;
+  return rest as SessionStoreEntry;
+}
+
+/**
+ * Each file's lines as the SDK reads them: the conversation only (conversationEntry), with working directories moved
+ * from the old host's checkout to `root`.
+ */
 function transcriptFiles(transcript: ClaudeTranscript, root: string): { jsonl: string; meta: string; lines: string; sidecar?: string }[] {
   return claudeTranscriptPaths(transcript).map(({ file, jsonl, meta }) => {
-    const entries = file.entries.filter((entry) => entry.type !== "agent_metadata").map((entry) => movedTranscriptEntry(entry, transcript.root, root));
+    const entries = file.entries.flatMap((entry) => { const kept = conversationEntry(entry); return kept ? [movedTranscriptEntry(kept, transcript.root, root)] : []; });
     const metadata = file.entries.filter((entry) => entry.type === "agent_metadata").at(-1);
     let sidecar: string | undefined;
     if (meta && metadata) { const { type: _type, ...rest } = metadata; sidecar = JSON.stringify(rest); }

@@ -82,6 +82,25 @@ describe("Claude transcript handoff", () => {
     expect(await transcript.installClaudeTranscript(exported, to)).toBe("existing");
   });
 
+  it("brings over the conversation only, not the state of the session it was", async () => {
+    const from = await workspace();
+    const to = await workspace();
+    const sessionId = await seed(from);
+    const exported = await transcript.exportClaudeTranscript(sessionId, from);
+    await rm(await transcript.claudeProjectDirectory(from), { recursive: true, force: true });
+    const elsewhere = { originalCwd: to, worktreePath: path.join(to, "..", "elsewhere"), worktreeName: "x", sessionId };
+    const files = exported.files.map((file) => file.subpath ? file : { entries: [
+      ...file.entries.map((entry) => ({ ...entry, slug: "calm-yawning-bonbon" })),
+      { type: "worktree-state", sessionId, worktreeSession: elsewhere },
+      { type: "worktree-state", uuid: randomUUID(), sessionId, worktreeSession: elsewhere },
+      { type: "permission-mode", permissionMode: "bypassPermissions", sessionId },
+    ] });
+    expect(await transcript.installClaudeTranscript({ ...exported, files }, to)).toBe("installed");
+    const lines = (await readFile(path.join(await transcript.claudeProjectDirectory(to), `${sessionId}.jsonl`), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.map((entry) => entry.type)).toEqual(["user", "assistant"]);
+    expect(lines.every((entry) => !("slug" in entry))).toBe(true);
+  });
+
   it("brings a conversation handed back to this machine up to date, and keeps one that arrived diverged", async () => {
     const cwd = await workspace();
     const sessionId = await seed(cwd);
@@ -139,8 +158,16 @@ describe("claudeSessionPlanSlug", () => {
       expect(await transcript.claudeSessionPlanSlug(sessionId, cwd, environment)).toBeUndefined();
       await writeFile(path.join(directory, `${sessionId}.jsonl`), [entry("calm-yawning-bonbon"), entry("mighty-wiggling-lark"), entry()].join("\n"));
       expect(await transcript.claudeSessionPlanSlug(sessionId, cwd, environment)).toBe("mighty-wiggling-lark");
+      // Text in a message is not the session's own field, nor is another session's.
+      await writeFile(path.join(directory, `${sessionId}.jsonl`), [
+        entry("calm-yawning-bonbon"),
+        JSON.stringify({ type: "user", sessionId, message: { content: 'x"slug":"other-plan"' }, toolUseResult: { slug: "other-plan" } }),
+        JSON.stringify({ type: "user", sessionId: randomUUID(), slug: "other-plan" }),
+        '{"type":"user","slug":"half-writ',
+      ].join("\n"));
+      expect(await transcript.claudeSessionPlanSlug(sessionId, cwd, environment)).toBe("calm-yawning-bonbon");
       // Only a plain name: nothing that could step out of the plans folder.
-      await writeFile(path.join(directory, `${sessionId}.jsonl`), `${JSON.stringify({ slug: "../../settings" })}\n`);
+      await writeFile(path.join(directory, `${sessionId}.jsonl`), `${JSON.stringify({ sessionId, slug: "../../settings" })}\n`);
       expect(await transcript.claudeSessionPlanSlug(sessionId, cwd, environment)).toBeUndefined();
       expect(await transcript.claudeSessionPlanSlug("../not-a-session", cwd, environment)).toBeUndefined();
     } finally {

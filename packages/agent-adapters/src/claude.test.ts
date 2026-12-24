@@ -1952,7 +1952,7 @@ describe("Claude adapter security and factory", () => {
     const sessions = await claudeProjectDirectory(cwd, environment);
     expect(path.relative(home, sessions).split(path.sep).slice(0, 2)).toEqual([".claude", "projects"]);
     await mkdir(sessions, { recursive: true });
-    await writeFile(path.join(sessions, `${threadId}.jsonl`), `${JSON.stringify({ type: "user", slug: "calm-yawning-bonbon" })}\n`);
+    await writeFile(path.join(sessions, `${threadId}.jsonl`), `${JSON.stringify({ type: "user", sessionId: threadId, slug: "calm-yawning-bonbon" })}\n`);
     const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
     const write = (folder: string, name: string) => guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: "Write", tool_input: { file_path: path.join(folder, ".claude", "plans", name), content: "# Plan" } }, "tool-1", { signal: new AbortController().signal });
     const refused = { hookSpecificOutput: { permissionDecision: "deny" } };
