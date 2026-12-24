@@ -6,7 +6,8 @@
  * could read or swap anything sealed with it alone. The transfer carries the room's relay resume token, which lets
  * its holder take the host's place, so it gets keys of its own:
  *
- * - The host offers with an ephemeral X25519 key (`hostDh`).
+ * - The host offers with an ephemeral X25519 key (`hostDh`). The offer, like every frame, carries the host's signature,
+ *   so the target knows who made it (`host-identity.ts`; not in a room from before host keys).
  * - The target accepts with an ephemeral X25519 key of its own (`targetDh`), signed with the Ed25519 rejoin key it was
  *   admitted under (`transferProof`). The host checks that signature against the key it verified at admission, so
  *   nobody else can put their key in the target's place.

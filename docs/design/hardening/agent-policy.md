@@ -552,7 +552,7 @@ room-host integration: a v2 reviewer's digest-bound approval is accepted; a forg
 
 The review's proposed fourth invite segment would break every deployed parseInvite. Revisit if third-party relays or larger rooms appear.
 
-**Design.** Not implemented. Recorded for later:
+**Design.** Implemented since, in this encoding: see [HOST-IDENTITY.md](../HOST-IDENTITY.md), which overrides the details below. As recorded then:
 - The second invite segment becomes base64url(secret32 ‖ hostEd25519Pub32), 86 characters. Old clients treat it all as the secret: secretPattern allows 40 or more characters, and the key derivation hashes all the bytes, so the host must derive the same way.
 - New clients take the last 32 bytes as the host key.
 - The host signs session.accepted, broadcasts (over ch‖n‖m) and checkpoint descriptors including the bundle hash.

@@ -476,7 +476,7 @@ packages/room-client/src/index.test.ts:
 
 Corrected rationale for requiring digests. The protection that matters is against a room-key holder broadcasting a doctored approval.requested for a real request id to a host-granted reviewer. The reviewer's client then digests the doctored text, and the host refuses the answer. A digest-less 0.4.18 reviewer has no such protection.
 
-The stale-card-after-restart argument is weaker than claimed. Cards are upserted by requestId, and withDigest attaches the latest digest for that id rather than the one on the card that was clicked, so a click race remains even with digests required. Fully closing it needs digests bound to the card in the UI. I flag that to the approvals and room-reducer clusters; it is not part of this item.
+The stale-card-after-restart argument is weaker than claimed. Cards are upserted by requestId, and withDigest attaches the latest digest for that id rather than the one on the card that was clicked, so a click race remains even with digests required. Fully closing it needs digests bound to the card in the UI. I flag that to the approvals and room-reducer clusters; it is not part of this item. (Done since: see [HOST-IDENTITY.md](../HOST-IDENTITY.md#answers).)
 
 I dropped the dependency on approvals:settle-cancelled-approvals. The code is independent, and only the old rationale linked them. I added a dependency on host-close-handling, because the refusal uses kick kind 'outdated'.
 
