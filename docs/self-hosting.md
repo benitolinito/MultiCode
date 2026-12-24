@@ -31,9 +31,10 @@ A room lasts as long as its host process. To keep one up while people come and g
 
    Reviewer invites from this version need MultiCode 0.5.0 or newer on the reviewer's side: an older CLI or extension joins with one as an ordinary participant and says the invite wasn't accepted. If a reviewer can't update yet, start the room with `multicode host --legacy-reviewer-invite`, which makes the older kind of invite for that room. A room resumed from an older host keeps its older invite until `--new`. Going back to an older CLI and resuming a room this version saved makes a new older-kind invite; the ones made by this version stop working.
 
-   The invite also names the host: it holds the public half of a key that this host makes for the room, and clients refuse anything that isn't signed with it, so nobody else in the room can pose as the host, even if they run the relay. Three things to know:
+   The invite also names the host: it holds the public half of a key that this host makes for the room, and clients refuse anything that isn't signed with it, so nobody else in the room can pose as the host, even if they run the relay. Four things to know:
    - A room saved by an older version stays without this until it ends. Start a new room to get it.
    - Don't go back to an older CLI in the middle of a room: it can't sign, so up-to-date clients refuse it. Start a new room instead.
+   - After a handoff, the relay gives whoever hosts the room new access and cancels the other's. A relay from 0.7.12 or older can't, so there a former host can take the room back at any time; MultiCode says so in the room. Update the relay before you rely on handing rooms over.
    - After a handoff, people who have met the new host no longer accept the old one, but someone who joins for the first time with the original invite could still be misled by a former host who also controls the network between them. If you no longer trust a former host, start a new room.
 5. After a restart (or a crash), `multicode host --resume` carries on the same room within 10 minutes; after that, it continues the agent's previous conversation in a new room.
 

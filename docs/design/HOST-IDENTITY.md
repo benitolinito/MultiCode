@@ -34,7 +34,7 @@ If an older host saves the room, the key is lost. A new host that opens it again
 
 ## Handing the room over
 
-Invites can't change during a room, so the ones people hold keep naming the first host's key. At the handoff the old host signs the new host's rejoin key, which it verified when that person joined. The room carries the chain of these delegations, each bound to the room and its place in the chain, and the host sends it in its challenge. The private key is never handed over.
+Invites can't change during a room, so the ones people hold keep naming the first host's key. At the handoff the old host signs the new host's rejoin key, which it verified when that person joined. The room carries the chain of these delegations, each bound to the room and its place in the chain, and the host sends it in its challenge. The private key is never handed over, and neither is anything about reviewers: their roles, invites and keys were the old host's trust, so the new host starts with none.
 
 A client follows the chain from the key in its invite to the current host. It remembers the furthest host it has met and refuses an earlier one from then on, also after a reconnect, so a former host can't take back a client that has met its successor. A chain holds 64 handoffs.
 
