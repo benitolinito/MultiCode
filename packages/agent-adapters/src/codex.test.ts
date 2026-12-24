@@ -1305,6 +1305,17 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  it("doesn't take a check of globs that don't reach the throwaway folder for a result", async () => {
+    const paths = await profileFixture();
+    const workspace = path.join(path.dirname(paths.workspace), "work [2024]");
+    await mkdir(path.join(workspace, ".git"), { recursive: true });
+    const { adapter, fake } = await startProfiled({ ...paths, workspace: await realpath(workspace) }, { platform: "darwin" });
+    // The host's canary and .git are still checked.
+    expect(sent(fake, "command/exec")).toHaveLength(2);
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "full", warnings: [expect.stringContaining("can't be checked for a workspace whose path has *, ?, [ or ] in it")] });
+    await adapter.stop();
+  });
+
   it("opens the room with a read-only workspace when Codex refuses what the workspace adds to the profile", async () => {
     const paths = await profileFixture();
     await mkdir(path.join(paths.workspace, "sub", ".husky"), { recursive: true });

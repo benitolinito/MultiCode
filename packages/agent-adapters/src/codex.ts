@@ -870,6 +870,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private async throwawayChecks(profile: CodexRoomProfile): Promise<{ nested?: string; credentialRead?: string; credentialSnapshot?: boolean }> {
     let directory: string | undefined;
     const gaps: { nested?: string; credentialRead?: string; credentialSnapshot?: boolean } = {};
+    if (!profile.scopedGlobs.nested && profile.nestedGuarded.length) gaps.nested = "it can't be checked for a workspace whose path has *, ?, [ or ] in it";
+    if (!profile.scopedGlobs.nested) return gaps;
     try {
       directory = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-sandbox-probe-")));
     } catch (error) {
@@ -890,6 +892,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
           gaps.nested = `the subfolder check could not run: ${error instanceof Error ? error.message : String(error)}`;
         }
       }
+      // Commands can read some of these files then, which the profile's own warning says.
+      if (!profile.scopedGlobs.credentials) return gaps;
       const tag = randomBytes(6).toString("hex");
       // Names `**/*.key` (codexSensitiveGlobs) covers.
       const held = path.join(directory, `multicode-probe-${tag}-held.key`);

@@ -209,6 +209,12 @@ export interface CodexRoomProfile {
   readOnlyThreadConfig: JsonObject;
   /** What the profile had to treat more broadly, or leave out, because of what is in the workspace. */
   warnings: string[];
+  /**
+   * The globs of `flags` that apply in any folder a command runs in, as the self-test's throwaway one, not in the
+   * workspace alone: none when its path has characters that keep a glob from being scoped to it, and none for
+   * credential-like files when there are too many for globs.
+   */
+  scopedGlobs: { nested: boolean; credentials: boolean };
 }
 
 /**
@@ -451,12 +457,12 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     globs,
     nestedGuarded,
     nestedUnguarded,
-    // Always with the usual globs, scoped to the project root: the self-test's throwaway folder is one.
-    flags: flags(codexTable(fixed, [...codexSensitiveGlobs, ...nestedGlobs], policy).table),
+    flags: flags(codexTable(fixed, globs, policy).table),
     shortFlags: flags(codexTable(denies.filter(([target]) => policy.hostControlPaths().includes(target)), [], policy).table),
     threadConfig: threadConfig(reads ? parent : ":read-only", whole),
     readOnlyThreadConfig: threadConfig(":read-only", codexTable(denies, [], policy)),
     warnings,
+    scopedGlobs: { nested: !globCharacters.test(workspace), credentials: !globCharacters.test(workspace) && sensitive.globs.length > 0 },
   };
 }
 
