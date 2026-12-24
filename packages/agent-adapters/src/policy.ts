@@ -5,11 +5,17 @@ import {
   type AgentPolicySummary,
   type AgentProvider,
   type PolicyVerdict,
+  agentInstructionFiles,
   foldPolicyCase,
+  isGitMetadataPath,
+  isGitSecretFile,
   isSensitiveReadPath,
+  isSensitiveWorkspacePath,
   normalizePolicyPath,
+  normalizePolicySegment,
   protectedWorkspaceRule,
   protectedWorkspaceRules,
+  sensitiveSearchGlobs,
 } from "@multicode/protocol";
 
 export type { AgentPolicySummary, PolicyRule, PolicyVerdict } from "@multicode/protocol";
@@ -30,6 +36,12 @@ export interface AgentPolicyOptions {
   hostControlPaths?: string[];
   /** The repository's absolute git directory and common directory, which a linked worktree keeps outside the workspace. */
   gitDirectories?: string[];
+  /**
+   * Whether a workspace-relative file is exactly what the repository has committed, so everyone in the room has it
+   * already. An ordinary tracked `.npmrc` or `.envrc` is then read without asking, and one the host added a token to
+   * asks. Without it, every such file asks.
+   */
+  isCommittedFile?: (file: string) => Promise<boolean>;
   /** Defaults to `process.platform`. */
   platform?: NodeJS.Platform;
   /**
@@ -56,8 +68,10 @@ export type PolicyOperation = "read" | "write" | "search" | "list";
 
 export interface PolicyAccess {
   operation: PolicyOperation;
-  /** Absolute, or relative to the workspace. A leading `~` is the home directory. */
+  /** Absolute, or relative to `cwd`. A leading `~` is the home directory. */
   path: string;
+  /** Where the agent would resolve a relative path: the directory it is in. The workspace by default. */
+  cwd?: string | undefined;
 }
 
 /**
@@ -149,13 +163,50 @@ const escapes = (relative: string): boolean =>
 const maximumSymlinkHops = 40;
 
 /**
+ * Whether a path names another machine or a device to Windows: a UNC path (`\\\\server\\share`, with either slash) or a
+ * `\\\\?\\` or `\\\\.\\` one. Windows signs in to a server with the host's account as soon as such a path is touched, so one
+ * that an agent chose must be refused by its text, before any file-system call.
+ */
+export const isNetworkPath = (file: string, platform: NodeJS.Platform = process.platform): boolean => platform === "win32" && /^[\\/]{2}/.test(file);
+
+/** Throws, on Windows, when `target` or a link on the way to it is on another machine than `trusted` (see isNetworkPath). Follows links one at a time, so none is opened to find out. */
+async function refuseNetworkTarget(target: string, trusted: string | undefined, hops = 0): Promise<void> {
+  if (process.platform !== "win32") return;
+  const { root } = path.win32.parse(path.win32.resolve(target));
+  if (isNetworkPath(root) && (trusted === undefined || root.toLowerCase() !== path.win32.parse(path.win32.resolve(trusted)).root.toLowerCase())) throw new Error("it leads to another machine");
+  const parts = path.win32.resolve(target).slice(root.length).split("\\").filter(Boolean);
+  let current = root;
+  for (const [index, part] of parts.entries()) {
+    current = path.win32.join(current, part);
+    let entry: Awaited<ReturnType<typeof lstat>>;
+    try { entry = await lstat(current); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") return;
+      throw error;
+    }
+    if (!entry.isSymbolicLink()) continue;
+    if (hops >= maximumSymlinkHops) throw new Error("it goes through too many links");
+    const destination = path.win32.resolve(path.win32.dirname(current), await readlink(current));
+    return refuseNetworkTarget(path.win32.join(destination, ...parts.slice(index + 1)), trusted, hops + 1);
+  }
+}
+
+/**
  * Where an access to `target` lands: the real path of its nearest existing
  * ancestor with the missing part of the path appended. A dangling symlink is
  * followed to where a write through it would land, so a link to a missing
- * file outside the workspace still escapes. (This replaces claude.ts's
- * nearestExistingRealpath, which returned only the ancestor.)
+ * file outside the workspace still escapes.
+ *
+ * On Windows a path on another machine, or one that a link leads to, is
+ * refused before it is touched, unless it is on the network share that
+ * `trusted` is on: a folder of the host's own choosing, such as the workspace.
  */
-export async function resolveRealTarget(target: string, hops = 0): Promise<string> {
+export async function resolveRealTarget(target: string, options: { trusted?: string } = {}): Promise<string> {
+  await refuseNetworkTarget(target, options.trusted);
+  return realTarget(target, 0);
+}
+
+async function realTarget(target: string, hops: number): Promise<string> {
   const missing: string[] = [];
   let current = target;
   while (true) {
@@ -174,7 +225,7 @@ export async function resolveRealTarget(target: string, hops = 0): Promise<strin
     catch (error) {
       if (!entry.isSymbolicLink() || hops >= maximumSymlinkHops) throw error;
       const destination = path.resolve(await realpath(path.dirname(current)), await readlink(current));
-      return resolveRealTarget(path.join(destination, ...missing), hops + 1);
+      return realTarget(path.join(destination, ...missing), hops + 1);
     }
   }
 }
@@ -189,7 +240,7 @@ export async function openedTarget(handle: FileHandle, target: string): Promise<
     if (process.platform === "linux" && await realpath(`/proc/self/fd/${handle.fd}`) !== target) return false;
     // macOS keeps an accent as it was written, and git may name the file with the other spelling of it.
     const [opened, named] = await Promise.all([handle.stat({ bigint: true }), stat(target, { bigint: true })]);
-    return opened.dev === named.dev && opened.ino === named.ino && (await resolveRealTarget(target)).normalize() === target.normalize();
+    return opened.dev === named.dev && opened.ino === named.ino && (await resolveRealTarget(target, { trusted: target })).normalize() === target.normalize();
   } catch { return false; }
 }
 
@@ -231,10 +282,18 @@ interface Anchor {
 
 async function anchor(target: string): Promise<Anchor> {
   const configured = path.resolve(target);
-  const real = await resolveRealTarget(configured).catch(() => configured);
+  const real = await resolveRealTarget(configured, { trusted: configured }).catch(() => configured);
   const id = await identity(real);
   return { configured, real, ...(id ? { identity: id } : {}) };
 }
+
+/**
+ * Whether git takes a folder with these entries (lower case) for a git directory, as its is_git_directory decides it: a
+ * `HEAD` beside `objects` and `refs`, or beside a `commondir` file naming where those are, as a linked worktree's
+ * has. Lower-cased because a case-insensitive volume opens `head` as `HEAD`; types are not checked, since git only
+ * asks whether it can open each one.
+ */
+export const isGitDirectory = (entries: ReadonlySet<string>): boolean => entries.has("head") && (entries.has("commondir") || (entries.has("objects") && entries.has("refs")));
 
 const verdict = (fields: Omit<PolicyVerdict, "sessionGrantable">): PolicyVerdict => ({ ...fields, sessionGrantable: false });
 
@@ -250,6 +309,8 @@ const outsideMessage = "path escapes the agent worktree";
 const gitDirectoryWhy = "Git's own data: hooks and config here run code on the host's next git command.";
 const extraProtectedWhy = "The repository's git config reads this file, so changing it changes what git runs.";
 const sensitiveReadWhy = "Credential-like files and git config can hold secrets.";
+const gitSearchWhy = "A search in a git directory can reach its config, which can hold secrets.";
+const instructionsTargetWhy = "The agent instructions in this workspace are read from this file.";
 
 /**
  * MultiCode's provider-neutral agent policy for one workspace: which file
@@ -268,6 +329,9 @@ export class AgentPolicy {
     private readonly gitDirectories: readonly Anchor[],
     private readonly extraProtected: readonly string[][],
     private readonly extraProtectedSources: readonly string[],
+    /** Where the root's CLAUDE.md or AGENTS.md leads when it is a link, normalized. */
+    private readonly instructionTargets: readonly string[][],
+    private readonly isCommittedFile: (file: string) => Promise<boolean>,
   ) {}
 
   static async create(options: AgentPolicyOptions & { workspace: string }): Promise<AgentPolicy> {
@@ -285,7 +349,12 @@ export class AgentPolicy {
     ]);
     const sources = (options.extraProtected ?? []).filter((file) => normalizePolicyPath(file, platform).length > 0);
     const extraProtected = sources.map((file) => normalizePolicyPath(file, platform));
-    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources);
+    const instructionTargets = (await Promise.all(agentInstructionFiles.map(async (name) => {
+      const real = await resolveRealTarget(path.join(workspace, name), { trusted: workspace }).catch(() => workspace);
+      const relative = path.relative(workspace, real);
+      return escapes(relative) ? [] : [normalizePolicyPath(relative, platform)];
+    }))).flat().filter((segments) => segments.length > 0);
+    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources, instructionTargets, options.isCommittedFile ?? (async () => false));
   }
 
   /** MultiCode's data directory and the other host-control directories, as real paths. */
@@ -334,9 +403,9 @@ export class AgentPolicy {
     return relative.split(path.sep).join("/");
   }
 
-  private expand(file: string): string {
+  private expand(file: string, base: string = this.workspace): string {
     if (file === "~" || file.startsWith("~/") || (this.platform === "win32" && file.startsWith("~\\"))) return path.join(this.home, file.slice(1));
-    return path.resolve(this.workspace, file);
+    return path.resolve(base, file);
   }
 
   /**
@@ -360,15 +429,64 @@ export class AgentPolicy {
 
   /** Why a workspace-relative path is protected, or undefined when it is not. */
   private protectedWhy(relative: string): string | undefined {
-    return protectedWorkspaceRule(relative, this.platform)?.why ?? (this.isExtraProtected(relative) ? extraProtectedWhy : undefined);
+    return protectedWorkspaceRule(relative, this.platform)?.why ?? (this.isExtraProtected(relative) ? extraProtectedWhy : undefined)
+      ?? (this.isInstructionTarget(relative) ? instructionsTargetWhy : undefined);
+  }
+
+  private isInstructionTarget(relative: string): boolean {
+    const file = normalizePolicyPath(relative, this.platform).join("/");
+    return this.instructionTargets.some((target) => target.join("/") === file);
+  }
+
+  /**
+   * Whether writing `target`, a real path in the workspace, changes a folder git takes for a repository, or makes a
+   * folder one: such a folder needs no `.git` name, and its config runs programs all the same.
+   */
+  private async writesGitDirectory(target: string): Promise<boolean> {
+    for (let entry = target, folder = path.dirname(entry); this.within(this.workspace, folder); entry = folder, folder = path.dirname(entry)) {
+      const written = normalizePolicySegment(path.basename(entry), this.platform);
+      const found = await Promise.all(["HEAD", "commondir", "objects", "refs"].map(async (name) =>
+        name.toLowerCase() === written || await lstat(path.join(folder, name)).then(() => true, () => false) ? [name.toLowerCase()] : []));
+      if (isGitDirectory(new Set(found.flat()))) return true;
+      if (path.dirname(folder) === folder) break;
+    }
+    return false;
+  }
+
+  /** Whether a name asks before it is read; a tool's credential file (isCredentialPath) that is only the committed one doesn't. */
+  private async isSensitiveRead(real: string, names: readonly string[]): Promise<boolean> {
+    if (!names.some((name) => isSensitiveReadPath(name, this.platform))) return false;
+    if (names.some((name) => isSensitiveWorkspacePath(name) || isGitMetadataPath(name, this.platform))) return true;
+    return !await this.isCommittedFile(real).catch(() => false);
+  }
+
+  /**
+   * What a search leaves out unless the room approves it: the files a read would ask about (sensitiveSearchGlobs), every
+   * git directory, and the host-control paths, credential stores and git directories kept in the workspace. As globs for
+   * ripgrep run in `cwd`, where the last one that matches a file wins, so they go after the search's own.
+   */
+  searchExclusions(cwd: string = this.workspace): string[] {
+    const inside = [...this.hostControl, ...this.credentials, ...this.gitDirectories].flatMap((entry) => [entry.real, entry.configured])
+      .filter((target) => target !== this.workspace && this.within(this.workspace, target) && path.basename(target) !== ".git");
+    // A pattern is matched against the path from `cwd`, and against the whole path for files outside it. Characters with a
+    // meaning in a glob, and the spaces and commas filters are split at, match as any one character.
+    const pattern = (relative: string) => relative.split(path.sep).join("/").replace(/[*?[\]{}\\,\s!]/g, "?");
+    const anchored = [...new Set(inside)].flatMap((target) => {
+      const fromCwd = path.relative(cwd, target);
+      return [...(escapes(fromCwd) || !fromCwd ? [] : [`!/${pattern(fromCwd)}`]), `!**/${pattern(path.relative(this.workspace, target))}`];
+    });
+    return [...anchored, `!{${sensitiveSearchGlobs.join(",")}}`];
   }
 
   /**
    * The verdict for one file-tool access. In order: MultiCode's data, other
    * host-control paths and credential paths are refused; paths outside the
    * workspace are refused; writes to protected paths (including the git
-   * directory by identity) ask; reads of credential-like files and git
-   * config ask; everything else is allowed.
+   * directory by identity, and folders git would take for a repository) ask;
+   * reads of credential-like files and git config, and searches in a git
+   * directory, ask; everything else is allowed. A search of a folder is
+   * allowed for the files a read wouldn't ask about: the caller must leave
+   * the others out of it (searchExclusions).
    *
    * A path with spaces around it is judged as written and trimmed, and the stricter verdict wins: Claude Code trims a
    * tool's path before it opens it, so ` /etc/passwd` names the host's file, not one in the workspace.
@@ -381,9 +499,15 @@ export class AgentPolicy {
   }
 
   private async evaluatePath(access: PolicyAccess): Promise<PolicyVerdict> {
-    const requested = this.expand(access.path);
+    const requested = this.expand(access.path, access.cwd);
+    // By its text alone: another machine must not be contacted to find out that it is refused.
+    if (isNetworkPath(requested, this.platform) && !this.within(this.workspace, requested)) {
+      return this.hostControlHit(requested, [], false)
+        ? verdict({ decision: "deny", rule: "host-control", path: access.path, message: hostControlMessage, why: hostControlWhy })
+        : verdict({ decision: "deny", rule: "outside-workspace", path: access.path, message: outsideMessage });
+    }
     let real: string;
-    try { real = await resolveRealTarget(requested); }
+    try { real = await resolveRealTarget(requested, { trusted: this.workspace }); }
     catch (error) {
       return verdict({ decision: "deny", rule: "outside-workspace", path: access.path, message: `path could not be resolved: ${error instanceof Error ? error.message : String(error)}` });
     }
@@ -401,15 +525,18 @@ export class AgentPolicy {
       const ancestor = directory.identity === undefined ? undefined : ancestors.find((entry) => entry.identity === directory.identity);
       return ancestor ? [path.relative(ancestor.path, real).split(path.sep).join("/")] : [];
     });
-    const sensitiveRead = names.some((name) => isSensitiveReadPath(name, this.platform))
-      || gitHit.some((inner) => inner === "config" || inner === "credentials");
-    const protectedWhy = names.map((name) => this.protectedWhy(name)).find(Boolean) ?? (gitHit.length > 0 ? gitDirectoryWhy : undefined);
-
-    if (access.operation === "write" && protectedWhy) {
-      return verdict({ decision: "ask", rule: "protected-write", path: access.path, why: protectedWhy });
+    if (access.operation === "write") {
+      const protectedWhy = names.map((name) => this.protectedWhy(name)).find(Boolean)
+        ?? (gitHit.length > 0 || await this.writesGitDirectory(real) ? gitDirectoryWhy : undefined);
+      if (protectedWhy) return verdict({ decision: "ask", rule: "protected-write", path: access.path, why: protectedWhy });
     }
-    if ((access.operation === "read" || access.operation === "search") && sensitiveRead) {
-      return verdict({ decision: "ask", rule: "sensitive-read", path: access.path, why: sensitiveReadWhy });
+    if (access.operation === "read" || access.operation === "search") {
+      if (gitHit.some((inner) => isGitSecretFile(inner, this.platform)) || await this.isSensitiveRead(realRelative, names)) {
+        return verdict({ decision: "ask", rule: "sensitive-read", path: access.path, why: sensitiveReadWhy });
+      }
+    }
+    if (access.operation === "search" && (gitHit.length > 0 || names.some((name) => isGitMetadataPath(name, this.platform)))) {
+      return verdict({ decision: "ask", rule: "sensitive-read", path: access.path, why: gitSearchWhy });
     }
     return verdict({ decision: "allow", path: access.path });
   }
@@ -419,21 +546,24 @@ export class AgentPolicy {
    * a host-control path or a credential path is refused, naming a protected
    * or credential-like workspace path asks, and anything else is left to the
    * provider (`default`). A command can always hide a path from this check.
+   * `cwd` is the directory it runs in, for its relative paths.
    */
-  evaluateCommand(command: string): PolicyVerdict {
+  evaluateCommand(command: string, cwd: string = this.workspace): PolicyVerdict {
     let ask: PolicyVerdict | undefined;
     for (const raw of command.split(/[\s'"`<>;|&=()]+/)) {
       if (!raw) continue;
       for (const token of new Set([raw, raw.replace(/[*?[\]{}]/g, "")])) {
         if (!token) continue;
-        const target = this.expandCommandToken(token);
+        const target = this.expandCommandToken(token, cwd);
         const relative = this.workspaceRelative(target);
         if (this.hostControlHit(target, [], relative !== undefined)) {
           return verdict({ decision: "deny", rule: "host-control", path: token, message: `command names a path in ${hostControlPlace}`, why: hostControlWhy, bestEffort: true });
         }
         if (ask) continue;
         const inGitDirectory = this.gitDirectories.some((directory) => this.within(directory.real, target) || this.within(directory.configured, target));
-        const flagged = relative !== undefined && relative !== "" && (this.protectedWhy(relative) !== undefined || isSensitiveReadPath(relative, this.platform));
+        // The name as written counts too: after `cd sub`, `../.env` is not where `cwd` puts it.
+        const flagged = relative !== undefined && relative !== "" && (this.protectedWhy(relative) !== undefined || isSensitiveReadPath(relative, this.platform))
+          || isSensitiveReadPath(token, this.platform);
         if (flagged || inGitDirectory) {
           const why = (relative ? this.protectedWhy(relative) : undefined) ?? (inGitDirectory ? gitDirectoryWhy : sensitiveReadWhy);
           ask = verdict({ decision: "ask", rule: "protected-command", path: token, why, bestEffort: true });
@@ -443,9 +573,10 @@ export class AgentPolicy {
     return ask ?? verdict({ decision: "default", bestEffort: true });
   }
 
-  private expandCommandToken(token: string): string {
+  private expandCommandToken(token: string, cwd: string): string {
     const expanded = expandHome(token, this.home);
-    return path.resolve(this.workspace, expanded);
+    // Git Bash, which runs an agent's commands on Windows, writes C:\\ as /c/.
+    return path.resolve(cwd, this.platform === "win32" ? expanded.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:/") : expanded);
   }
 
   /**
@@ -549,7 +680,7 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
             "Commands inside the sandbox: no network; can read files outside the workspace except credentials and room secrets",
             ...(unblocked.length ? [`Sandboxed commands creating new ${unblocked.join(", ")} in subfolders (Codex's sandbox can't block that on this host)`] : []),
           ],
-      alwaysAsks: partial ? [outsideSandbox] : [outsideSandbox, protectedEdits(unblocked)],
+      alwaysAsks: partial ? [outsideSandbox] : [outsideSandbox, protectedEdits(codexProtectedPaths, unblocked, codexProtectedIfPresent)],
       neverAllowed: partial ? [secretApprovals] : ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", secretApprovals],
       ...(warnings.length ? { warnings } : {}),
     };
@@ -573,8 +704,8 @@ export function agentPolicySummary(provider: AgentProvider, mode: string | undef
           `Shell commands outside the sandbox, such as ones that need ${domains ? "other " : ""}network access (approved ones run as the host user)`,
         ]
         : ["Shell commands (approved ones run as the host user without a sandbox)"]),
-      protectedEdits(),
-      "Reading credential-like files",
+      protectedEdits(protectedNames),
+      "Reading credential-like files, and searching a git directory",
     ],
     neverAllowed: [mode === "plan" ? "File tools outside the workspace, except on this conversation's plan file" : "File tools outside the workspace", "File tools on MultiCode's room secrets", "Reaching the host's other Claude sessions, scheduling later runs or using the host's Claude account", ...(sandboxed ? ["Sandboxed commands reading MultiCode's room secrets or the host's credentials", domains ? `Sandboxed commands reaching domains other than ${domains}` : "Sandboxed commands reaching the network"] : [])],
     ...(extraWarnings.length ? { warnings: [...extraWarnings] } : {}),
@@ -599,18 +730,18 @@ function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full
     version: 1,
     enforcement,
     withoutApproval: mode === "auto-edit" ? [workspaceEdits, safeReads] : [safeReads],
-    alwaysAsks: mode === "plan" ? [] : [mode === "ask" ? "File edits" : protectedEdits(), "Other commands (approved ones can run as the host user without a sandbox: Codex tries most in its sandbox first, and runs one the sandbox blocks again outside it)"],
+    alwaysAsks: mode === "plan" ? [] : [mode === "ask" ? "File edits" : protectedEdits(codexProtectedPaths, [], codexProtectedIfPresent), "Other commands (approved ones can run as the host user without a sandbox: Codex tries most in its sandbox first, and runs one the sandbox blocks again outside it)"],
     neverAllowed: [...(mode === "plan" ? ["File edits (plan mode is read-only)", "Commands other than known-safe reads"] : []), ...secrets],
     ...(warnings.length ? { warnings: [...warnings] } : {}),
   };
 }
 
 /**
- * The protected paths, which Claude's hook and the Codex profile share, less
- * new copies of `unblocked` in subfolders, which sandboxed commands can make.
+ * The protected paths: what Claude's hook asks about, or `names`, what the Codex profile keeps sandboxed commands from
+ * changing, with those it protects only when they exist, less new copies of `unblocked` in subfolders, which those can make.
  */
-const protectedEdits = (unblocked: readonly string[] = []) =>
-  `Edits to ${codexProtectedPaths.join(", ")}${unblocked.length ? ` (but not new ${unblocked.join(", ")} that sandboxed commands make in subfolders)` : ""}`;
+const protectedEdits = (names: readonly string[], unblocked: readonly string[] = [], ifPresent: readonly string[] = []) =>
+  `Edits to ${names.join(", ")}${ifPresent.length ? ` and an existing ${ifPresent.join(" or ")}` : ""}${unblocked.length ? ` (but not new ${unblocked.join(", ")} that sandboxed commands make in subfolders)` : ""}`;
 
 /** The rows of the README's policy table: each provider and mode a room can run. */
 const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial"; claudeShell?: ClaudeShell; nestedUnblocked?: true }> = [
@@ -642,21 +773,34 @@ export function agentPolicyMarkdown(): string {
   return ["| Room | Runs without approval | Asks the room first | Never allowed |", "|---|---|---|---|", ...rows].join("\n");
 }
 
+const protectedNames: readonly string[] = protectedWorkspaceRules.flatMap((rule) => rule.names);
+
+/**
+ * Instruction files the Codex profile protects only where they exist. On Linux a missing one would get an empty
+ * placeholder for as long as Codex reads or runs something (linuxMountablePath), and Codex reads an empty
+ * AGENTS.override.md in place of the repository's AGENTS.md.
+ */
+export const codexProtectedIfPresent: readonly string[] = ["CLAUDE.local.md", "AGENTS.override.md"];
+
 /**
  * Workspace paths the Codex profile makes read-only, by absolute path: a
  * project-relative entry loses to the write grant `:workspace` gives /tmp.
- * The same names Claude's hook asks about (protectedWorkspaceRules).
+ * The names Claude's hook asks about (protectedWorkspaceRules), but for codexProtectedIfPresent.
  */
-export const codexProtectedPaths: readonly string[] = protectedWorkspaceRules.flatMap((rule) => rule.names);
+export const codexProtectedPaths: readonly string[] = protectedNames.filter((name) => !codexProtectedIfPresent.includes(name));
 
-/** The names protected at any depth, not only at the workspace root: existing copies below it are read-only. */
-export const nestedProtectedNames: readonly string[] = codexProtectedPaths.filter((name) => !name.includes("/"));
+/**
+ * The names protected at any depth, not only at the workspace root: existing copies below it are read-only. Not the
+ * instruction files: many repositories hold one in every package, and a profile entry each would outgrow a command
+ * line. The approval screens ask about those (AgentPolicy.evaluate).
+ */
+export const nestedProtectedNames: readonly string[] = codexProtectedPaths.filter((name) => !name.includes("/") && !agentInstructionFiles.includes(name));
 
 /**
  * Protected names that matter only at a project's root, and that packages often ship: a glob refusing them in
  * subfolders would break offline installs and archive extraction.
  */
-const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".devcontainer", ".mcp.json", ".multicode"]);
+const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".mcp.json", ".multicode"]);
 
 /**
  * The nested names a sandboxed command also cannot create directly (the Codex profile's nestedProtectedGlob): the

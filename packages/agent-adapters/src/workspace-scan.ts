@@ -2,7 +2,7 @@ import type { Dirent } from "node:fs";
 import { readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isSensitiveWorkspacePath, normalizePolicySegment } from "@multicode/protocol";
-import { nestedProtectedNames } from "./policy.js";
+import { isGitDirectory, nestedProtectedNames } from "./policy.js";
 
 interface WorkspaceSensitiveScan {
   /** Absolute credential-like files and directories (templates excluded). */
@@ -33,14 +33,6 @@ export interface WorkspaceScanLimits {
 
 /** Directories the walk does not descend into; for the ones other than `.git` it still lists their own entries, as it does for credential-like names. */
 const unscannedDirectories = new Set([".git", "node_modules", "dist"]);
-
-/**
- * Whether a folder holding these entries (lower-cased) is a git directory as git's is_git_directory decides it: a
- * `HEAD` beside `objects` and `refs`, or beside a `commondir` file naming where those are, as a linked worktree's
- * has. Lower-cased because a case-insensitive volume opens `head` as `HEAD`; types are not checked, since git only
- * asks whether it can open each one.
- */
-const isGitDirectory = (entries: ReadonlySet<string>) => entries.has("head") && (entries.has("commondir") || (entries.has("objects") && entries.has("refs")));
 
 /**
  * A bounded walk of the workspace for credential-like files, nested

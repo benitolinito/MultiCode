@@ -26,7 +26,7 @@ async function resolveRoomTarget(policy: AgentPolicy, cwd: string, file: string,
   const { target: requested } = safeRoomFile(cwd, file);
   const verdict = await policy.evaluate({ operation: "read", path: file });
   if (verdict.decision === "deny") return { refused: verdict.message ?? "path escapes the room workspace" };
-  const target = await resolveRealTarget(requested);
+  const target = await resolveRealTarget(requested, { trusted: policy.workspace });
   // The link may have been swapped since the verdict: judge the resolved path too, which is the one that gets used.
   if (!policy.isWithin(policy.workspace, target)) return { refused: "path escapes the room workspace" };
   const resolved = await policy.evaluate({ operation: "read", path: target });

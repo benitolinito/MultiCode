@@ -11,11 +11,27 @@ import {
   normalizePolicySegment,
   protectedWorkspaceRule,
   protectedWorkspaceRules,
+  sensitiveSearchGlobs,
 } from "./policy.js";
 
 describe("normalizePolicySegment", () => {
   it.each([
     [".GIT", "linux", ".git"],
+    ["GIT~2", "win32", ".git"],
+    ["VSCODE~1", "win32", ".vscode"],
+    ["VSCODE~1", "linux", "vscode~1"],
+    ["CLAUDE~3", "win32", ".claude"],
+    ["CLAUDE~1.MD", "win32", "claude.md"],
+    ["AGENTS~1.MD", "win32", "agents.md"],
+    ["WORKFL~1", "win32", "workflows"],
+    ["GITATT~1", "win32", ".gitattributes"],
+    ["MCP~1.JSO", "win32", ".mcp.json"],
+    ["WOA1B2~1", "win32", "workflows"],
+    ["ENV~1", "win32", ".env"],
+    ["ENV~1.LOC", "win32", ".env.loc"],
+    ["ID_ED2~1", "win32", "id_ed25519"],
+    ["PROGRA~1", "win32", "progra~1"],
+    ["notes~1.txt", "win32", "notes~1.txt"],
     [".g‌it", "darwin", ".git"],
     ["﻿.git", "darwin", ".git"],
     [".git.", "win32", ".git"],
@@ -93,6 +109,14 @@ describe("protected workspace paths", () => {
     "pkg/.mcp.j\u017fon",
     ".agent\u017f/skills/x/SKILL.md",
     ".github/workflow\u017f/ci.yml",
+    ".cursor/hooks.json",
+    "pkg/.cursor/mcp.json",
+    ".windsurf/hooks.json",
+    "CLAUDE.md",
+    "claude.md",
+    "pkg/AGENTS.md",
+    "AGENTS.override.md",
+    "CLAUDE.local.md",
     ".g\u0131t/config",
     ".\u0131dea/workspace.xml",
   ])("protects %j", (file) => {
@@ -106,6 +130,10 @@ describe("protected workspace paths", () => {
     "GIT~1/config",
     ".git::$INDEX_ALLOCATION/config",
     ".vscode./settings.json",
+    "VSCODE~1/tasks.json",
+    "CLAUDE~1/settings.json",
+    "GITHUB~1/WORKFL~1/ci.yml",
+    "CLAUDE.md::$DATA",
   ])("protects the win32 alias %j", (file) => {
     expect(protectedWorkspaceRule(file, "win32")).toBeDefined();
   });
@@ -119,6 +147,8 @@ describe("protected workspace paths", () => {
     "src/git/x",
     "src/.gitkeep",
     "docs/vscode.md",
+    "docs/claude.md.txt",
+    "src/cursor/index.ts",
     "README.md",
     // Accents are not case: no filesystem reads \u015b as s.
     ".v\u015bcode/tasks.json",
@@ -127,10 +157,11 @@ describe("protected workspace paths", () => {
     expect(protectedWorkspaceRule(file, "win32")).toBeUndefined();
   });
 
-  it("names every protected path in its folded form", () => {
-    const names = protectedWorkspaceRules.flatMap((rule) => rule.pattern.split(" (")[0]!.split(", ").flatMap((name) => name.replace(/\/$/, "").split("/")));
-    expect(names).toContain("workflows");
-    for (const name of names) expect(normalizePolicySegment(name, "darwin")).toBe(name);
+  it("matches every protected name as its rule writes it", () => {
+    for (const rule of protectedWorkspaceRules) {
+      expect(rule.pattern.split(" (")[0]!.split(", ").map((name) => name.replace(/\/$/, ""))).toEqual(rule.names);
+      for (const name of rule.names) expect(rule.matches(name.split("/").map((part) => normalizePolicySegment(part, "darwin"))), name).toBe(true);
+    }
   });
 
   it("gives every rule a reason", () => {
@@ -148,17 +179,21 @@ describe("protected workspace paths", () => {
     expect(isWorkspaceControlPath(".multicode/x", "linux")).toBe(false);
     expect(isWorkspaceControlPath(".vscode/.git/x", "linux")).toBe(true);
     expect(isWorkspaceControlPath("src/a.ts", "linux")).toBe(false);
+    // Only text: a changed one is no reason to warn that something may run.
+    expect(isWorkspaceControlPath("CLAUDE.md", "linux")).toBe(false);
+    expect(isWorkspaceControlPath(".cursor/CLAUDE.md", "linux")).toBe(true);
     expect(isWorkspaceControlPath(".v\u017fcode/tasks.json", "darwin")).toBe(true);
     expect(isWorkspaceControlPath(".mcp.j\u017fon", "darwin")).toBe(true);
   });
 });
 
 describe("sensitive reads", () => {
-  it.each([".env", "a/.env.local", "keys/id_rsa", "keys/id_r\u017fa", ".git/config", ".GIT/config", "sub/.git/credentials", ".git/credentials"])("asks to read %j", (file) => {
+  it.each([".env", "a/.env.local", "keys/id_rsa", "keys/id_r\u017fa", ".git/config", ".GIT/config", "sub/.git/credentials", ".git/credentials",
+    ".git/config.worktree", ".git/modules/lib/config", ".git/worktrees/side/config.worktree", ".npmrc", "pkg/.envrc", ".netrc", "_netrc", ".git-credentials", ".pypirc", ".NPMRC"])("asks to read %j", (file) => {
     expect(isSensitiveReadPath(file, "linux")).toBe(true);
   });
 
-  it.each([".env.example", ".git/HEAD", ".git/hooks/config", "config", "src/config.ts"])("reads %j freely", (file) => {
+  it.each([".env.example", ".git/HEAD", ".git/hooks/config", ".git/refs/heads/config", ".npmrc.md", "config", "src/config.ts"])("reads %j freely", (file) => {
     expect(isSensitiveReadPath(file, "linux")).toBe(false);
   });
 });
@@ -197,11 +232,25 @@ describe("sensitive workspace paths", () => {
     "deploy/.\uff25\uff4e\uff56",
     "certificates/server.\uff50\uff45\uff4d",
     "deploy/.e\u200cnv",
+    // Spellings Windows opens as the file.
+    ".env::$DATA",
+    "keys/id_rsa::$DATA",
+    "certificates/server.key::$DATA",
+    ".env. ",
     // Folding never turns a sensitive name into a template.
     ".env.\uff45xample",
     ".env.exampl\u00ade",
   ])("blocks credential-like path %s", (file) => {
     expect(isSensitiveWorkspacePath(file)).toBe(true);
+  });
+});
+
+describe("sensitiveSearchGlobs", () => {
+  it("covers every name a read of it would ask about, in any case", () => {
+    const patterns = sensitiveSearchGlobs.map((glob) => new RegExp(`^${glob.replace("**/", "(?:.*/)?").replace(/\./g, "\\.").replace(/\*(?=[^/)]*$)/g, "[^/]*").replace("(?:\\.*/)", "(?:.*/)")}$`));
+    const excluded = (file: string) => patterns.some((pattern) => pattern.test(file));
+    for (const file of [".env", "a/.env.staging", "SERVER.KEY", "keys/prod.PEM", "id_rsa", "a/.npmrc", ".envrc", "_netrc", ".git"]) expect(excluded(file), file).toBe(true);
+    for (const file of ["src/a.ts", ".gitignore", "environment.ts", "docs/keys.md", "pem"]) expect(excluded(file), file).toBe(false);
   });
 });
 
@@ -222,6 +271,13 @@ describe("mayLeaveHost", () => {
     expect(mayLeaveHost(point, ".git/config", { sharedSensitive: new Set([".git/config"]) }, "linux")).toBe(expected[point].git);
     expect(mayLeaveHost(point, ".GIT/hooks/pre-push", consent, "linux")).toBe(false);
     expect(mayLeaveHost(point, "src/a.ts", none, "linux")).toBe(expected[point].plain);
+  });
+
+  it("keeps what a room does to a tool's credential file here, and lets a room start with a tracked one", () => {
+    expect(isSensitiveWorkspacePath(".npmrc")).toBe(false);
+    for (const point of ["checkpoint", "preview", "pull-request"] as const) expect(mayLeaveHost(point, "pkg/.npmrc", none, "linux"), point).toBe(false);
+    // AgentPolicy decides these two, by whether the file is only the committed one.
+    expect(mayLeaveHost("mention", ".npmrc", none, "linux")).toBe(true);
   });
 
   it("never lets a consented .env into a pull request", () => {

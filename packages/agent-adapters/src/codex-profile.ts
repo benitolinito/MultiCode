@@ -1,7 +1,7 @@
-import { stat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import path from "node:path";
 import { normalizePolicySegment } from "@multicode/protocol";
-import { type AgentPolicy, codexProtectedPaths, nestedGlobbedNames, resolveRealTarget } from "./policy.js";
+import { type AgentPolicy, codexProtectedIfPresent, codexProtectedPaths, nestedGlobbedNames, resolveRealTarget } from "./policy.js";
 
 /** The id of the Codex permission profile MultiCode defines for a room. */
 export const codexRoomProfileId = "multicode-room";
@@ -221,7 +221,7 @@ async function linuxMountablePath(target: string): Promise<string> {
 
 async function realAndConfigured(target: string): Promise<string[]> {
   const configured = path.resolve(target);
-  const real = await resolveRealTarget(configured).catch(() => configured);
+  const real = await resolveRealTarget(configured, { trusted: configured }).catch(() => configured);
   return real === configured ? [configured] : [real, configured];
 }
 
@@ -248,8 +248,10 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   for (const file of input.sensitiveFiles ?? []) {
     if (!coveredBySensitiveGlob(path.basename(file))) add(path.resolve(workspace, file), "none");
   }
+  const present = await Promise.all(codexProtectedIfPresent.map((name) => path.join(workspace, name)).map(async (file) => await lstat(file).then(() => true, () => false) ? [file] : []));
   const protectedPaths = [
     ...codexProtectedPaths.map((name) => path.join(workspace, ...name.split("/"))),
+    ...present.flat(),
     ...policy.gitDirectoryPaths(),
     ...policy.extraProtectedFiles().map((file) => path.resolve(workspace, file)),
     ...(input.nestedProtected ?? []).map((file) => path.resolve(workspace, file)),
