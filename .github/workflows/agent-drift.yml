@@ -17,7 +17,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 # One run at a time, so two runs never race to create the rolling issue.
 concurrency:
@@ -29,6 +28,8 @@ jobs:
     name: Check agent drift
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      attention: ${{ steps.report.outputs.attention }}
     env:
       ADAPTERS: packages/agent-adapters
       # Plain logs, since their tails are pasted into the issue.
@@ -44,7 +45,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
+          # Runs packages published moments ago, so it saves no cache another job could restore.
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
@@ -302,22 +304,13 @@ jobs:
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
           { echo "attention=$attention"; echo "broken=$broken"; } >> "$GITHUB_OUTPUT"
 
-      # One rolling issue: updated while open, created when none is. Closing it
-      # is manual; a run with nothing to report leaves it alone.
-      - name: Update the rolling issue
+      - name: Upload the report
         if: ${{ !cancelled() && steps.report.outputs.attention == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          report="$RUNNER_TEMP/report.md"
-          gh label create agent-drift --force --color BFD4F2 --description "Weekly agent drift report"
-          number="$(gh issue list --label agent-drift --state open --json number --jq '.[0].number // empty')"
-          if [ -n "$number" ]; then
-            gh issue edit "$number" --body-file "$report"
-          else
-            gh issue create --title "Agent drift report" --label agent-drift --body-file "$report"
-          fi
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-drift-report
+          path: ${{ runner.temp }}/report.md
+          retention-days: 7
 
       # Drift alone keeps the run green; a check that fails turns it red.
       - name: Fail on a broken check
@@ -325,3 +318,39 @@ jobs:
         run: |
           echo "::error::At least one agent drift check is broken; see the run summary."
           exit 1
+
+  # Only this job may write issues. The job above runs packages published
+  # moments ago, so they never share a machine with this token, and what they
+  # leave in the report is treated as text: cut to fit an issue, and naming
+  # nobody (a zero-width space after each @).
+  #
+  # One rolling issue: updated while open, created when none is. Closing it is
+  # manual; a run with nothing to report leaves it alone.
+  issue:
+    name: Update the rolling issue
+    needs: drift
+    if: ${{ !cancelled() && needs.drift.outputs.attention == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-drift-report
+          path: report
+
+      - name: Create or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          head -c 60000 report/report.md | iconv -c -f UTF-8 -t UTF-8 | sed $'s/@/@\xe2\x80\x8b/g' > body.md
+          gh label create agent-drift --force --color BFD4F2 --description "Weekly agent drift report"
+          number="$(gh issue list --label agent-drift --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file body.md
+          else
+            gh issue create --title "Agent drift report" --label agent-drift --body-file body.md
+          fi
