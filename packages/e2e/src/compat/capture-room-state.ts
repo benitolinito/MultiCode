@@ -413,6 +413,8 @@ async function maximal(): Promise<Captured> {
       { turnId: "turn-3", start: "00000000-0000-4000-8000-000000000003", steered: true },
     ] }) },
     hostName: "Hana",
+    // Offered away once, over a relay that kept the old access working.
+    handedTo: "Grace",
     pid: process.pid,
     checkpoint: { sequence: 1, parent: hosted.checkpointCommit },
     room: host.snapshot(),
