@@ -82,6 +82,10 @@ function revealed(value: unknown, found: () => void, prose = false): unknown {
     return spelledOut(character);
   });
 }
+/** A path or name for a line of a message, with every hidden character spelled out as an approval shows it, tabs and line breaks too. */
+export function spellOutHidden(value: string): string {
+  return value.replace(hiddenCharacters, (character) => spelledOut(character)).replace(/[\t\n\r]/g, (character) => spelledOut(character));
+}
 /** Invisible characters real text uses one at a time: soft hyphen, Arabic letter mark, ZWSP, ZWNJ, ZWJ, LRM, RLM, word joiner, BOM. */
 const ordinaryInvisible = /^[\u00ad\u061c\u200b-\u200f\u2060\ufeff]$/u;
 /**

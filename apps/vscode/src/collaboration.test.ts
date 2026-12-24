@@ -51,6 +51,7 @@ vi.mock("vscode", () => {
 import { unreachableMessage } from "./notice.js";
 // Imported after the mock so the bridge sees the stubbed `vscode` module.
 import { CollaborationBridge, type SynchronizedWorkspace, type TransferServerMessage } from "./collaboration.js";
+import { MirrorChanges } from "./mirror-changes.js";
 
 // These waits cover git and render work that can exceed vi.waitFor's 1 s default on a busy machine or CI runner.
 const waitFor = <T>(callback: () => T | Promise<T>): Promise<T> => vi.waitFor(callback, { timeout: 10_000 });
@@ -357,12 +358,19 @@ async function mirroringBridge(welcome?: RoomServerMessage, sharedDataDirectory?
   const messages: RoomServerMessage[] = [];
   const synchronized: SynchronizedWorkspace[] = [];
   const diagnostics: string[] = [];
+  const stored = new Map<string, unknown>();
+  /** What one window keeps in VS Code's storage; another over the same storage is the window that opens the mirror. */
+  const windowChanges = () => new MirrorChanges({ get: <T>(key: string) => stored.get(key) as T | undefined, update: (key, value) => { stored.set(key, value); return Promise.resolve(); } }, (event) => diagnostics.push(event));
+  const mirrorChanges = windowChanges();
   const bridge = new CollaborationBridge(
     (message) => messages.push(message),
     undefined,
     (workspace) => { synchronized.push(workspace); },
     dataDirectory,
     (event) => diagnostics.push(event),
+    undefined,
+    undefined,
+    mirrorChanges,
   );
   cleanups.push(() => bridge.dispose(), host.close, () => rm(dataDirectory, { recursive: true, force: true }));
   bridge.connect(host.url, `${code}.${secret}`, "Grace");
@@ -376,7 +384,7 @@ async function mirroringBridge(welcome?: RoomServerMessage, sharedDataDirectory?
     host.sendToLatest({ type: "workspace.checkpoint.complete", sequence: descriptor.sequence });
   };
   const toasts = () => showErrorMessage.mock.calls.map(([message]) => message);
-  return { host, bridge, dataDirectory, messages, synchronized, diagnostics, requests, acks, announce, transfer, toasts };
+  return { host, bridge, dataDirectory, messages, synchronized, diagnostics, requests, acks, announce, transfer, toasts, mirrorChanges, windowChanges };
 }
 
 describe("CollaborationBridge workspace checkpoints", () => {
@@ -598,15 +606,17 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
   it("warns once per checkpoint when a trusted mirror's settings change", async () => {
     const [first, second] = await hostCheckpointChain(steps);
     if (!first || !second) throw new Error("Expected two checkpoints");
-    const { host, synchronized, requests, acks, announce, transfer, messages, diagnostics } = await mirroringBridge();
+    const { host, synchronized, requests, acks, announce, transfer, messages, diagnostics, mirrorChanges } = await mirroringBridge();
 
     announce(first.descriptor);
     await waitFor(() => expect(requests()).toHaveLength(1));
     transfer(first.descriptor, first.chunks);
     await waitFor(() => expect(synchronized).toHaveLength(1));
-    // The window now has the mirror open, and its folder is trusted.
-    trust.isTrusted = true;
+    // The window opens the mirror, and its folder is trusted then: the person decided about what it holds so far.
     trust.folders = [synchronized[0]?.root as string];
+    await mirrorChanges.check();
+    trust.isTrusted = true;
+    await mirrorChanges.check();
     expect(warnings()).toEqual([]);
 
     announce(second.descriptor);
@@ -636,13 +646,14 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
   it("opens the changed settings as a diff of the two checkpoints", async () => {
     const [first, second] = await hostCheckpointChain(steps);
     if (!first || !second) throw new Error("Expected two checkpoints");
-    const { synchronized, requests, announce, transfer } = await mirroringBridge();
+    const { synchronized, requests, announce, transfer, mirrorChanges } = await mirroringBridge();
     announce(first.descriptor);
     await waitFor(() => expect(requests()).toHaveLength(1));
     transfer(first.descriptor, first.chunks);
     await waitFor(() => expect(synchronized).toHaveLength(1));
-    trust.isTrusted = true;
     trust.folders = [synchronized[0]?.root as string];
+    await mirrorChanges.check();
+    trust.isTrusted = true;
     showWarningMessage.mockImplementationOnce(() => Promise.resolve("Review Changes"));
 
     announce(second.descriptor);
@@ -674,6 +685,75 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     await waitFor(() => expect(synchronized).toHaveLength(2));
     expect(showWarningMessage).not.toHaveBeenCalled();
     expect(synchronized[1]?.controlFilesNote).toContain(".vscode/settings.json");
+  });
+
+  it("keeps what a window without the mirror open applied for the one that opens it, and never calls it harmless", async () => {
+    const [first, second] = await hostCheckpointChain(steps);
+    if (!first || !second) throw new Error("Expected two checkpoints");
+    const { synchronized, requests, announce, transfer, mirrorChanges, windowChanges } = await mirroringBridge();
+    // This window trusts another folder; the mirror was trusted when it was open before.
+    trust.isTrusted = true;
+    trust.folders = [tmpdir()];
+    for (const [index, { descriptor, chunks }] of [first, second].entries()) {
+      announce(descriptor);
+      await waitFor(() => expect(requests()).toHaveLength(index + 1));
+      transfer(descriptor, chunks);
+      await waitFor(() => expect(synchronized).toHaveLength(index + 1));
+    }
+    await mirrorChanges.check();
+    expect(showWarningMessage).not.toHaveBeenCalled();
+    expect(synchronized[1]?.controlFilesNote).toBeUndefined();
+
+    trust.folders = [synchronized[1]?.root as string];
+    const opened = windowChanges();
+    await opened.check();
+    expect(warnings()).toEqual([expect.stringContaining(`".vscode/settings.json"`)]);
+    await opened.check();
+    expect(warnings()).toHaveLength(1);
+  });
+
+  it("says nothing about a new mirror that isn't trusted, since VS Code asks about the folder first", async () => {
+    const [, second] = await hostCheckpointChain(steps);
+    if (!second) throw new Error("Expected two checkpoints");
+    const { synchronized, requests, announce, transfer, mirrorChanges } = await mirroringBridge();
+    announce(second.descriptor);
+    await waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(second.descriptor, second.chunks);
+    await waitFor(() => expect(synchronized).toHaveLength(1));
+    trust.folders = [synchronized[0]?.root as string];
+    await mirrorChanges.check();
+    trust.isTrusted = true;
+    await mirrorChanges.check();
+    expect(showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it("warns when the changed files can't be listed", async () => {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-bridge-unlisted-"));
+    cleanups.push(() => rm(repository, { recursive: true, force: true }));
+    await execFileAsync("git", ["init", "-q", repository]);
+    trust.folders = [repository];
+    const changes = new MirrorChanges();
+    const applied = (commit: string) => changes.applied({ roomId: "room-1", root: repository, sequence: 2, commit }, { previous: "1".repeat(40) });
+    expect(await applied("2".repeat(40))).toMatch(/^MultiCode could not check whether version 2 changed/);
+    trust.isTrusted = true;
+    await applied("3".repeat(40));
+    expect(showWarningMessage.mock.calls).toEqual([[expect.stringMatching(/^MultiCode could not check which files changed/), "Manage Workspace Trust"]]);
+  });
+
+  it("finds a changed settings file among more file names than git's output buffer holds", async () => {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-bridge-long-"));
+    cleanups.push(() => rm(repository, { recursive: true, force: true }));
+    await execFileAsync("git", ["init", "-q", repository]);
+    const names = Array.from({ length: 60_000 }, (_, index) => `${index % 250}/${"a".repeat(180)}${index}`);
+    const commit = (mark: number, files: string[]) => `commit refs/heads/long\nmark :${mark}\ncommitter M <m@example.invalid> 0 +0000\ndata 0\n${mark > 2 ? "from :2\n" : ""}${files.map((file) => `M 100644 :1 ${file}\n`).join("")}\n`;
+    const input = `blob\nmark :1\ndata 0\n\n${commit(2, ["file.txt"])}${commit(3, [...names, ".vscode/tasks.json"])}done\n`;
+    const importing = execFileAsync("git", ["-C", repository, "fast-import", "--quiet", "--done"]);
+    importing.child.stdin?.end(input);
+    await importing;
+    trust.folders = [repository];
+    trust.isTrusted = true;
+    await new MirrorChanges().applied({ roomId: "room-1", root: repository, sequence: 2, commit: await git(repository, "rev-parse", "long") }, { previous: await git(repository, "rev-parse", "long~1") });
+    expect(warnings()).toEqual([expect.stringMatching(/Changed: "\.vscode\/tasks\.json"\.$/)]);
   });
 });
 

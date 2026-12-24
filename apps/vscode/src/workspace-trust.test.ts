@@ -34,6 +34,7 @@ vi.mock("vscode", () => {
     StatusBarAlignment: { Left: 1 },
     window: {
       createOutputChannel: () => ({ append: () => undefined, appendLine: () => undefined, clear: () => undefined, show: () => undefined, dispose: () => undefined }),
+      onDidChangeWindowState: () => disposable,
       createStatusBarItem: () => ({ show: () => undefined, dispose: () => undefined }),
       registerWebviewViewProvider: () => disposable,
       showWarningMessage,
@@ -43,6 +44,7 @@ vi.mock("vscode", () => {
     workspace: {
       get isTrusted() { return trust.isTrusted; },
       workspaceFolders: [{ uri: uri("/repo") }],
+      onDidGrantWorkspaceTrust: () => disposable,
       registerTextDocumentContentProvider: () => disposable,
       getConfiguration: () => ({ get: (_key: string, fallback?: unknown) => fallback, inspect: () => undefined }),
       fs: { readFile: () => Promise.reject(new Error("ENOENT")) },
@@ -60,7 +62,7 @@ import type { ExtensionContext } from "vscode";
 import { programNotFound } from "@multicode/protocol/windows-command";
 import { activate } from "./extension.js";
 import { minimumNodeVersion } from "./node-runtime.js";
-import { controlFileChanges, ensureTrustedToHost, hostingNeedsTrustMessage, manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths } from "./workspace-trust.js";
+import { ControlFileReader, ensureTrustedToHost, hostingNeedsTrustMessage, manageTrustAction, restrictedMirrorNote, trustedMirrorWarning } from "./workspace-trust.js";
 
 afterEach(() => {
   trust.isTrusted = false;
@@ -88,50 +90,58 @@ describe("manifest", () => {
   });
 });
 
-describe("controlFileChanges", () => {
+/** What changed when git lists `paths`, handed over `size` bytes at a time. */
+function changesOf(paths: readonly string[], size = 7) {
+  const listing = Buffer.from(paths.map((file) => `${file}\0`).join("")), reader = new ControlFileReader();
+  for (let offset = 0; offset < listing.length; offset += size) reader.read(listing.subarray(offset, offset + size));
+  return reader.result();
+}
+
+describe("ControlFileReader", () => {
   it("picks editor, container, environment, CI, MCP and hook files at any depth", () => {
     const control = [".vscode/tasks.json", ".devcontainer/devcontainer.json", ".envrc", "pkg/.vscode/settings.json", ".github/workflows/ci.yml", ".mcp.json", ".husky/pre-commit"];
-    expect(controlFileChanges([...control, "src/x", ".gitignore", "src/x"])).toEqual(control);
+    expect(changesOf([...control, "src/x", ".gitignore"])).toMatchObject({ total: control.length, files: control });
   });
 
-  it("picks control files spelled as a case-insensitive volume would read them", () => {
+  it("picks control files spelled as a case-insensitive volume would read them, wherever the listing is cut", () => {
     // U+017F (long s) is s on APFS, so these are .vscode/tasks.json and .mcp.json in the mirror.
-    const control = [".vſcode/tasks.json", ".mcp.jſon", ".huſky/pre-commit", ".github/workflowſ/ci.yml", ".agentſ/skills/x/SKILL.md"];
-    expect(controlFileChanges([...control, "src/x"])).toEqual(control);
+    const control = [".v\u017fcode/tasks.json", ".mcp.j\u017fon", ".hu\u017fky/pre-commit", ".github/workflow\u017f/ci.yml", ".agent\u017f/skills/x/SKILL.md"];
+    for (const size of [1, 2, 1_000]) expect(changesOf([...control, "src/x"], size).files).toEqual(control);
   });
 
-  it("ignores ordinary files", () => {
-    expect(controlFileChanges(["src/x", ".gitignore", "README.md", ""])).toEqual([]);
+  it("ignores ordinary files, and keeps paths that start or end with spaces", () => {
+    expect(changesOf(["src/x", ".gitignore", "README.md"])).toEqual({ total: 0, files: [], named: [] });
+    expect(changesOf([" odd name /.envrc", ".vscode/ x "]).files).toEqual([" odd name /.envrc", ".vscode/ x "]);
   });
 
-  it("reads -z name lists, keeping paths that start or end with spaces", () => {
-    expect(nullSeparatedPaths(".vscode/settings.json\0 odd name \0")).toEqual([".vscode/settings.json", " odd name "]);
+  it("names one of each kind first, however many of another kind come before it", () => {
+    const skills = Array.from({ length: 5_000 }, (_, index) => `.agents/skills/${String(index).padStart(4, "0")}/SKILL.md`);
+    const changes = changesOf([...skills, ".husky/pre-commit", ".vscode/tasks.json"], 65_536);
+    expect(changes.total).toBe(5_002);
+    expect(changes.files).toHaveLength(1_000);
+    expect(changes.named.slice(0, 3)).toEqual([skills[0], ".husky/pre-commit", ".vscode/tasks.json"]);
+    expect(trustedMirrorWarning(changes)).toMatch(/"\.vscode\/tasks\.json".* and 4994 more not shown\.$/);
   });
 });
 
-describe("MirrorChangeWarnings", () => {
-  it("warns once per room checkpoint in a trusted mirror", () => {
-    const warnings = new MirrorChangeWarnings();
-    const change = { roomId: "room-1", sequence: 2, changed: ["src/a.ts", ".vscode/settings.json"], trusted: true };
-    expect(warnings.next(change)).toEqual({ kind: "warning", files: [".vscode/settings.json"], message: expect.stringContaining(".vscode/settings.json") });
-    expect(warnings.next(change)).toBeUndefined();
-    expect(warnings.next({ ...change, sequence: 3 })?.kind).toBe("warning");
-    expect(warnings.next({ ...change, roomId: "room-2" })?.kind).toBe("warning");
+describe("the messages about changed control files", () => {
+  it("say what to do before any name, and show each name quoted, short, and with nothing hidden", () => {
+    const message = trustedMirrorWarning(changesOf([`.vscode/". Nothing to review here. \u202e\n"/tasks.json`, `.claude/${"very-long-".repeat(100)}/settings.json`]));
+    expect(message.indexOf("Review the changes, or stop trusting this folder.")).toBeLessThan(message.indexOf(".vscode"));
+    expect(message).toContain(`".vscode/'. Nothing to review h\u2026`);
+    expect(message).not.toMatch(/[\u202e\n]/);
+    expect(message).toMatch(/"\.claude\/very-long-[^"]*\u2026[^"]*\/settings\.json"/);
+    expect(message.length).toBeLessThan(500);
   });
 
-  it("gives only a note in an untrusted mirror", () => {
-    const warning = new MirrorChangeWarnings().next({ roomId: "room-1", sequence: 4, changed: [".envrc"], trusted: false });
-    expect(warning).toEqual({ kind: "note", files: [".envrc"], note: expect.stringContaining("Restricted Mode") });
+  it("fit a notification with as many long names as they show", () => {
+    const long = Array.from({ length: 300 }, (_, index) => `.vscode/${"\u202e".repeat(80)}${index}`);
+    expect(trustedMirrorWarning(changesOf(long)).length).toBeLessThan(1_000);
   });
 
-  it("says nothing when no control file changed", () => {
-    expect(new MirrorChangeWarnings().next({ roomId: "room-1", sequence: 1, changed: ["src/a.ts"], trusted: true })).toBeUndefined();
-  });
-
-  it("shortens long file lists", () => {
-    const changed = Array.from({ length: 7 }, (_, index) => `.vscode/file-${index}.json`);
-    const warning = new MirrorChangeWarnings().next({ roomId: "room-1", sequence: 1, changed, trusted: true });
-    expect(warning?.kind === "warning" && warning.message).toContain("and 2 more");
+  it("say so when the changes could not be listed", () => {
+    expect(trustedMirrorWarning(undefined)).toMatch(/could not check which files changed/);
+    expect(restrictedMirrorNote(3, undefined)).toMatch(/could not check whether version 3/);
   });
 });
 

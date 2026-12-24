@@ -13,6 +13,7 @@ import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
 import { handoffExit, hostedResume, hostHandoffEvent, type HostHandoff } from "./host-handoff.js";
+import { MirrorChanges } from "./mirror-changes.js";
 import { IncomingHandoff, offerLines, type IncomingOutcome } from "./incoming-handoff.js";
 import { inviteShareText } from "./invite.js";
 import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, nodeTooOld, nodeVersion } from "./node-runtime.js";
@@ -77,6 +78,7 @@ export class MultiCodeController implements vscode.Disposable {
   readonly signIn: AgentSignIn;
   readonly actions = new RoomActions(() => ({ mode: this.state.mode, hostControl: this.state.hostControl, bridge: this.collaboration }));
   private readonly collaboration: CollaborationBridge;
+  readonly mirrorChanges: MirrorChanges;
   private readonly process: RoomProcess;
   private readonly handoffs: HandoffStore;
   private reviewerGrantPending = false;
@@ -148,6 +150,8 @@ export class MultiCodeController implements vscode.Disposable {
       acceptHandoff: () => this.acceptHandoff(),
       declineHandoff: () => this.declineHandoff(),
     });
+    const diagnostic = (event: string, details: Record<string, unknown>) => this.output.appendLine(`[${new Date().toISOString()}] ${event} ${JSON.stringify(details)}`);
+    this.mirrorChanges = new MirrorChanges(context.globalState, diagnostic);
     this.collaboration = new CollaborationBridge((message) => {
       if (message.type === "agent.config") {
         this.agentProvider = message.config.provider;
@@ -165,9 +169,9 @@ export class MultiCodeController implements vscode.Disposable {
       if (message.type === "agent.event" && message.event.type === "turn.completed") void vscode.commands.executeCommand("git.refresh");
     }, (turnId, revision, diff) => this.chat.previewWorkspaceDiff(turnId, revision, diff),
     (workspace) => this.workspaceSynchronized(workspace), context.globalStorageUri.fsPath,
-    (event, details) => this.output.appendLine(`[${new Date().toISOString()}] ${event} ${JSON.stringify(details)}`),
+    diagnostic,
     (message, info) => this.handleFatalRoomError(message, info?.outdated === true),
-    (message) => this.incoming.receive(message));
+    (message) => this.incoming.receive(message), this.mirrorChanges);
     this.status.name = "MultiCode";
     this.setIdle();
     this.status.show();
@@ -1036,6 +1040,10 @@ export function activate(context: vscode.ExtensionContext): void {
   void noticeWorkspaceExecutables(context.globalState).catch(() => undefined);
   void noticeIgnoredFolderSettings(context.workspaceState).catch(() => undefined);
   void controller.restoreWorkspaceSession().catch((error: unknown) => notify.warn(`MultiCode could not restore this room connection: ${errorText(error)}`));
+  // A checkpoint another window applied to the mirror this one has open and trusts, before it opened or while it was in the background.
+  const checkMirror = () => void controller.mirrorChanges.check().catch(() => undefined);
+  checkMirror();
+  context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(checkMirror), vscode.window.onDidChangeWindowState((state) => { if (state.focused) checkMirror(); }));
   context.subscriptions.push(controller, vscode.window.registerWebviewViewProvider(MultiCodeChatView.viewType, controller.chat, { webviewOptions: { retainContextWhenHidden: true } }));
   registerCommands(context, controller);
 }

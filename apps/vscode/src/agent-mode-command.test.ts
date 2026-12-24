@@ -27,6 +27,7 @@ vi.mock("vscode", () => {
     ConfigurationTarget: { Global: 1 },
     window: {
       createOutputChannel: () => ({ append: () => undefined, appendLine: () => undefined, clear: () => undefined, show: () => undefined, dispose: () => undefined }),
+      onDidChangeWindowState: () => disposable,
       createStatusBarItem: () => ({ show: () => undefined, dispose: () => undefined }),
       registerWebviewViewProvider: () => disposable,
       showQuickPick,
@@ -37,6 +38,7 @@ vi.mock("vscode", () => {
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ uri: uri("/repo") }],
+      onDidGrantWorkspaceTrust: () => disposable,
       registerTextDocumentContentProvider: () => disposable,
       getConfiguration: () => ({
         inspect: (key: string) => ({ globalValue: settings.get(key) }),
