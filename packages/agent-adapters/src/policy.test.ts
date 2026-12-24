@@ -608,9 +608,6 @@ describe("codexRoomProfile", () => {
       ["home/.cargo/credentials.toml", "none"],
       ["home/.terraform.d/credentials.tfrc.json", "none"],
       ["codex-home/auth.json", "none"],
-      // A glob already covers config/.env.production; these two differ in case.
-      ["workspace/creds/service.json.ENV", "none"],
-      ["workspace/sub/.ENV", "none"],
       ["workspace/.git", "read"],
       ["workspace/.claude", "read"],
       ["workspace/.codex", "read"],
@@ -633,6 +630,9 @@ describe("codexRoomProfile", () => {
       // Only because it exists: an empty placeholder would hide AGENTS.md from Codex, so CLAUDE.local.md isn't here either.
       ["workspace/AGENTS.override.md", "read"],
       ["workspace/.githooks", "read"],
+      // A glob already covers config/.env.production; these two differ in case.
+      ["workspace/creds/service.json.ENV", "none"],
+      ["workspace/sub/.ENV", "none"],
       ["workspace/pkg/.vscode", "read"],
     ]);
     expect(profile.filesystem.every(([target]) => path.isAbsolute(target))).toBe(true);
@@ -655,6 +655,114 @@ describe("codexRoomProfile", () => {
     expect(filesystem).toContain(`"*/**/.git" = "none"`);
     // Only globs are project-relative, and they only deny.
     expect(filesystem).not.toMatch(/":project_roots" = \{[^}]*"read"/);
+    // What the walk found is in the thread's config, which has the whole table, and never on the command line.
+    expect(profile.flags.join("\n")).not.toContain("pkg");
+    const table = profile.threadConfig["permissions.multicode-room.filesystem"] as Record<string, unknown>;
+    for (const [target, access] of profile.filesystem) expect(table[target], target).toBe(access);
+    expect(table[":project_roots"]).toEqual(Object.fromEntries(profile.globs.map((glob) => [glob, "none"])));
+    expect(profile.warnings).toEqual([]);
+  });
+
+  /** The profile's `filesystem` table on the thread, with paths below `workspace` as `<ws>/…`, and its other settings. */
+  const threadProfile = (profile: Awaited<ReturnType<typeof codexRoomProfile>>, workspace: string) => {
+    const shown = (target: string) => target.replace(workspace, "<ws>").replace(workspace.replace(/[[\]*?]/g, "?"), "<ws?>").split(path.sep).join("/");
+    const { ":project_roots": roots, ...table } = profile.threadConfig["permissions.multicode-room.filesystem"] as Record<string, unknown>;
+    const extra = profile.threadConfig["permissions.multicode-room.workspace_roots"] as Record<string, unknown> | undefined;
+    return {
+      table: Object.fromEntries(Object.entries(table).map(([target, access]) => [shown(target), access])),
+      roots: roots as Record<string, string>,
+      extraRoots: Object.keys(extra ?? {}).map(shown),
+      extends: profile.threadConfig["permissions.multicode-room.extends"],
+    };
+  };
+  const globbed = /[*?[\]]/;
+  /** This computer's own, since a glob spells its path separators. */
+  const hostPlatform = process.platform === "win32" ? "win32" : "darwin";
+
+  it("names paths with glob characters in ways Codex takes as they are", async () => {
+    const paths = await fixture();
+    const policy = await policyFor(paths, { platform: hostPlatform });
+    const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+    const profile = await codexRoomProfile({ policy, sensitiveFiles: [at("x[1]", ".env.custom")], nestedProtected: [at("app", "[id]", ".husky"), at("pkg", ".husky")] });
+    const { table, roots, extraRoots, extends: base } = threadProfile(profile, paths.workspace);
+    // Codex refuses a glob with any access but `none`.
+    expect(Object.entries(table).filter(([target, access]) => globbed.test(target) && access !== "none")).toEqual([]);
+    expect(table).toMatchObject({ "<ws>/pkg/.husky": "read", "<ws>/x?1?/.env.custom": "none", "<ws>/x?1?/.env.custom/**": "none", "<ws>/**/.env": "none", "<ws>/*/**/.git": "none" });
+    expect(extraRoots).toEqual(["<ws>/app/[id]"]);
+    // Codex would deny that root whole for a glob scoped to it.
+    expect(roots).toEqual({ ".husky": "read" });
+    expect(base).toBe(":workspace");
+    expect(profile.warnings).toEqual([]);
+  });
+
+  it("protects a workspace whose own path has glob characters", async () => {
+    const paths = await fixture();
+    const workspace = path.join(paths.base, "work [2024]");
+    await mkdir(path.join(workspace, ".git"), { recursive: true });
+    const policy = await policyFor({ ...paths, workspace: await realpath(workspace) }, { platform: hostPlatform });
+    const profile = await codexRoomProfile({ policy, sensitiveFiles: [path.join(policy.workspace, "sub", ".env")], nestedProtected: [path.join(policy.workspace, "pkg", ".husky")] });
+    const { table, roots, extraRoots } = threadProfile(profile, policy.workspace);
+    expect(Object.entries(table).filter(([target, access]) => globbed.test(target) && access !== "none")).toEqual([]);
+    expect(table).toMatchObject({ "<ws?>/**/.env": "none" });
+    expect(roots).toMatchObject({ ".git": "read", ".vscode": "read", ".github/workflows": "read", "pkg/.husky": "read", "sub/.env": "none" });
+    expect(Object.keys(roots).filter((name) => globbed.test(name))).toEqual([]);
+    expect(extraRoots).toEqual([]);
+    expect(profile.flags.join("\n")).not.toMatch(/"[^"]*\[[^"]*" = "read"/);
+  });
+
+  it("makes the workspace read-only rather than leave out a protected name it can't express", async () => {
+    const paths = await fixture();
+    const policy = await policyFor(paths, { platform: "linux" });
+    const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+    // A folder on the way that can be named stands for what is in it.
+    const inside = await codexRoomProfile({ policy, repositories: [at("old", "bare[1]")] });
+    expect(inside.filesystem).toContainEqual([at("old"), "read"]);
+    expect(inside.extends).toBe(":workspace");
+    expect(inside.warnings).toEqual([expect.stringMatching(/can't change anything in them without asking: old$/)]);
+    const root = await codexRoomProfile({ policy, repositories: [at("bare[1]")] });
+    expect(threadProfile(root, paths.workspace).extends).toBe(":read-only");
+    expect(root.warnings).toEqual([expect.stringMatching(/can't change anything in the workspace without asking\. Remove or rename .*: bare\[1\]$/)]);
+  });
+
+  it("keeps what the workspace adds to the profile within what Codex's sandbox can start with", async () => {
+    const paths = await fixture();
+    const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+    const many = (count: number, file: (index: number) => string) => Array.from({ length: count }, (_, index) => file(index));
+    const long = "x".repeat(200);
+    const size = (profile: Awaited<ReturnType<typeof codexRoomProfile>>) => JSON.stringify(profile.threadConfig).length;
+    for (const platform of ["linux", "darwin", "win32"] as const) {
+      const policy = await policyFor(paths, { platform });
+      const profile = await codexRoomProfile({ policy, sensitiveFiles: many(256, (index) => at(`.env.${index}${long}`)), nestedProtected: many(256, (index) => at("junk", `${index}${long}`, ".idea")) });
+      expect(profile.flags.join(" ").length, platform).toBeLessThan(8_000);
+      expect(size(profile), platform).toBeLessThan(platform === "win32" ? 30_000 : 130_000);
+      // One folder stands for the names in it; host paths stay as they are, and nothing is dropped without a word.
+      if (platform !== "darwin") expect(profile.filesystem, platform).toContainEqual([at("junk"), "read"]);
+      expect(profile.filesystem, platform).toContainEqual([paths.dataDirectory, "none"]);
+      expect(profile.warnings.length, platform).toBeGreaterThan(0);
+      if (platform === "win32") expect(profile.globs).toContain("**/.[eE][nN][vV].*");
+    }
+    // Spread over the whole workspace, only the workspace itself can stand for them.
+    const spread = await codexRoomProfile({ policy: await policyFor(paths, { platform: "linux" }), nestedProtected: many(300, (index) => at(String(index), ".husky")) });
+    expect(spread.extends).toBe(":read-only");
+  });
+
+  it("hides the credential-like files there longest when Linux can't hide them all", async () => {
+    const paths = await fixture();
+    const files: string[] = [];
+    for (let index = 0; index < 100; index += 1) {
+      // The host's own is neither first by name nor the first found, only the oldest.
+      const file = path.join(paths.workspace, index ? `a${index}.key` : ".env");
+      await writeFile(file, "");
+      if (!index) await new Promise((resolve) => setTimeout(resolve, 30));
+      files.unshift(file);
+    }
+    const profile = await codexRoomProfile({ policy: await policyFor(paths, { platform: "linux" }), sensitiveFiles: files });
+    const listed = profile.filesystem.filter(([target]) => files.includes(target)).map(([target]) => target);
+    expect(listed).toHaveLength(96);
+    expect(listed).toContain(path.join(paths.workspace, ".env"));
+    // A glob would be a mount for every file it matches.
+    expect(profile.globs).not.toContain("**/*.key");
+    expect(profile.warnings).toEqual([expect.stringMatching(/has 100 credential-like files.*may read the 4 newest and any added later/)]);
   });
 
   // Codex's bubblewrap sandbox puts a placeholder file on a missing read-only path's first missing component while a

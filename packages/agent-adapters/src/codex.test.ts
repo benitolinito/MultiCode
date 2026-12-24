@@ -1167,6 +1167,8 @@ describe("CodexAppServerAdapter permission profile", () => {
   }
 
   const sent = (fake: ScriptedCodex, method: string) => fake.written().filter((message) => message.method === method);
+  /** The profile's `filesystem` table in the config of the thread the adapter opened. */
+  const threadFilesystem = (fake: ScriptedCodex) => ((sent(fake, "thread/start")[0]?.params?.config ?? {}) as Record<string, unknown>)["permissions.multicode-room.filesystem"] as Record<string, unknown>;
 
   it("runs Codex under the MultiCode profile when the probe lists it", async () => {
     const paths = await profileFixture();
@@ -1283,7 +1285,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect((await drain(adapter)).map((event) => event.type)).toEqual(["agent.started", "agent.exited"]);
   });
 
-  it("starts Codex without the flags, and says why, when Windows would refuse the profile's command line", async () => {
+  it("starts Codex with the profile's paths on the thread alone when Windows would refuse them on the command line", async () => {
     const paths = await profileFixture();
     const fake = scriptedCodex();
     const spawned: Array<readonly string[]> = [];
@@ -1294,11 +1296,47 @@ describe("CodexAppServerAdapter permission profile", () => {
     };
     const { adapter, diagnostics } = await startProfiled(paths, { fake, spawnProcess });
     expect(spawned).toHaveLength(2);
-    expect(spawned[1]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env), "--stdio"]);
+    expect(spawned[1]).toContain("default_permissions=\"multicode-room\"");
+    expect(spawned[1]?.join(" ").length).toBeLessThan(spawned[0]?.join(" ").length ?? 0);
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room" });
+    expect(threadFilesystem(fake)).toMatchObject({ [paths.dataDirectory]: "none", [path.join(paths.workspace, ".git")]: "read" });
+    expect(adapter.sandboxStatus()).toEqual({ enforcement: "full", warnings: [] });
+    expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("opens the room with a read-only workspace when Codex refuses what the workspace adds to the profile", async () => {
+    const paths = await profileFixture();
+    await mkdir(path.join(paths.workspace, "sub", ".husky"), { recursive: true });
+    const { adapter, fake, diagnostics } = await startProfiled(paths, { threads: 2, handlers: { "thread/start": (params) => (params.config as Record<string, unknown>)["permissions.multicode-room.extends"] === ":read-only"
+      ? { result: { thread: { id: "thr_p" }, model: "gpt-test", activePermissionProfile: applied } }
+      : { error: { code: -32600, message: "filesystem glob path only supports `none` access" } } } });
+    const [first, second, ...more] = sent(fake, "thread/start");
+    expect(more).toEqual([]);
+    expect(JSON.stringify(first?.params?.config)).toContain(".husky");
+    expect((second?.params?.config as Record<string, unknown>)["permissions.multicode-room.filesystem"]).toMatchObject({ [paths.dataDirectory]: "none" });
+    expect(JSON.stringify(second?.params?.config)).not.toContain(".husky");
+    expect(adapter.sandboxStatus().warnings).toEqual([expect.stringContaining("can't change anything in the workspace without asking")]);
+    expect(diagnostics.filter((entry) => entry.level === "notice")).toHaveLength(1);
+    await adapter.stop();
+  });
+
+  it("starts Codex without the flags, and says why, when Windows would refuse even a short profile's command line", async () => {
+    const paths = await profileFixture();
+    const fake = scriptedCodex();
+    const spawned: Array<readonly string[]> = [];
+    const spawnProcess: CodexSpawn = (command, args, options) => {
+      spawned.push(args);
+      if (spawned.length <= 2) throw new WindowsCommandLineTooLong("C:\\npm\\codex.cmd", 9_300, 8_191, true);
+      return fake.spawn(command, args, options);
+    };
+    const { adapter, diagnostics } = await startProfiled(paths, { fake, spawnProcess });
+    expect(spawned).toHaveLength(3);
+    expect(spawned[2]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env), "--stdio"]);
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     const status = adapter.sandboxStatus();
     expect(status).toMatchObject({ enforcement: "partial", cause: "command-line-too-long" });
-    expect(status.reason).toMatch(/^Codex could not be started with MultiCode's permission profile because the command line would be longer than Windows allows.*\(The command line to start C:\\npm\\codex\.cmd through cmd\.exe is 9300 characters, and cmd\.exe allows 8191\..*; the profile lists \d+ paths/);
+    expect(status.reason).toMatch(/^Codex could not be started with MultiCode's permission profile because the command line would be longer than Windows allows.*\(The command line to start C:\\npm\\codex\.cmd through cmd\.exe is 9300 characters, and cmd\.exe allows 8191\./);
     expect(status.reason).not.toMatch(/update Codex/i);
     expect(adapter.configuration().policy?.warnings).toEqual([expect.stringContaining("is longer than Windows allows, so Codex runs without it")]);
     expect(diagnostics.filter((entry) => entry.level === "notice").map((entry) => entry.text)).toEqual([expect.stringMatching(/^Sandbox partial: Codex could not be started/)]);
@@ -1494,7 +1532,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     await mkdir(path.join(paths.workspace, "vendor", "lib", ".git"), { recursive: true });
     const { adapter, fake } = await startProfiled(paths);
     const filesystem = fake.spawned[0]?.args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem=")) ?? "";
-    expect(filesystem).toContain(`${JSON.stringify(path.join(paths.workspace, "vendor", "lib", ".git"))} = "read"`);
+    expect(threadFilesystem(fake)).toMatchObject({ [path.join(paths.workspace, "vendor", "lib", ".git")]: "read" });
     expect(filesystem).not.toContain(`"*/**/.git"`);
     expect(filesystem).toContain(`"*/**/.vscode" = "none"`);
     const nested = (sent(fake, "command/exec")[2]?.params?.command ?? []) as string[];
@@ -1567,7 +1605,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     await mkdir(path.join(paths.workspace, "vendor", "lib", ".git"), { recursive: true });
     const { adapter, fake } = await startProfiled(paths, { platform: "darwin" });
     const filesystem = fake.spawned[0]?.args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem=")) ?? "";
-    expect(filesystem).toContain(`${JSON.stringify(path.join(paths.workspace, "vendor", "lib", ".git"))} = "read"`);
+    expect(threadFilesystem(fake)).toMatchObject({ [path.join(paths.workspace, "vendor", "lib", ".git")]: "read" });
     expect(filesystem).not.toContain(`"*/**/.git"`);
     expect(filesystem).toContain(`"{[!Vv],v[!Ee],`);
     // The self-test's subfolder is one the workspace can't already have a copy in, which the globs would leave out.
@@ -1640,8 +1678,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     await bareRepository(remote);
     const { adapter, fake } = await startProfiled(paths);
     // One there at launch is read-only, as a nested .git is.
-    const filesystem = fake.spawned[0]?.args.find((arg) => arg.startsWith("permissions.multicode-room.filesystem=")) ?? "";
-    expect(filesystem).toContain(`${JSON.stringify(remote)} = "read"`);
+    expect(threadFilesystem(fake)).toMatchObject({ [remote]: "read" });
     const events = adapter.events()[Symbol.asyncIterator]();
     await events.next();
     // `git init --bare sub` and core.worktree: nothing is named .git, yet git and VS Code take sub for a repository.

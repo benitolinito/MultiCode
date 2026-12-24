@@ -42,6 +42,21 @@ export const scanTruncatedWarning = `${scanUnfinished}, so some credential-like 
 /** What a notice adds when MultiCode will rename new protected names it finds after commands (checkNestedArrivals). */
 const quarantineClause = (watching: boolean) => watching ? "; MultiCode renames any new one it finds after each command, and the existing ones stay read-only" : "; the existing ones stay read-only";
 
+export const profileCollapsedWarning = (folders: readonly string[]) =>
+  `Some folders in the workspace hold protected names such as .git that Codex's sandbox can't take one by one (too many, or a name with characters it can't be given), so commands can't change anything in them without asking: ${shownPaths(folders)}`;
+
+export const profileReadOnlyWarning = (files: readonly string[]) =>
+  `The workspace has protected names such as .git in subfolders that Codex's sandbox can't take one by one (too many, or in folders whose names have characters it can't be given), so commands can't change anything in the workspace without asking. Remove or rename those you don't need, then start the room again: ${shownPaths(files)}`;
+
+export const profileRefusedWarning =
+  "Codex did not take the list of protected names and credential-like files MultiCode found in the workspace, so commands can't change anything in the workspace without asking, and may read credential-like files such as .env in it. Codex's output in the host's agent log says why";
+
+export const profileCredentialsWidenedWarning = (count: number) =>
+  `The workspace has ${count} credential-like files that need an entry each in Codex's sandbox profile, more than it can hold, so every name like them is hidden from Codex's commands, templates such as .env.example included`;
+
+export const profileCredentialsLeftWarning = (count: number, left: number, later: boolean) =>
+  `The workspace has ${count} credential-like files, more than Codex's sandbox can hide on this system, so its commands may read the ${left} newest${later ? " and any added later" : ""}. Remove those you don't need, or keep them outside the workspace, then start the room again`;
+
 export const nestedUnguardedWarning = (names: readonly string[], watching: boolean) =>
   `The workspace already has ${names.join(", ")} in subfolders that Codex's sandbox can't tell apart from new ones on this system, so sandboxed commands can create new ones in other folders without asking${quarantineClause(watching)}`;
 

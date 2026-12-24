@@ -1,6 +1,8 @@
 import { lstat, stat } from "node:fs/promises";
 import path from "node:path";
 import { normalizePolicySegment } from "@multicode/protocol";
+import { profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
+import type { JsonObject } from "./json.js";
 import { type AgentPolicy, codexProtectedIfPresent, codexProtectedPaths, nestedGlobbedNames, resolveRealTarget } from "./policy.js";
 
 /** The id of the Codex permission profile MultiCode defines for a room. */
@@ -133,6 +135,13 @@ const codexSensitiveGlobs: readonly string[] = [
 
 const globbedNames = new Set([".env", ".env.local", ".env.production", ".env.prod", ".env.development", ".env.dev", ".env.staging", ".env.test", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]);
 
+/** Every credential-like name in any case, templates such as `.env.example` included: for a workspace with more of them than the profile can list. */
+const wideSensitiveGlobs: readonly string[] = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+  .map((name) => `**/${name.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`)}`);
+
+/** Whether one of wideSensitiveGlobs denies a file of this name. */
+const coveredByWideGlob = (name: string) => /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx)|id_(?:rsa|dsa|ecdsa|ed25519))$/is.test(name);
+
 /** Whether one of codexSensitiveGlobs already denies a file of this name (globs match case-sensitively). */
 function coveredBySensitiveGlob(name: string): boolean {
   return globbedNames.has(name) || /^\.env\..+\.local$/.test(name) || /\.(pem|key|p12|pfx)$/.test(name);
@@ -166,12 +175,14 @@ interface CodexRoomProfileInput {
   sensitiveFiles?: readonly string[];
   /** Absolute nested protected directories and files found in the workspace. */
   nestedProtected?: readonly string[];
+  /** Absolute folders in the workspace git takes for a repository's own directory, which `policy` has among its git directories. */
+  repositories?: readonly string[];
 }
 
 export interface CodexRoomProfile {
   id: string;
   extends: string;
-  /** Absolute path entries, in flag order. */
+  /** Absolute path entries, in order. */
   filesystem: Array<[path: string, access: CodexFilesystemAccess]>;
   /** `:project_roots` globs, all `none`. */
   globs: string[];
@@ -184,8 +195,120 @@ export interface CodexRoomProfile {
    * another copy elsewhere.
    */
   nestedUnguarded: string[];
-  /** `-c` overrides for `codex app-server`; they touch only that process, never config.toml. */
+  /**
+   * `-c` overrides for `codex app-server`; they touch only that process, never config.toml. They define the profile with
+   * nothing the walk of the workspace found, whose number and length anyone in the room can grow past what an argument
+   * may hold: what Codex lists and MultiCode's self-test runs under.
+   */
   flags: string[];
+  /** The same with MultiCode's data directories alone, for a command line Windows would still refuse. */
+  shortFlags: string[];
+  /** The whole profile, as a thread's `config`: Codex puts it in place of what the flags say, on this thread and its sub-agents'. */
+  threadConfig: JsonObject;
+  /** The profile for a Codex that refuses `threadConfig`: nothing from the workspace, which is read-only instead. */
+  readOnlyThreadConfig: JsonObject;
+  /** What the profile had to treat more broadly, or leave out, because of what is in the workspace. */
+  warnings: string[];
+}
+
+/**
+ * How much of what the walk found a profile lists. Codex passes the profile to its sandbox helper in arguments with
+ * each command: one of at most 128 KiB on Linux, a command line of 32,767 characters on Windows, 1 MiB in all on macOS.
+ * On Linux every path is also a mount, whose cost grows with their number: 256 add 4 seconds to a command, and from
+ * about 430 on every command fails.
+ */
+const workspaceEntryLimits = (platform: string): { credentials: number; reads: number; bytes: number } =>
+  platform === "linux" ? { credentials: 96, reads: 160, bytes: 64 * 1024 } : { credentials: 512, reads: 512, bytes: platform === "win32" ? 16 * 1024 : 128 * 1024 };
+
+/** What an entry takes of a budget's bytes: its path as JSON writes it, and what Codex writes around it. */
+const entryBytes = (target: string) => Buffer.byteLength(JSON.stringify(target)) + 64;
+const listBytes = (targets: readonly string[]) => targets.reduce((total, target) => total + entryBytes(target), 0);
+
+/** Codex reads a path with one of these as a glob, which it takes only as `none`; there is no way to escape them. */
+const globCharacters = /[*?[\]]/;
+
+/** A glob that matches `target`: each character with a meaning in a glob as `?`, any one character. */
+const globSpelling = (target: string, platform: string) => target.replace(platform === "win32" ? /[*?[\]{}]/g : /[*?[\]{}\\]/g, "?");
+
+/** At most how many folders the profile makes project roots of their own to name what is in them (codexTable): each repeats every name. */
+const maxNamedRoots = 8;
+
+/**
+ * `targets` cut to the budget by naming a folder that holds several of them instead: each time the smallest folder that
+ * is enough, or the one with the most. Undefined when only the workspace itself would do.
+ */
+function collapseTo(targets: readonly string[], workspace: string, limit: { count: number; bytes: number }): { targets: string[]; folders: string[] } | undefined {
+  let left = [...new Set(targets)];
+  const folders: string[] = [];
+  while (left.length > limit.count || listBytes(left) > limit.bytes) {
+    const held = new Map<string, { count: number; bytes: number }>();
+    for (const target of left) {
+      if (!target.startsWith(workspace + path.sep)) continue;
+      for (let folder = path.dirname(target); folder !== workspace && folder !== path.dirname(folder); folder = path.dirname(folder)) {
+        const entry = held.get(folder) ?? { count: 0, bytes: 0 };
+        held.set(folder, { count: entry.count + 1, bytes: entry.bytes + entryBytes(target) });
+      }
+    }
+    const bytes = listBytes(left);
+    const enough = (folder: string, entry: { count: number; bytes: number }) => left.length - entry.count + 1 <= limit.count && bytes - entry.bytes + entryBytes(folder) <= limit.bytes;
+    const useful = [...held].filter(([folder, entry]) => !globCharacters.test(folder) && (entry.count > 1 || entry.bytes > entryBytes(folder)));
+    const [chosen] = useful.sort(([a, left], [b, right]) => {
+      const fits = Number(enough(b, right)) - Number(enough(a, left));
+      return fits || (enough(a, left) ? left.count - right.count : right.count - left.count) || b.length - a.length;
+    });
+    if (!chosen) return undefined;
+    const [folder] = chosen;
+    left = [...left.filter((target) => !target.startsWith(folder + path.sep)), folder];
+    folders.push(folder);
+  }
+  return { targets: left, folders: folders.filter((folder) => left.includes(folder)) };
+}
+
+/** A profile's `filesystem` table and the folders it needs as project roots, or why a path has no place in one. */
+function codexTable(entries: Iterable<readonly [string, CodexFilesystemAccess]>, globs: readonly string[], policy: AgentPolicy): { table: JsonObject; roots: string[]; unnamed: string[] } {
+  const { workspace, platform } = policy;
+  const table: JsonObject = platform === "linux" ? { glob_scan_max_depth: linuxGlobScanDepth } : {};
+  const scoped: Record<string, CodexFilesystemAccess> = {};
+  const roots = new Set<string>();
+  const unnamed: string[] = [];
+  for (const [target, access] of entries) {
+    const relative = path.relative(workspace, target);
+    const inside = policy.isWithin(workspace, target);
+    if (!globCharacters.test(target)) {
+      table[target] = access;
+    } else if (inside && !globCharacters.test(relative)) {
+      // Below a project root Codex takes a path as it is, whatever is in the root's own.
+      scoped[relative.split(path.sep).join("/")] = access;
+    } else if (access === "none") {
+      const glob = globSpelling(target, platform);
+      table[glob] = "none";
+      table[`${glob}/**`] = "none";
+    } else if (inside) {
+      const folder = path.dirname(target);
+      if (!globCharacters.test(path.basename(target)) && !globCharacters.test(workspace) && (roots.has(folder) || roots.size < maxNamedRoots)) {
+        roots.add(folder);
+        scoped[path.basename(target)] = "read";
+      } else {
+        unnamed.push(target);
+      }
+    }
+    // Any other is outside the workspace, where commands can't write anyway.
+  }
+  // Codex denies a project root with such a character whole once a glob is scoped to it.
+  const absolute = roots.size > 0 || globCharacters.test(workspace);
+  for (const glob of globs) {
+    if (absolute) table[`${globSpelling(workspace, platform)}/${glob}`] = "none";
+    else scoped[glob] = "none";
+  }
+  table[":project_roots"] = scoped;
+  return { table, roots: [...roots], unnamed };
+}
+
+/** `value` as an inline TOML value. */
+export function tomlValue(value: unknown): string {
+  if (typeof value === "string") return tomlString(value);
+  if (typeof value !== "object" || value === null) return String(value);
+  return `{ ${Object.entries(value).map(([key, entry]) => `${/^[a-z_]+$/.test(key) ? key : tomlString(key)} = ${tomlValue(entry)}`).join(", ")} }`;
 }
 
 /**
@@ -233,28 +356,31 @@ async function realAndConfigured(target: string): Promise<string[]> {
  * that contains the workspace is never denied, or the workspace would go too.
  * Protected names that do not exist below the root yet cannot be created
  * there directly (nestedProtectedGlob).
+ *
+ * What the walk of the workspace found has a budget (workspaceEntryLimits), so that nobody can keep commands, or the
+ * room, from starting, or have the profile dropped, by adding files. Past it, protected names are covered by a folder that
+ * holds them, or by a workspace that is read-only as a whole, and credential-like files by broader globs; on Linux,
+ * where a glob is a mount for each file it matches, those there longest are hidden and the rest are not. `warnings` says which.
  */
 export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<CodexRoomProfile> {
   const { policy } = input;
   const workspace = policy.workspace;
-  const entries = new Map<string, CodexFilesystemAccess>();
-  const add = (target: string, access: CodexFilesystemAccess) => {
+  const limits = workspaceEntryLimits(policy.platform);
+  const warnings: string[] = [];
+  const fixed = new Map<string, CodexFilesystemAccess>();
+  const add = (target: string, access: CodexFilesystemAccess, entries = fixed) => {
     if (access === "none" && policy.isWithin(target, workspace)) return;
     if (entries.get(target) === "none") return;
     entries.set(target, access);
   };
   const denied = [...policy.hostControlPaths(), ...policy.credentialPaths(), ...(input.denied ?? [])];
   for (const target of denied) for (const resolved of await realAndConfigured(target)) add(resolved, "none");
-  for (const file of input.sensitiveFiles ?? []) {
-    if (!coveredBySensitiveGlob(path.basename(file))) add(path.resolve(workspace, file), "none");
-  }
   const present = await Promise.all(codexProtectedIfPresent.map((name) => path.join(workspace, name)).map(async (file) => await lstat(file).then(() => true, () => false) ? [file] : []));
   const protectedPaths = [
     ...codexProtectedPaths.map((name) => path.join(workspace, ...name.split("/"))),
     ...present.flat(),
-    ...policy.gitDirectoryPaths(),
+    ...policy.gitDirectoryPaths().filter((folder) => !input.repositories?.includes(folder)),
     ...policy.extraProtectedFiles().map((file) => path.resolve(workspace, file)),
-    ...(input.nestedProtected ?? []).map((file) => path.resolve(workspace, file)),
   ];
   for (const target of protectedPaths) {
     for (const resolved of await realAndConfigured(target)) {
@@ -266,39 +392,101 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
 
   const id = codexRoomProfileId;
   const parent = input.mode === "ask" || input.mode === "plan" ? ":read-only" : ":workspace";
-  const filesystem = [...entries];
   const nestedGuarded: string[] = [];
   const nestedUnguarded: string[] = [];
   // The regex Codex makes of a glob starts with `^`, the project root and `/`, and ends with `$`.
   const exceptBudget = seatbeltStringLimit - codexGlobRegexLength(workspace) - 8;
-  const globs = [...codexSensitiveGlobs];
+  const nestedGlobs: string[] = [];
   for (const name of nestedGlobbedNames) {
     const parents = (input.nestedProtected ?? []).filter((file) => normalizePolicySegment(path.basename(file)) === name)
       .map((file) => path.relative(workspace, path.dirname(path.resolve(workspace, file))).split(path.sep).join("/"));
     const except = !parents.length ? [nestedProtectedGlob(name)] : policy.platform === "darwin" ? nestedExceptGlobs(name, parents, exceptBudget) : undefined;
     if (except) {
       nestedGuarded.push(name);
-      globs.push(...except);
+      nestedGlobs.push(...except);
     } else {
       nestedUnguarded.push(name);
     }
   }
-  const table = [
-    ...policy.platform === "linux" ? [`glob_scan_max_depth = ${linuxGlobScanDepth}`] : [],
-    ...filesystem.map(([target, access]) => `${tomlString(target)} = ${tomlString(access)}`),
-    `${tomlString(":project_roots")} = { ${globs.map((glob) => `${tomlString(glob)} = "none"`).join(", ")} }`,
-  ].join(", ");
+  const found = new Map(fixed);
+  const sensitiveFiles = (input.sensitiveFiles ?? []).map((file) => path.resolve(workspace, file));
+  const sensitive = await sensitiveEntries(sensitiveFiles, policy, limits);
+  warnings.push(...sensitive.warnings);
+  for (const file of sensitive.listed) add(file, "none", found);
+
+  const relative = (files: readonly string[]) => files.map((file) => path.relative(workspace, file));
+  const nested = (await Promise.all([...input.repositories ?? [], ...input.nestedProtected ?? []].map((file) => realAndConfigured(path.resolve(workspace, file))))).flat();
+  const { unnamed } = codexTable([...[...fixed].filter(([, access]) => access === "read"), ...nested.map((target) => [target, "read"] as const)], [], policy);
+  // A path Codex can't be given goes by the nearest folder it can.
+  const nameable = (target: string): string => globCharacters.test(path.relative(workspace, target)) ? nameable(path.dirname(target)) : target;
+  const above = [...new Set(unnamed.map(nameable))];
+  const reads = above.includes(workspace) ? undefined
+    : collapseTo([...above, ...nested.filter((target) => !unnamed.includes(target))], workspace, { count: limits.reads, bytes: limits.bytes - listBytes(sensitive.listed) });
+  if (reads) {
+    const folders = [...above, ...reads.folders].filter((folder) => reads.targets.includes(folder));
+    if (folders.length) warnings.push(profileCollapsedWarning(relative(folders)));
+    for (const target of reads.targets) add(target, "read", found);
+  } else {
+    warnings.push(profileReadOnlyWarning(relative(unnamed.length ? unnamed : nested)));
+  }
+
+  const filesystem = [...found];
+  const globs = [...sensitive.globs, ...nestedGlobs];
+  const whole = codexTable(filesystem, globs, policy);
+  const threadConfig = (base: string, { table, roots }: { table: JsonObject; roots: readonly string[] }): JsonObject => ({
+    [`permissions.${id}.extends`]: base,
+    [`permissions.${id}.filesystem`]: table,
+    ...(roots.length ? { [`permissions.${id}.workspace_roots`]: Object.fromEntries(roots.map((root) => [root, true])) } : {}),
+  });
+  const flags = (table: JsonObject) => [
+    "-c", `default_permissions=${tomlString(id)}`,
+    "-c", `permissions.${id}.extends=${tomlString(parent)}`,
+    "-c", `permissions.${id}.filesystem=${tomlValue(table)}`,
+  ];
+  const denies = [...fixed].filter(([, access]) => access === "none");
   return {
     id,
-    extends: parent,
+    extends: reads ? parent : ":read-only",
     filesystem,
     globs,
     nestedGuarded,
     nestedUnguarded,
-    flags: [
-      "-c", `default_permissions=${tomlString(id)}`,
-      "-c", `permissions.${id}.extends=${tomlString(parent)}`,
-      "-c", `permissions.${id}.filesystem={ ${table} }`,
-    ],
+    // Always with the usual globs, scoped to the project root: the self-test's throwaway folder is one.
+    flags: flags(codexTable(fixed, [...codexSensitiveGlobs, ...nestedGlobs], policy).table),
+    shortFlags: flags(codexTable(denies.filter(([target]) => policy.hostControlPaths().includes(target)), [], policy).table),
+    threadConfig: threadConfig(reads ? parent : ":read-only", whole),
+    readOnlyThreadConfig: threadConfig(":read-only", codexTable(denies, [], policy)),
+    warnings,
   };
+}
+
+/** The credential-like files the profile lists one by one and the globs that hide the rest, within the budget. */
+async function sensitiveEntries(files: readonly string[], policy: AgentPolicy, limits: { credentials: number; bytes: number }): Promise<{ listed: string[]; globs: string[]; warnings: string[] }> {
+  // Half the bytes, so that they never crowd out the protected names.
+  const bytes = limits.bytes / 2;
+  // Where a glob has to name the workspace's own characters as `?`, an older Codex (0.157) on Linux finds nothing with it.
+  const unusual = globCharacters.test(policy.workspace) ? [...files] : files.filter((file) => !coveredBySensitiveGlob(path.basename(file)));
+  if (policy.platform !== "linux" || files.length <= limits.credentials) {
+    if (listBytes(unusual) <= bytes) return { listed: unusual, globs: [...codexSensitiveGlobs], warnings: [] };
+    const listed = unusual.filter((file) => !coveredByWideGlob(path.basename(file)));
+    const widened = profileCredentialsWidenedWarning(unusual.length);
+    if (listBytes(listed) <= bytes) return { listed, globs: [...wideSensitiveGlobs], warnings: [widened] };
+    const oldest = await oldestWithin(listed, listed.length, bytes);
+    return { listed: oldest, globs: [...wideSensitiveGlobs], warnings: [widened, profileCredentialsLeftWarning(files.length, listed.length - oldest.length, false)] };
+  }
+  const oldest = await oldestWithin(files, limits.credentials, bytes);
+  return { listed: oldest, globs: [], warnings: [profileCredentialsLeftWarning(files.length, files.length - oldest.length, true)] };
+}
+
+/** Those of `files` that have been there longest, as many as fit: files a command added to crowd out the host's are the newest. */
+async function oldestWithin(files: readonly string[], count: number, bytes: number): Promise<string[]> {
+  const dated = await Promise.all(files.map(async (file) => [file, await lstat(file).then((entry) => entry.birthtimeMs || entry.ctimeMs, () => Infinity)] as const));
+  const kept: string[] = [];
+  let left = bytes;
+  for (const [file] of dated.sort(([, a], [, b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    left -= entryBytes(file);
+    if (kept.length >= count || left < 0) break;
+    kept.push(file);
+  }
+  return kept;
 }

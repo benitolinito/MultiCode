@@ -25,7 +25,7 @@ import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestio
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName, roomPath } from "./tools.js";
@@ -181,6 +181,9 @@ interface ThreadMemoryModeSetParams { threadId: string; mode: "enabled" | "disab
 
 /** What a Codex that rejects a `-c` override prints before exiting. */
 const configErrorPattern = /invalid type|unknown (field|variant)|missing field|invalid value|error loading config|failed to (load|parse) config|`permissions`|default_permissions|permission profile/i;
+
+/** What a Codex that refuses a thread for the paths in its profile answers, or one whose own reads its sandbox fails (it looks for AGENTS.md). */
+const profileErrorPattern = /permission|filesystem|file system|sandbox|bubblewrap|glob|E2BIG|argument list too long/i;
 
 /** A Codex that exited before answering initialize; start() may retry it without the profile. */
 class CodexEarlyExit extends Error {}
@@ -381,6 +384,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private cwd: string | undefined;
   /** Whether threads open under MultiCode's permission profile. */
   private profileActive = false;
+  /** The room's permission profile, once Codex was started with it. */
+  private profile: CodexRoomProfile | undefined;
   /** The nested protected names to look for after commands, and the workspace-relative copies already known. */
   private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string> } | undefined;
   /**
@@ -555,7 +560,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       policy = await AgentPolicy.create({ ...policyOptions, gitDirectories: [...(policyOptions.gitDirectories ?? []), ...repositories] });
       this.policy = policy;
     }
-    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected });
+    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, repositories });
+    for (const warning of profile.warnings) this.warn(warning);
     if (profile.nestedUnguarded.length) {
       const warning = nestedUnguardedWarning(profile.nestedUnguarded, !truncated);
       this.sandbox.warnings.push(warning);
@@ -663,7 +669,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /**
    * Starts the app-server and initializes it. With a profile, its flags go on
-   * the command line; a Codex that exits before answering, or rejects the
+   * the command line, shorter ones where Windows would refuse it; a Codex that exits before answering, or rejects the
    * config, is started once more without them and runs with the legacy
    * sandbox. Then the profile is probed and self-tested.
    */
@@ -681,11 +687,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     let first: CodexProcess;
     try {
-      first = this.launch(cwd, profile.flags);
+      first = this.launchWithProfile(cwd, profile);
     } catch (error) {
       // Windows would refuse the command line before Codex ran: say so, rather than blame Codex's version.
       if (!(error instanceof WindowsCommandLineTooLong)) throw error;
-      this.degrade("command-line-too-long", `${error.message}; the profile lists ${profile.filesystem.length} paths, including each nested protected directory and credential-like file found in the workspace`);
+      this.degrade("command-line-too-long", error.message);
       this.launch(cwd, []);
       await this.initialize();
       return;
@@ -715,6 +721,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.profileActive = true;
     this.sandbox = { enforcement: "full", warnings: this.sandbox.warnings };
     await this.selfTest(cwd, profile);
+  }
+
+  /** Starts Codex with the profile's flags. The thread's config names every path again, so a command line too long for Windows can do with fewer. */
+  private launchWithProfile(cwd: string, profile: CodexRoomProfile): CodexProcess {
+    this.profile = profile;
+    try {
+      return this.launch(cwd, profile.flags);
+    } catch (error) {
+      if (!(error instanceof WindowsCommandLineTooLong)) throw error;
+      return this.launch(cwd, profile.shortFlags);
+    }
   }
 
   /** Starts `codex app-server` with the room's launch flags, then `flags` (the profile's, or none for the legacy sandbox). */
@@ -957,25 +974,38 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const applied = (result: JsonObject) => string(object(result.activePermissionProfile)?.id) === codexRoomProfileId;
     const mode = this.permissionMode;
     // Checked here because keys added through a spread escape the excess-property check at the call sites.
-    const threadPolicy = () => ({
+    const threadPolicy = (profileConfig = this.profile?.threadConfig) => ({
       approvalPolicy: codexApprovalPolicy(mode),
       approvalsReviewer: "user",
       ...(this.profileActive ? { permissions: codexRoomProfileId } : { sandbox: mode === "plan" ? "read-only" : "workspace-write" }),
-      config: this.profileActive ? roomConfig : { ...roomConfig, ...workspaceSandboxConfig },
+      config: { ...roomConfig, ...(this.profileActive ? profileConfig : workspaceSandboxConfig) },
     }) as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
-    const resume = (threadId: string) => this.request("thread/resume", {
+    // Nothing in the workspace may keep the room from starting, or cost it the rest of the profile.
+    const open = async (request: (policy: ReturnType<typeof threadPolicy>) => Promise<JsonObject>): Promise<JsonObject> => {
+      try {
+        return await request(threadPolicy());
+      } catch (error) {
+        const profile = this.profile;
+        if (!this.profileActive || !profile || !profileErrorPattern.test(error instanceof Error ? error.message : String(error))) throw error;
+        const result = await request(threadPolicy(profile.readOnlyThreadConfig)).catch(() => { throw error; });
+        this.profile = { ...profile, threadConfig: profile.readOnlyThreadConfig };
+        this.warn(profileRefusedWarning);
+        return result;
+      }
+    };
+    const resume = (threadId: string) => open((policy) => this.request("thread/resume", {
       threadId,
       cwd: options.cwd,
-      ...threadPolicy(),
+      ...policy,
       ...(options.model ? { model: options.model } : {}),
       excludeTurns: true,
-    } satisfies ThreadResumeParams);
-    const startThread = () => this.request("thread/start", {
+    } satisfies ThreadResumeParams));
+    const startThread = () => open((policy) => this.request("thread/start", {
       cwd: options.cwd,
-      ...threadPolicy(),
+      ...policy,
       ...(options.model ? { model: options.model } : {}),
       ...(options.effort ? { effort: options.effort } : {}),
-    } satisfies ThreadStartParams);
+    } satisfies ThreadStartParams));
 
     let result: JsonObject | undefined;
     let resumed = false;
