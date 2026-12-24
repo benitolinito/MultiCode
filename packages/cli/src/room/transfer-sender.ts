@@ -84,8 +84,9 @@ export class TransferSender {
 
   /**
    * Whether any of the commit went out, so the target may hold the room's credentials (its acknowledgement may never
-   * arrive). It stays true after the handoff ends: until resume tokens can be rotated, this host must then never carry
-   * the room on alone, only pause it.
+   * arrive). It stays true after the handoff ends: this host must then never carry the room on as if nothing had
+   * happened, only pause it. Taking it back with `multicode host --resume` gives the room a new resume token, and the
+   * target's copy stops working then (on a relay that can do that; see `RelayTransport.reopen`).
    */
   get committed(): boolean { return this.credentialsOut; }
   get finished(): boolean { return this.state.stage === "done"; }

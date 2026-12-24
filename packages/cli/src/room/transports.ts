@@ -181,9 +181,10 @@ export class RelayTransport implements RoomTransport {
    * saved one (another machine's, after a handoff) stops working: save
    * `credentials`, then pass their token to `tokenSaved`. The people already in the room had sessions with the earlier
    * run, which this one can't continue, so they are asked to reconnect (the
-   * reason starts like the one clients already treat as routine). Returns how many.
+   * reason starts like the one clients already treat as routine). Returns how many, and whether the relay gave a new
+   * token: an older one doesn't, and every copy of the saved one keeps working there.
    */
-  async reopen(code: string, resumeToken: string): Promise<{ code: string; reconnecting: number }> {
+  async reopen(code: string, resumeToken: string): Promise<{ code: string; reconnecting: number; renewed: boolean }> {
     const { socket, reply: resumed, backlog } = await this.untilNotBusy(async () => {
       const socket = await this.connectOnce(code);
       return { socket, ...await this.request(socket, { t: "resume", code, resumeToken, rotate: true }, "resumed") };
@@ -200,7 +201,7 @@ export class RelayTransport implements RoomTransport {
     this.issuedToken = resumed.resumeToken;
     for (const conn of resumed.conns) socket.send(JSON.stringify(kickControl(conn, "The host reconnected after a restart; catching you up", "catch-up")));
     this.adopt(socket, backlog);
-    return { code: resumed.code, reconnecting: resumed.conns.length };
+    return { code: resumed.code, reconnecting: resumed.conns.length, renewed: resumed.resumeToken !== undefined };
   }
 
   /** What a restarted host needs to take the room over again. */
@@ -255,21 +256,23 @@ export class RelayTransport implements RoomTransport {
 
   /**
    * End a room an earlier run of the host left open, so its participants hear
-   * at once that it is over. Resolves once the room is over, including when
-   * the relay says it already was. The relay ends it without giving it a slot
-   * on this network; a relay that predates that resumes it first.
+   * at once that it is over. Resolves with whether the room is known to have
+   * ended: false when the relay has no such room for this token, because it
+   * closed earlier or another host took it over. The relay ends it without giving it a
+   * slot on this network; a relay that predates that resumes it first.
    */
-  async endPausedRoom(code: string, resumeToken: string): Promise<void> {
+  async endPausedRoom(code: string, resumeToken: string): Promise<boolean> {
     const socket = await this.connectOnce(code);
     try {
       const { backlog } = await this.request(socket, { t: "resume", code, resumeToken, end: true }, "resumed");
       backlog.release();
     } catch (error) {
       socket.terminate();
-      if (error instanceof RelayRefusal && isRoomGoneClose(error.code, error.message)) return;
+      if (error instanceof RelayRefusal && isRoomGoneClose(error.code, error.message)) return error.code !== closeCode.notFound;
       throw error;
     }
     await closeAndWait(socket, 1000, "Host stopped room");
+    return true;
   }
 
   private async disconnect(code: number, reason: string): Promise<void> {

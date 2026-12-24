@@ -127,14 +127,14 @@ describe("endPausedRoom", () => {
     const loaded = await store.load(room.workspace);
     expect(loaded.status === "ok" && loaded.room.pid).toBeUndefined();
     let checked = false;
-    await expect(endPausedRoom(store, room, () => { checked = true; return true; })).resolves.toBe(true);
+    await expect(endPausedRoom(store, room, () => { checked = true; return true; })).resolves.toBe("ended");
     expect(checked).toBe(false);
     await expect(readFile(file)).rejects.toThrow();
   });
 
   it("leaves a room whose host is still running", async () => {
     const { store, file, room } = await pausedLocalRoom(4242);
-    await expect(endPausedRoom(store, room, (pid) => pid === 4242)).resolves.toBe(false);
+    await expect(endPausedRoom(store, room, (pid) => pid === 4242)).resolves.toBe("running");
     await expect(readFile(file, "utf8")).resolves.toContain("K7MNP-4XQ2R");
   });
 });

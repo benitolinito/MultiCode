@@ -1863,7 +1863,7 @@ describe("RelayTransport resume", () => {
     const statuses: string[] = [];
     const restarted = new RelayTransport(relay.url, (status) => statuses.push(status), 30_000);
     cleanups.push(() => restarted.close());
-    await expect(restarted.reopen("K7MNP-4XQ2R", "token")).resolves.toEqual({ code: "K7MNP-4XQ2R", reconnecting: 0 });
+    await expect(restarted.reopen("K7MNP-4XQ2R", "token")).resolves.toEqual({ code: "K7MNP-4XQ2R", reconnecting: 0, renewed: false });
     expect(relay.resumes()).toBe(3);
     expect(statuses).toEqual(["This network already has 5 open rooms; still trying to resume the room…"]);
   });
@@ -1926,7 +1926,7 @@ describe("RelayTransport resume", () => {
       socket.close(closeCode.ended, "The host ended the room");
     }));
     cleanups.push(() => new Promise<void>((resolve) => relay.close(() => resolve())));
-    await expect(new RelayTransport(`ws://127.0.0.1:${(relay.address() as { port: number }).port}`).endPausedRoom("K7MNP-4XQ2R", "token")).resolves.toBeUndefined();
+    await expect(new RelayTransport(`ws://127.0.0.1:${(relay.address() as { port: number }).port}`).endPausedRoom("K7MNP-4XQ2R", "token")).resolves.toBe(true);
     expect(sent).toEqual([{ t: "resume", code: "K7MNP-4XQ2R", resumeToken: "token", end: true }]);
   });
 

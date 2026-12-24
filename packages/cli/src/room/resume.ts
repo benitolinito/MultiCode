@@ -78,24 +78,27 @@ export function resumeConflict(saved: SavedRoom, requested: HostRoomOptions): st
 
 /**
  * End a room an earlier host left paused, so its participants hear at once that
- * it is over instead of waiting out the relay's window, and forget it. A room
+ * it is over instead of waiting out the relay's window, and forget it. `gone`:
+ * the relay had no such room for its token anymore, because it had closed or
+ * another host holds it now, so only the saved state here was deleted. A room
  * whose host is still running is left alone; one saved without a usable pid
  * counts as not running. Only the envelope is needed, so this also ends rooms
  * whose state is unreadable or from a newer build. If the relay can't end it
  * (it can't be reached, say), this throws and keeps the saved state, so ending
  * can be tried again.
  */
-export async function endPausedRoom(store: RoomStateStore, saved: SavedRoomEnvelope, isAlive: (pid: number) => boolean = processAlive): Promise<boolean> {
-  if (saved.pid !== undefined && isAlive(saved.pid)) return false;
+export async function endPausedRoom(store: RoomStateStore, saved: SavedRoomEnvelope, isAlive: (pid: number) => boolean = processAlive): Promise<"ended" | "gone" | "running"> {
+  if (saved.pid !== undefined && isAlive(saved.pid)) return "running";
+  let ended = true;
   if (saved.transport.kind === "relay") {
     try {
-      await new RelayTransport(saved.transport.url).endPausedRoom(saved.code, saved.transport.resumeToken);
+      ended = await new RelayTransport(saved.transport.url).endPausedRoom(saved.code, saved.transport.resumeToken);
     } catch (error) {
       throw new Error(`Could not end paused room ${saved.code} on the relay (${error instanceof Error ? error.message : String(error)})`);
     }
   }
   await store.delete(saved.workspace, saved.roomId);
-  return true;
+  return ended ? "ended" : "gone";
 }
 
 /**
@@ -130,7 +133,8 @@ export async function planResume(store: RoomStateStore, requested: HostRoomOptio
   const wantsResume = Boolean(requested.resume || requested.resumeClaude);
   const endUnresumed = async (envelope: SavedRoomEnvelope, reason: string) => {
     try {
-      if (await endPausedRoom(store, envelope) && !uiEventsEnabled()) warn(`Ended paused room ${envelope.code}: ${reason}.`);
+      const ended = await endPausedRoom(store, envelope);
+      if (ended !== "running" && !uiEventsEnabled()) warn(ended === "ended" ? `Ended paused room ${envelope.code}: ${reason}.` : `Forgot paused room ${envelope.code}, which had closed or has another host now: ${reason}.`);
     } catch (error) {
       warn(`${error instanceof Error ? error.message : String(error)}; the relay closes it when its resume window ends.`);
     }

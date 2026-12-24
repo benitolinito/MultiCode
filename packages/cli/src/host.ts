@@ -76,8 +76,8 @@ export async function endRoom(options: { session?: string }): Promise<void> {
   const ended = await endPausedRoom(store, envelope).catch((error: unknown) => {
     throw new Error(`${error instanceof Error ? error.message : String(error)}. Its saved state is kept; run multicode end to try again.`);
   });
-  if (!ended) throw new Error(`Room ${envelope.code} is still running (process ${String(envelope.pid)}), but did not answer. Stop it with Ctrl+C in its terminal.`);
-  console.log(out.success(`Ended paused room ${envelope.code}`));
+  if (ended === "running") throw new Error(`Room ${envelope.code} is still running (process ${String(envelope.pid)}), but did not answer. Stop it with Ctrl+C in its terminal.`);
+  console.log(ended === "ended" ? out.success(`Ended paused room ${envelope.code}`) : out.success(`Room ${envelope.code} had already closed, or someone else hosts it now; it is no longer paused here`));
 }
 
 /** How long a host that is done waits for the git it started to exit before it exits anyway. */
