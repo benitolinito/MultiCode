@@ -23,8 +23,7 @@ import {
   claudeSkillShellHookSince,
   claudeToolAccesses,
   createClaudeNormalizationState,
-  grepGlobMayMatchSensitive,
-  grepWithoutSensitiveFiles,
+  grepGlobNamesSensitive,
   normalizeClaudeMessage,
 } from "./claude.js";
 import { claudeProjectDirectory } from "./claude-transcript.js";
@@ -716,12 +715,16 @@ describe("ClaudeAgentAdapter", () => {
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls" }, { decisionReason: "Policy", description: "List" }, false)).toMatchObject({ reason: "Policy", title: "Allow Claude to use Shell command?" });
       // The Bash options that change where or how the command runs travel with it, any timeout it sets too; `description` doesn't.
       expect(claudeApprovalRequest(cwd, "Bash", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 600_000, description: "Fetch" }, { ...plain, outsideSandbox: true }, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "curl x", outsideSandbox: true, background: true, timeoutMs: 600_000 });
-      // A Monitor always runs in the background, until its timeout_ms (Claude Code's default, 5 minutes, when unset); PowerShell has no such fields here.
+      // A Monitor always runs in the background, until its timeout_ms (Claude Code's default, 5 minutes, when unset).
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, plain, false)).toMatchObject({ kind: "command", command: "tail -f log", background: true, timeoutMs: 60_000 });
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log" }, plain, false)).toMatchObject({ background: true, timeoutMs: 300_000 });
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 10 ** 9 }, plain, false)).toMatchObject({ timeoutMs: 1_800_000 });
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, { ...plain, outsideSandbox: true }, false)).not.toHaveProperty("outsideSandbox");
       expect(claudeApprovalRequest(cwd, "PowerShell", { command: "Get-ChildItem" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "PowerShell", command: "Get-ChildItem" });
+      expect(claudeApprovalRequest(cwd, "PowerShell", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 600_000 }, { ...plain, outsideSandbox: true }, false)).toMatchObject({ outsideSandbox: true, background: true, timeoutMs: 600_000 });
+      // Where the command runs, and where a relative path starts, once a `cd` moved Claude Code.
+      expect(claudeApprovalRequest(path.resolve("/work"), "Bash", { command: "ls" }, { ...plain, runsIn: path.resolve("/work/sub") }, false)).toMatchObject({ cwd: path.resolve("/work/sub") });
+      expect(claudeApprovalRequest(path.resolve("/work"), "Write", { file_path: "a.ts", content: "" }, { ...plain, runsIn: path.resolve("/work/sub") }, false).files?.[0]?.path).toBe("sub/a.ts");
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: false, run_in_background: false }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls" });
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", timeout: 120_000 }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls", timeoutMs: 120_000 });
       expect(claudeApprovalRequest(cwd, "Bash", { command: "ls", dangerouslyDisableSandbox: "true", timeout: "600000" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "Bash", command: "ls" });
@@ -2116,7 +2119,8 @@ describe("Claude agent policy enforcement", () => {
     { tool: "Read", input: { file_path: "src/a.ts" }, expected: { decision: "none" } },
     { tool: "Read", input: { file_path: "../x" }, expected: { decision: "deny" } },
     { tool: "Glob", input: { pattern: "**/.env" }, expected: { decision: "none" } },
-    { tool: "Grep", input: { pattern: "key", glob: "*" }, expected: { decision: "ask", rule: "sensitive-read" } },
+    { tool: "Grep", input: { pattern: "key", glob: "*" }, expected: { decision: "none" } },
+    { tool: "Grep", input: { pattern: "key", glob: "*.pem" }, expected: { decision: "ask", rule: "sensitive-read" } },
     { tool: "Grep", input: { pattern: "key", glob: ".env" }, expected: { decision: "ask", rule: "sensitive-read" } },
     { tool: "Grep", input: { pattern: "key", path: ".env" }, expected: { decision: "ask", rule: "sensitive-read" } },
     { tool: "Grep", input: { pattern: "key", glob: "*.{ts,tsx}" }, expected: { decision: "none" } },
@@ -2142,14 +2146,14 @@ describe("Claude agent policy enforcement", () => {
     const canUseTool = fake.options().canUseTool;
     if (!guard || !canUseTool) throw new Error("the hook and canUseTool were not passed to the SDK");
     const signal = new AbortController().signal;
-    const hook = (toolName: string, toolInput: Record<string, unknown>) =>
-      guard({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
+    const hook = (toolName: string, toolInput: Record<string, unknown>, from = cwd) =>
+      guard({ session_id: threadId, transcript_path: "", cwd: from, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
     let requests = 0;
     const permission = (toolName: string, input: Record<string, unknown>, suggestions?: PermissionUpdate[]) => {
       requests += 1;
       return { requestId: `request-${requests}`, result: canUseTool(toolName, input, { signal, toolUseID: `tool-${requests}`, requestId: `request-${requests}`, ...(suggestions ? { suggestions } : {}) }) };
     };
-    return { adapter, events, hook, permission, options: fake.options() };
+    return { adapter, events, hook, permission, cwd, options: fake.options() };
   }
 
   for (const mode of ["ask", "auto-edit", "plan"] as const) {
@@ -2271,17 +2275,22 @@ describe("Claude agent policy enforcement", () => {
     await adapter.stop();
   });
 
-  it("keeps credential-like files out of a Grep that has no file filter, in the hook and in canUseTool", async () => {
+  it("keeps credential-like files out of every Grep the room isn't asked about, in the hook and in canUseTool", async () => {
     const { adapter, hook, permission } = await enforced("grep-exclusion", "ask");
     const updated = await hook("Grep", { pattern: "TOKEN", path: "src" });
-    expect(updated).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", path: "src", glob: expect.stringMatching(/^!\{\*\*\/\.env,/) } } });
+    expect(updated).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", path: "src", glob: expect.stringMatching(/^!\{\*\*\//) } } });
     const glob = String(((updated as { hookSpecificOutput?: { updatedInput?: Record<string, unknown> } }).hookSpecificOutput?.updatedInput ?? {}).glob);
     // The exclusion itself passes the check that a supplied filter gets.
-    expect(grepGlobMayMatchSensitive(glob)).toBe(false);
+    expect(grepGlobNamesSensitive(glob)).toBe(false);
     await expect(hook("Grep", { pattern: "TOKEN", glob })).resolves.toEqual({});
     // A filter that only excludes searches everything else, so it gets the exclusion too.
     await expect(hook("Grep", { pattern: "TOKEN", glob: "!*.md" })).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", glob: `!*.md ${glob}` } } });
     await expect(permission("Grep", { pattern: "TOKEN", glob: "!*.md" }).result).resolves.toEqual({ behavior: "allow", updatedInput: { pattern: "TOKEN", glob: `!*.md ${glob}` } });
+    // Whatever a filter includes, the exclusions come after it: ripgrep goes by the last pattern that matches.
+    for (const filter of ["*", "**/*", "*.*", "src/**", "*.ts,*.js", "*.{a"]) {
+      const spelled = filter === "*.ts,*.js" ? "*.ts *.js" : filter;
+      await expect(hook("Grep", { pattern: "TOKEN", glob: filter }), filter).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", glob: `${spelled} ${glob}` } } });
+    }
     await expect(permission("Grep", { pattern: "TOKEN" }).result).resolves.toEqual({ behavior: "allow", updatedInput: { pattern: "TOKEN", glob } });
     await adapter.stop();
   });
@@ -2304,6 +2313,14 @@ describe("Claude agent policy enforcement", () => {
     for (const tool of ["Write", "Edit", "MultiEdit"]) expect(claudeToolAccesses(tool, { file_path: "a.ts" })).toEqual([{ operation: "write", path: "a.ts" }]);
     expect(claudeToolAccesses("NotebookEdit", { notebook_path: "n.ipynb" })).toEqual([{ operation: "write", path: "n.ipynb" }]);
     expect(claudeToolAccesses("Glob", { pattern: "**/*.ts", path: "src" })).toEqual([{ operation: "list", path: "src" }]);
+    // The folder a pattern starts at counts beside the one it is searched from, for each of its alternatives.
+    expect(claudeToolAccesses("Glob", { pattern: "/etc/*.conf" })).toEqual([{ operation: "list", path: "." }, { operation: "list", path: "/etc/" }]);
+    expect(claudeToolAccesses("Glob", { pattern: "{src,~/.ssh}/**", path: "app" }).map((access) => "path" in access && access.path)).toEqual(["app", "app/src/", "~/.ssh/"]);
+    // Paths and commands are meant from the directory Claude Code is in.
+    expect(claudeToolAccesses("Read", { file_path: "a.ts" }, "/w/sub")).toEqual([{ operation: "read", path: "a.ts", cwd: "/w/sub" }]);
+    expect(claudeToolAccesses("Bash", { command: "ls" }, "/w/sub")).toEqual([{ operation: "command", command: "ls", cwd: "/w/sub" }]);
+    expect(claudeToolAccesses("LSP", { operation: "hover", filePath: ".env" })).toEqual([{ operation: "read", path: ".env" }]);
+    expect(claudeToolAccesses("SendUserMessage", { message: "here", attachments: [".env", "a.png"] })).toEqual([{ operation: "read", path: ".env" }, { operation: "read", path: "a.png" }]);
     expect(claudeToolAccesses("LS", { path: "src" })).toEqual([{ operation: "list", path: "src" }]);
     expect(claudeToolAccesses("Bash", { command: "ls" })).toEqual([{ operation: "command", command: "ls" }]);
     // Claude Code's other shell tools run commands too: PowerShell on Windows, and Monitor, which streams a command's output.
@@ -2318,15 +2335,49 @@ describe("Claude agent policy enforcement", () => {
     expect(claudeToolAccesses("Task", { prompt: "go" })).toEqual([]);
   });
 
-  it("tells which Grep file filters could include credential-like files", () => {
-    for (const glob of ["*", "**/*", "*.env*", ".env*", "*.{pem,crt}", "{src/a.ts,config/.env}", "**/id_*", "config/**", "src/", "*.{a", "[.]env", "*.KEY"]) {
-      expect(grepGlobMayMatchSensitive(glob), glob).toBe(true);
+  it("tells which Grep file filters are meant for credential-like files", () => {
+    for (const glob of ["*.env*", ".env*", ".env.s*", "*.{pem,crt}", "prod*.pem", "{src/a.ts,config/.env}", "[.]env", "*.KEY", ".npmrc"]) {
+      expect(grepGlobNamesSensitive(glob), glob).toBe(true);
     }
-    for (const glob of [undefined, "", "*.ts", "*.{ts,tsx}", "src/**/*.md", "!*.env", "!{**/.env}", "*.ts,*.js", ".env.example"]) {
-      expect(grepGlobMayMatchSensitive(glob), String(glob)).toBe(false);
+    // These could match one too, but are asked about by nobody: the search leaves the files out.
+    for (const glob of [undefined, "", "*", "**/*", "*.*", "config/**", "src/", "*.{a", "*.ts", "*.{ts,tsx}", "src/**/*.md", "!*.env", "!{**/.env}", "*.ts,*.js", ".env.example"]) {
+      expect(grepGlobNamesSensitive(glob), String(glob)).toBe(false);
     }
-    expect(grepWithoutSensitiveFiles("Read", { file_path: "a" })).toBeUndefined();
-    expect(grepWithoutSensitiveFiles("Grep", { pattern: "x", glob: "*.ts" })).toBeUndefined();
+  });
+
+  it("judges paths and commands from the directory Claude Code is in, and shows the room that directory", async () => {
+    const { adapter, events, hook, permission, cwd } = await enforced("moved", "ask");
+    const src = path.join(cwd, "src");
+    // After a `cd`, this is the workspace's own .env and its git metadata.
+    await expect(hook("Read", { file_path: "../.env" }, src)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    await expect(hook("Bash", { command: "printf x > ../.vscode/tasks.json" }, src)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.not.stringMatching(/every shell command/) } });
+    await expect(hook("Read", { file_path: "../../outside.txt" }, src)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    await expect(hook("Read", { file_path: "../src/a.ts" }, src)).resolves.toEqual({});
+    await hook("Bash", { command: "cat a.ts" }, src);
+    const { requestId, result } = permission("Bash", { command: "cat a.ts" });
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "approval.requested", requestId, request: { kind: "command", command: "cat a.ts", cwd: src } } });
+    await adapter.resolveApproval(requestId, "decline");
+    await expect(result).resolves.toMatchObject({ behavior: "deny" });
+    await adapter.stop();
+  });
+
+  it("asks or refuses when a Glob pattern starts outside the workspace", async () => {
+    const { adapter, hook, cwd } = await enforced("glob-start", "ask");
+    const outside = path.dirname(cwd).split(path.sep).join("/");
+    for (const pattern of [`${outside}/**`, "../*", `{src,${outside}}/*`, "~/.multicode/**"]) {
+      await expect(hook("Glob", { pattern }), pattern).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    }
+    for (const pattern of ["src/*/../../../*", "{src,docs/*"]) await expect(hook("Glob", { pattern }), pattern).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    for (const pattern of ["**/*", "src/**/*.{ts,tsx}", `${cwd.split(path.sep).join("/")}/src/*`, "package.json"]) await expect(hook("Glob", { pattern }), pattern).resolves.toEqual({});
+    await adapter.stop();
+  });
+
+  it("refuses an agent that would run on Claude's servers", async () => {
+    const { adapter, hook, permission } = await enforced("remote-agent", "auto-edit");
+    await expect(hook("Agent", { prompt: "go", isolation: "remote" })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(/remotely/) } });
+    await expect(permission("Agent", { prompt: "go", isolation: "remote" }).result).resolves.toMatchObject({ behavior: "deny" });
+    await expect(hook("Agent", { prompt: "go", isolation: "worktree" })).resolves.toEqual({});
+    await adapter.stop();
   });
 });
 

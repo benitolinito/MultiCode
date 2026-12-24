@@ -51,13 +51,13 @@ import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./
 import { cappedSummary, claudeApprovalRequest, claudeModels, claudeToolArguments, createClaudeNormalizationState, legacyApprovalInput, normalizeClaudeMessage, toolDisplayName, toolSummary } from "./claude-normalize.js";
 import { commandInvocation, expandProjectCommand, projectCommandSummaries, type ProjectCommandDefinition } from "./project-commands.js";
 import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince, modeChangeNotices, multicodePermissionModes, promptCommandRefusal, reportedModeNotices, sdkPermissionModes, skillShellApprovalTimeoutMs, skillShellDecision, skillShellHookTimeoutSeconds, unsafeModeRefusal, unsafeModeSkillShellRefusal } from "./claude-permissions.js";
-import { beyondRoomRefusal, beyondRoomTools, grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict, unknownTool } from "./claude-tool-access.js";
+import { actsBeyondRoom, beyondRoomRefusal, beyondRoomTools, grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict, unknownTool } from "./claude-tool-access.js";
 import { claudeConfigDirectory, claudeSessionPlanSlug } from "./claude-transcript.js";
 import { type JsonObject, object, string as text } from "./json.js";
 
 export { claudeApprovalRequest, claudeModels, claudeToolArguments, type ClaudeNormalizationState, createClaudeNormalizationState, normalizeClaudeMessage } from "./claude-normalize.js";
 export { claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, type ClaudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince } from "./claude-permissions.js";
-export { claudeToolAccesses, grepGlobMayMatchSensitive, grepWithoutSensitiveFiles } from "./claude-tool-access.js";
+export { claudeToolAccesses, grepGlobNamesSensitive, grepWithoutSensitiveFiles } from "./claude-tool-access.js";
 
 /**
  * The part of the SDK's Query the adapter uses. Parameter types come from the
@@ -282,7 +282,7 @@ export async function claudeSandboxUnavailableReason(platform: NodeJS.Platform, 
 /** Claude Code's stderr when sandbox.enabled is set and the sandbox cannot start. */
 const sandboxUnavailableOutput = /sandbox is enabled but|sandbox dependencies not available|sandbox (?:configuration|policy) unavailable/i;
 
-/** Why the room is asked about a Bash call that sets dangerouslyDisableSandbox. */
+/** Why the room is asked about a shell command that sets dangerouslyDisableSandbox. */
 const outsideSandboxWhy = "Claude asks to run this command outside the sandbox, where it can read MultiCode's room secrets and the host's credentials.";
 
 /**
@@ -466,6 +466,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private policy: AgentPolicy | undefined;
   /** This session's plan file name, once its transcript has one; see ownPlanFile. */
   private planSlug: string | undefined;
+  /** The directory each recent tool call was made from (see rememberToolCwd), by tool use ID. */
+  private readonly toolCwds = new Map<string, string>();
   /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
   private sandbox: "off" | "on" | "unavailable" = "off";
   /** Bubblewrap can't nest user namespaces here: Claude Code would start its sandbox, and every sandboxed command would fail. */
@@ -557,9 +559,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // A hook's deny holds in every mode, including the ones that skip canUseTool.
       if (this.unsafeMode !== undefined) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: unsafeModeRefusal(this.unsafeMode, this.modeRestore?.mode) } };
       // disallowedTools below already removes these; a deny here holds should Claude Code still offer one.
-      if (beyondRoomTools.has(hookInput.tool_name)) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: beyondRoomRefusal(hookInput.tool_name) } };
       const input = object(hookInput.tool_input) ?? {};
-      const verdict = await this.policyVerdict(hookInput.tool_name, input);
+      if (actsBeyondRoom(hookInput.tool_name, input)) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: beyondRoomRefusal(hookInput.tool_name) } };
+      this.rememberToolCwd(hookInput.tool_use_id, hookInput.cwd);
+      const verdict = await this.policyVerdict(hookInput.tool_name, input, hookInput.cwd);
       if (verdict?.decision === "deny") {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusal(hookInput.tool_name, verdict) } };
       }
@@ -578,7 +581,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
           : shellCommand(hookInput.tool_name, input) === undefined ? monitorWhy : shellCommandWhy;
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: why } };
       }
-      const updatedInput = grepWithoutSensitiveFiles(hookInput.tool_name, input);
+      const updatedInput = grepWithoutSensitiveFiles(policy, hookInput.tool_name, input, hookInput.cwd);
       return updatedInput ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } } : {};
     };
     // Shell commands written into skills and custom slash commands (!`command`)
@@ -1622,12 +1625,19 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return this.sandbox;
   }
 
+  /** Keeps the directory the hook saw a tool call made from, for the permission request that may follow it. */
+  private rememberToolCwd(toolUseId: string, cwd: string): void {
+    // Most calls ask nobody, so nothing takes theirs away: only the latest are kept.
+    if (this.toolCwds.size >= 256) this.toolCwds.delete(this.toolCwds.keys().next().value as string);
+    this.toolCwds.set(toolUseId, cwd);
+  }
+
   /**
-   * A Bash call asking to skip the sandbox. Checked whenever the host opted in,
+   * A shell command asking to skip the sandbox. Checked whenever the host opted in,
    * including after the probe found no sandbox, since Claude Code may start it anyway.
    */
   private outsideSandbox(toolName: string, input: JsonObject): boolean {
-    return this.sandbox !== "off" && toolName === "Bash" && input.dangerouslyDisableSandbox === true;
+    return this.sandbox !== "off" && (toolName === "Bash" || toolName === "PowerShell") && input.dangerouslyDisableSandbox === true;
   }
 
   /** Marks the sandbox unavailable and tells the host; the next published statement reports partial enforcement. */
@@ -1637,11 +1647,11 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.diagnose({ level: "notice", text: `Claude's sandbox is not available on this host (${reason}), so approved shell commands run without it and can read MultiCode's room secrets. The room's policy statement says enforcement is partial.` });
   }
 
-  /** The agent policy's strictest verdict on a tool call; a failed check refuses (fails closed). */
-  private async policyVerdict(toolName: string, input: JsonObject): Promise<PolicyVerdict | undefined> {
+  /** The agent policy's strictest verdict on a tool call made from `cwd`; a failed check refuses (fails closed). */
+  private async policyVerdict(toolName: string, input: JsonObject, cwd: string | undefined): Promise<PolicyVerdict | undefined> {
     try {
       if (!this.policy) throw new Error("the Claude adapter is not started");
-      const verdict = await strictestVerdict(this.policy, toolName, input);
+      const verdict = await strictestVerdict(this.policy, toolName, input, cwd);
       // Only "outside the workspace" gives way: MultiCode's data and credential paths stay refused.
       if (verdict?.decision === "deny" && verdict.rule === "outside-workspace" && await this.ownPlanFile(toolName, input)) return undefined;
       return verdict;
@@ -1743,7 +1753,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const command = text(object(hookInput.tool_input)?.command);
     if (command === undefined) return skillShellDecision("deny", "MultiCode could not read this command.");
     // Checked as Bash for every shell, PowerShell included: the policy's command check is lexical.
-    const verdict = await this.policyVerdict("Bash", { command });
+    const verdict = await this.policyVerdict("Bash", { command }, hookInput.cwd);
     if (verdict?.decision === "deny") return skillShellDecision("deny", `MultiCode's agent policy refuses this shell command: ${refusal("Bash", verdict)}.`);
     if (signal.aborted) return skillShellDecision("deny", "Interrupted");
     if (this.droppingRun) return skillShellDecision("deny", "Turn interrupted");
@@ -1797,13 +1807,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // it ran (older Claude Code, or a call the hook did not see).
     if (this.modeRestore) await this.modeSettled();
     if (this.unsafeMode !== undefined) return { behavior: "deny", message: unsafeModeRefusal(this.unsafeMode, this.modeRestore?.mode) };
-    if (beyondRoomTools.has(toolName)) return { behavior: "deny", message: beyondRoomRefusal(toolName) };
-    const verdict = await this.policyVerdict(toolName, input);
+    if (actsBeyondRoom(toolName, input)) return { behavior: "deny", message: beyondRoomRefusal(toolName) };
+    const cwd = this.toolCwds.get(options.toolUseID);
+    this.toolCwds.delete(options.toolUseID);
+    const verdict = await this.policyVerdict(toolName, input, cwd);
     if (verdict?.decision === "deny") return { behavior: "deny", message: refusal(toolName, verdict) };
     const policy = verdict?.decision === "ask" ? verdict : undefined;
     // Checked before the abort test below, so no await separates that test from the abort listener.
     const filePath = toolName === "Write" ? text(input.file_path) : undefined;
-    const exists = filePath ? await stat(path.resolve(this.cwd, filePath)).then(() => true, () => false) : false;
+    const exists = filePath ? await stat(path.resolve(cwd ?? this.cwd, filePath)).then(() => true, () => false) : false;
     // Already withdrawn: nothing was announced, so nothing needs settling.
     if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
     // The run of a cancelled steer (see trackInjected) is being interrupted; none of it may act or reach the room.
@@ -1812,7 +1824,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // instead; the room's statement says sandboxed commands never reach other hosts, so it is refused here too.
     if (toolName === "SandboxNetworkAccess" && this.sandbox !== "off") return { behavior: "deny", message: sandboxNetworkRefusal(this.sandboxDomains) };
     if (toolName === "AskUserQuestion") return this.requestStructuredInput(input, options);
-    if (!policy && ["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: grepWithoutSensitiveFiles(toolName, input) ?? input };
+    if (!policy && ["Read", "Glob", "Grep"].includes(toolName)) return { behavior: "allow", updatedInput: (this.policy && grepWithoutSensitiveFiles(this.policy, toolName, input, cwd)) ?? input };
     const requestId = options.requestId || randomUUID();
     const existing = this.pendingPermissions.get(requestId);
     if (existing) return existing.promise;
@@ -1820,7 +1832,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const outside = this.outsideSandbox(toolName, input);
     const suggestions = policy || outside ? undefined : options.suggestions;
     const reason = policy?.why ?? (outside ? outsideSandboxWhy : options.decisionReason);
-    const request = claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason, outsideSandbox: outside }, exists);
+    const request = claudeApprovalRequest(this.cwd, toolName, input, { title: options.title, description: options.description, decisionReason: reason, outsideSandbox: outside, runsIn: cwd }, exists);
     // Arguments the request couldn't carry whole mark the event cut, as the host marks one it cuts, so the room's
     // acknowledge-to-allow rule applies.
     const args = request.arguments === undefined ? undefined : claudeToolArguments(input);

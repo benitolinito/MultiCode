@@ -141,11 +141,11 @@ const skillShellStarters: Record<string, string> = { user: "a room member", clau
  * is, so session grants apply to it the same way; the title and reason say it
  * comes from /name and is not a tool call. Pure.
  */
-export function claudeSkillShellApprovalRequest(input: Pick<PreSkillShellCommandHookInput, "tool_name" | "command_name" | "invoked_by">, command: string, policyWhy?: string): ApprovalRequest {
+export function claudeSkillShellApprovalRequest(input: Pick<PreSkillShellCommandHookInput, "tool_name" | "command_name" | "invoked_by"> & { cwd?: string }, command: string, policyWhy?: string): ApprovalRequest {
   const name = `/${input.command_name.replace(/^\//, "")}`;
   const starter = skillShellStarters[input.invoked_by];
   const origin = `This shell command is written into the skill or slash command ${name}${starter ? `, started by ${starter}` : ""}. It runs as ${name} loads, not as a tool call.`;
-  return { kind: "command", title: `Allow ${name} to run a shell command?`, toolName: input.tool_name || "Bash", reason: policyWhy ? `${policyWhy} ${origin}` : origin, command };
+  return { kind: "command", title: `Allow ${name} to run a shell command?`, toolName: input.tool_name || "Bash", reason: policyWhy ? `${policyWhy} ${origin}` : origin, command, ...(input.cwd ? { cwd: input.cwd } : {}) };
 }
 
 /** The mode named by `value`, `ask` when there is none; throws on an unknown mode and on Codex's `sandboxed`. */

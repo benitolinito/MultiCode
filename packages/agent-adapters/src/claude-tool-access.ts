@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isSensitiveReadPath } from "@multicode/protocol";
 import { type JsonObject, string as text } from "./json.js";
 import { type AgentPolicy, type PolicyAccess, type PolicyVerdict, resolveRealTarget } from "./policy.js";
 
@@ -40,9 +41,17 @@ const knownTools: ReadonlySet<string> = new Set([
 /** Whether a tool is one MultiCode doesn't know, so its calls ask the room whatever Claude Code would do. */
 export const unknownTool = (toolName: string): boolean => !knownTools.has(toolName) && !shellTools.has(toolName) && !beyondRoomTools.has(toolName);
 
-/** What Claude is told when it calls one of `beyondRoomTools`. */
+/**
+ * Whether a call acts beyond the room: any call of `beyondRoomTools`, and an Agent that is to run on Claude's servers,
+ * with the host's account and a copy of the repository. Claude Code starts one without asking.
+ */
+export const actsBeyondRoom = (toolName: string, input: JsonObject): boolean =>
+  beyondRoomTools.has(toolName) || ((toolName === "Agent" || toolName === "Task") && input.isolation === "remote");
+
+/** What Claude is told when its call acts beyond the room. */
 export const beyondRoomRefusal = (toolName: string): string =>
-  `${toolName} isn't available in a MultiCode room: it acts outside the room, on the host's other sessions, schedule, account or worktrees.`;
+  toolName === "Agent" || toolName === "Task" ? "A MultiCode room can't run an agent remotely: start it without isolation \"remote\"."
+  : `${toolName} isn't available in a MultiCode room: it acts outside the room, on the host's other sessions, schedule, account or worktrees.`;
 
 /** The shell command a shell tool call runs; undefined for other tools and for a Monitor that watches a WebSocket. */
 export function shellCommand(toolName: string, input: JsonObject): string | undefined {
@@ -51,15 +60,16 @@ export function shellCommand(toolName: string, input: JsonObject): string | unde
 }
 
 function candidatePaths(toolName: string, input: JsonObject): string[] {
-  if (shellTools.has(toolName)) return [];
-  return ["file_path", "path", "notebook_path", "directory", "source_path", "destination_path"]
+  // Files Claude sends the room beside a message.
+  if (toolName === "SendUserMessage" || toolName === "Brief") return (Array.isArray(input.attachments) ? input.attachments : []).flatMap((item) => typeof item === "string" ? [item] : []);
+  return ["file_path", "path", "notebook_path", "directory", "source_path", "destination_path", "filePath"]
     .flatMap((key) => typeof input[key] === "string" ? [input[key] as string] : []);
 }
 
 /** One access a Claude tool call makes: a file access, or a shell command. */
-type ClaudeToolAccess = PolicyAccess | { operation: "command"; command: string };
+type ClaudeToolAccess = PolicyAccess | { operation: "command"; command: string; cwd?: string | undefined };
 
-const readTools = new Set(["Read", "NotebookRead"]);
+const readTools = new Set(["Read", "NotebookRead", "LSP", "SendUserMessage", "Brief"]);
 const listTools = new Set(["Glob", "LS"]);
 
 /** The parts of a Grep `glob` filter, as Claude Code splits it: on whitespace, and on commas outside braces. */
@@ -68,29 +78,52 @@ function grepGlobs(glob: string | undefined): string[] {
 }
 
 /**
- * What a tool call reads, writes, searches, lists or runs. Write, Edit,
- * MultiEdit, NotebookEdit and any tool not named here that takes a path
- * count as writes, the conservative reading for tools MultiCode does not know.
+ * The folders a Glob `pattern` looks in below `base`: its part before the first wildcard, for each of its alternatives,
+ * since an absolute one takes it anywhere. Undefined when that can't be told: braces that don't balance or have too
+ * many alternatives, or a `..` after a wildcard.
  */
-export function claudeToolAccesses(toolName: string, input: JsonObject): ClaudeToolAccess[] {
+function globFolders(base: string, pattern: string): string[] | undefined {
+  const folders = new Set<string>();
+  for (const alternative of expandBraces(pattern) ?? [undefined]) {
+    if (alternative === undefined) return undefined;
+    const parts = alternative.split(/[\\/]/);
+    const wild = parts.findIndex((part) => /[*?[\]!()|]/.test(part));
+    if (wild < 0) { folders.add(alternative); continue; }
+    if (parts.slice(wild).includes("..")) return undefined;
+    folders.add(parts.slice(0, wild).join("/") + (wild > 0 ? "/" : ""));
+  }
+  return [...folders].map((folder) => !folder ? base : path.isAbsolute(folder) || /^~(?=[\\/])/.test(folder) ? folder : `${base}/${folder}`);
+}
+
+/**
+ * What a tool call reads, writes, searches, lists or runs, with relative
+ * paths meant from `cwd`, the directory Claude Code is in: a `cd` in one shell
+ * command moves it for the calls after. Write, Edit, MultiEdit, NotebookEdit
+ * and any tool not named here that takes a path count as writes, the
+ * conservative reading for tools MultiCode does not know.
+ */
+export function claudeToolAccesses(toolName: string, input: JsonObject, cwd?: string): ClaudeToolAccess[] {
+  const from = cwd === undefined ? {} : { cwd };
   if (shellTools.has(toolName)) {
     const command = shellCommand(toolName, input);
-    return command === undefined ? [] : [{ operation: "command", command }];
+    return command === undefined ? [] : [{ operation: "command", command, ...from }];
   }
   if (toolName === "Grep") {
     const base = text(input.path) ?? ".";
     // A filter that names one file (no wildcards) is read like that file.
     const files = grepGlobs(text(input.glob)).filter((glob) => !/[*?[\]{}!]/.test(glob));
-    return [{ operation: "search", path: base }, ...files.map((file) => ({ operation: "search" as const, path: path.join(base, file) }))];
+    return [{ operation: "search", path: base, ...from }, ...files.map((file) => ({ operation: "search" as const, path: path.join(base, file), ...from }))];
+  }
+  if (toolName === "Glob") {
+    const base = text(input.path) ?? ".";
+    return [...new Set([base, ...globFolders(base, text(input.pattern) ?? "") ?? []])].map((folder) => ({ operation: "list", path: folder, ...from }));
   }
   const operation = readTools.has(toolName) ? "read" : listTools.has(toolName) ? "list" : "write";
-  return candidatePaths(toolName, input).map((file) => ({ operation, path: file }));
+  return candidatePaths(toolName, input).map((file) => ({ operation, path: file, ...from }));
 }
 
-/** Credential-like files a Grep never searches unless its filter names them; see grepWithoutSensitiveFiles. */
-const grepSensitiveExclusion = "!{**/.env,**/.env.*,**/*.pem,**/*.key,**/*.p12,**/*.pfx,**/id_rsa,**/id_dsa,**/id_ecdsa,**/id_ed25519}";
-const grepSensitiveSamples = [".env", ".env.local", ".env.production", "server.pem", "server.key", "cert.p12", "cert.pfx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-const grepSensitiveWhy = "This search's file filter could match credential-like files, which can hold secrets.";
+const grepSensitiveWhy = "This search's file filter names credential-like files, which can hold secrets.";
+const globUnreadableWhy = "MultiCode can't tell which folders this pattern looks in.";
 
 /** A glob's `{a,b}` alternatives spelled out; undefined when its braces do not balance or it has too many. */
 function expandBraces(glob: string, budget = { left: 256 }): string[] | undefined {
@@ -119,63 +152,43 @@ function expandBraces(glob: string, budget = { left: 256 }): string[] | undefine
 }
 
 /**
- * One brace-free glob path segment as a RegExp. Case-insensitive on purpose:
- * the question is whether it could match, and some filesystems fold case.
+ * Whether a Grep `glob` filter is meant for credential-like files (`.env*`, `prod*.pem`), so the room is asked rather
+ * than the search left to find nothing: whether one of its alternatives still names such a file with its wildcards
+ * left empty or filled in. Only about when to ask: whatever a filter could match, the search leaves such files out
+ * unless the room approved it (grepWithoutSensitiveFiles).
  */
-function segmentPattern(segment: string): RegExp {
-  let pattern = "";
-  for (let index = 0; index < segment.length; index += 1) {
-    const character = segment[index] as string;
-    const end = character === "[" ? segment.indexOf("]", index + 2) : -1;
-    if (character === "*") pattern += ".*";
-    else if (character === "?") pattern += ".";
-    else if (end > 0) {
-      const members = segment.slice(index + 1, end);
-      pattern += `[${members.startsWith("!") ? `^${members.slice(1)}` : members}]`;
-      index = end;
-    } else pattern += character.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  }
-  return new RegExp(`^${pattern}$`, "i");
-}
-
-/**
- * Whether a Grep `glob` filter could include a credential-like file: whether
- * the last path segment of any of its alternatives could be such a name. A
- * filter that cannot be read could.
- */
-export function grepGlobMayMatchSensitive(glob: string | undefined): boolean {
+export function grepGlobNamesSensitive(glob: string | undefined): boolean {
   return grepGlobs(glob).some((raw) => {
     if (raw.startsWith("!")) return false;
-    const alternatives = expandBraces(raw);
-    if (!alternatives) return true;
-    return alternatives.some((alternative) => {
-      const name = alternative.split("/").at(-1) ?? "";
-      if (name === "" || name.includes("**")) return true;
-      try { return grepSensitiveSamples.some((sample) => segmentPattern(name).test(sample)); }
-      catch { return true; }
-    });
+    return (expandBraces(raw) ?? []).some((alternative) => ["", "x"].some((filler) => {
+      const name = alternative.replace(/\[[!^]?\]?[^\]]*\]/g, (members) => /^\[[!^]/.test(members) ? filler : members[1] as string).replace(/\*+/g, filler).replaceAll("?", "x");
+      return isSensitiveReadPath(name);
+    }));
   });
 }
 
 /**
- * A Grep whose file filter only excludes files (or that has none), given an
- * extra exclusion of credential-like files: such a filter searches everything
- * else, `.env` included. Undefined for other tools and for a Grep whose
- * filter names files to include (grepGlobMayMatchSensitive checks those).
+ * A Grep that leaves out the files a read would ask the room about (AgentPolicy.searchExclusions), whatever its own
+ * filter includes: the exclusions go last, which is what ripgrep goes by. Undefined for other tools, and when they are
+ * there already. For every Grep the room didn't approve.
  */
-export function grepWithoutSensitiveFiles(toolName: string, input: JsonObject): JsonObject | undefined {
+export function grepWithoutSensitiveFiles(policy: AgentPolicy, toolName: string, input: JsonObject, cwd?: string): JsonObject | undefined {
   if (toolName !== "Grep") return undefined;
   const globs = grepGlobs(text(input.glob));
-  if (globs.some((glob) => !glob.startsWith("!")) || globs.includes(grepSensitiveExclusion)) return undefined;
-  return { ...input, glob: [...globs, grepSensitiveExclusion].join(" ") };
+  const exclusions = policy.searchExclusions(cwd);
+  if (exclusions.every((glob, index) => globs.at(index - exclusions.length) === glob)) return undefined;
+  return { ...input, glob: [...globs, ...exclusions].join(" ") };
 }
 
-/** The strictest verdict: any refusal, else the first that asks, else undefined (the provider decides). */
-export async function strictestVerdict(policy: AgentPolicy, toolName: string, input: JsonObject): Promise<PolicyVerdict | undefined> {
-  const verdicts = await Promise.all(claudeToolAccesses(toolName, input).map((access) =>
-    access.operation === "command" ? policy.evaluateCommand(access.command) : policy.evaluate(access)));
-  if (toolName === "Grep" && grepGlobMayMatchSensitive(text(input.glob))) {
+/** The strictest verdict: any refusal, else the first that asks, else undefined (the provider decides). `cwd` as claudeToolAccesses takes it. */
+export async function strictestVerdict(policy: AgentPolicy, toolName: string, input: JsonObject, cwd?: string): Promise<PolicyVerdict | undefined> {
+  const verdicts = await Promise.all(claudeToolAccesses(toolName, input, cwd).map((access) =>
+    access.operation === "command" ? policy.evaluateCommand(access.command, access.cwd) : policy.evaluate(access)));
+  if (toolName === "Grep" && grepGlobNamesSensitive(text(input.glob))) {
     verdicts.push({ decision: "ask", rule: "sensitive-read", path: text(input.glob) ?? "", why: grepSensitiveWhy, sessionGrantable: false });
+  }
+  if (toolName === "Glob" && !globFolders(".", text(input.pattern) ?? "")) {
+    verdicts.push({ decision: "ask", rule: "outside-workspace", path: text(input.pattern) ?? "", why: globUnreadableWhy, sessionGrantable: false });
   }
   return verdicts.find((verdict) => verdict.decision === "deny") ?? verdicts.find((verdict) => verdict.decision === "ask");
 }
@@ -193,9 +206,9 @@ export async function planFileTarget(toolName: string, input: JsonObject, plansD
   const accesses = claudeToolAccesses(toolName, input);
   const only = accesses.length === 1 ? accesses[0] : undefined;
   if (!only || only.operation === "command" || !path.isAbsolute(only.path)) return undefined;
-  const resolved = await Promise.all([resolveRealTarget(only.path), resolveRealTarget(plansDirectory)]).catch(() => undefined);
+  const resolved = await Promise.all([only.path, plansDirectory].map((file) => resolveRealTarget(file, { trusted: plansDirectory }))).catch(() => undefined);
   if (!resolved) return undefined;
-  const [real, directory] = resolved;
+  const [real, directory] = resolved as [string, string];
   const name = path.relative(directory, real);
   if (!name || path.isAbsolute(name) || name.includes(path.sep) || name.includes("/") || name.startsWith(".")) return undefined;
   return name.toLowerCase().endsWith(".md") ? real : undefined;

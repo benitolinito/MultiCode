@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { ModelInfo, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentEvent, AgentModel, AgentPlanItem, ApprovalFileChange, ApprovalRequest } from "@multicode/protocol";
 import { agentStatus, formatTokens, planItemStatus, truncateUtf8 } from "@multicode/protocol";
@@ -55,28 +56,29 @@ export function claudeToolArguments(input: JsonObject): { text: string; cut: boo
 
 /**
  * The typed request a Claude permission prompt shows the room (see ApprovalRequest). `exists` says whether a Write's
- * target is already there, so it reads as an overwrite. `outsideSandbox`: a Bash call that would leave a sandbox the
+ * target is already there, so it reads as an overwrite. `runsIn`: the directory Claude Code is in, which a command runs
+ * in and relative paths start from; unlike `cwd`, the workspace, a `cd` moves it. `outsideSandbox`: a Bash or PowerShell call that would leave a sandbox the
  * room has (without one, every command runs with the same rights, so none is flagged). Pure: the caller checks both.
  */
-export function claudeApprovalRequest(cwd: string, toolName: string, input: JsonObject, options: { title?: string | undefined; description?: string | undefined; decisionReason?: string | undefined; outsideSandbox?: boolean }, exists: boolean): ApprovalRequest {
+export function claudeApprovalRequest(cwd: string, toolName: string, input: JsonObject, options: { title?: string | undefined; description?: string | undefined; decisionReason?: string | undefined; outsideSandbox?: boolean; runsIn?: string | undefined }, exists: boolean): ApprovalRequest {
   const title = options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`;
   const reason = options.decisionReason ?? options.description;
   const base = { title, toolName, ...(reason ? { reason } : {}) };
   const file = text(input.file_path) ?? text(input.notebook_path);
   // Lexically relative to the workspace when inside it (the policy already checked containment).
-  const shown = file ? roomPath(cwd, file) : undefined;
+  const shown = file ? roomPath(cwd, options.runsIn && !/^~(?:[\\/]|$)/.test(file) ? path.resolve(options.runsIn, file) : file) : undefined;
   const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
   const files = (changes: ApprovalFileChange[]): ApprovalRequest => ({ kind: "file-change", ...base, files: changes });
   const command = shellCommand(toolName, input);
   if (command !== undefined) {
-    // For Bash, the options that change where or how the command runs (`description` only glosses it, so it isn't shown).
+    // For Bash and PowerShell, the options that change where or how the command runs (`description` only glosses it, so it isn't shown).
     // Any timeout the call sets is shown: its default differs in the background, and in the foreground it can background the command.
     // A Monitor always runs in the background, until its timeout_ms deadline (Claude Code's default when unset).
-    const limit = toolName === "Bash" ? input.timeout : toolName === "Monitor" ? Math.min(typeof input.timeout_ms === "number" ? input.timeout_ms : claudeMonitorDefaultTimeoutMs, claudeMonitorMaxTimeoutMs) : undefined;
+    const limit = toolName !== "Monitor" ? input.timeout : Math.min(typeof input.timeout_ms === "number" ? input.timeout_ms : claudeMonitorDefaultTimeoutMs, claudeMonitorMaxTimeoutMs);
     const timeout = typeof limit === "number" && Number.isFinite(limit) ? { timeoutMs: limit } : {};
-    const background = toolName === "Monitor" || (toolName === "Bash" && input.run_in_background === true);
-    const run = { ...(toolName === "Bash" && options.outsideSandbox ? { outsideSandbox: true as const } : {}), ...(background ? { background: true as const } : {}), ...timeout };
-    return { kind: "command", ...base, ...(command ? { command } : {}), ...run };
+    const background = toolName === "Monitor" || input.run_in_background === true;
+    const run = { ...(toolName !== "Monitor" && options.outsideSandbox ? { outsideSandbox: true as const } : {}), ...(background ? { background: true as const } : {}), ...timeout };
+    return { kind: "command", ...base, ...(command ? { command } : {}), ...(options.runsIn ? { cwd: options.runsIn } : {}), ...run };
   }
   if (toolName === "Write" && shown) return files([{ path: shown, change: exists ? "overwrite" : "create", content: text(input.content) ?? "" }]);
   if (toolName === "Edit" && shown) return files([{ path: shown, change: "edit", edits: edit(input) }]);
