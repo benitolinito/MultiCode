@@ -210,7 +210,7 @@ Other changes:
   - ':project_roots' globs set to 'none': `**/.env`, `**/.env.local`, `**/.env.*.local`, `**/.env.production`, `**/.env.prod`, `**/.env.development`, `**/.env.dev`, `**/.env.staging`, `**/.env.test`, `**/*.pem`, `**/*.key`, `**/*.p12`, `**/*.pfx`, `**/id_rsa`, `**/id_dsa`, `**/id_ecdsa`, `**/id_ed25519`.
   - Exact absolute 'none' entries for every other sensitive file from the walk.
 - The walk:
-  - Done by the CLI through a workspace helper. It skips .git, node_modules and dist; stops at 50k entries or 2 s; caps results at 512; and keeps names that isSensitiveWorkspacePath matches and that are not templates.
+  - Done by the CLI through a workspace helper. It skips .git, and checks only the direct entries of node_modules and dist, so that it stays quick; stops at 50k entries or 2 s; caps results at 512; and keeps names that isSensitiveWorkspacePath matches and that are not templates.
   - If it hits a cap, enforcement stays 'full', and the summary gains a warning that some sensitive files may not be protected.
 
 codex.ts:

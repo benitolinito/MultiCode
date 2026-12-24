@@ -851,6 +851,22 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(scan.truncated).toBe(false);
   });
 
+  it("finds credential-like files directly inside dist and node_modules, and a protected name in such a folder", async () => {
+    const { workspace } = await fixture();
+    await mkdir(path.join(workspace, "dist", ".env.d", ".git"), { recursive: true });
+    await writeFile(path.join(workspace, "dist", ".env.backup"), "X=1\n");
+    await writeFile(path.join(workspace, "dist", ".env.example"), "X=\n");
+    await writeFile(path.join(workspace, "dist", ".env.d", ".env.old"), "X=1\n");
+    await mkdir(path.join(workspace, "web", "node_modules", "pkg"), { recursive: true });
+    await writeFile(path.join(workspace, "web", "node_modules", ".env.production.old"), "X=1\n");
+    await writeFile(path.join(workspace, "web", "node_modules", "pkg", ".env.old"), "X=1\n");
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const relative = (files: string[]) => files.map((file) => path.relative(workspace, file).split(path.sep).join("/")).sort();
+    // The walk still doesn't go into what those folders hold.
+    expect(relative(scan.sensitiveFiles)).toEqual([".env", "dist/.env.backup", "dist/.env.d", "web/node_modules/.env.production.old"]);
+    expect(relative(scan.nestedInSensitive)).toEqual(["dist/.env.d/.git"]);
+  });
+
   it("lists the entries of dist and node_modules for nested protected names without descending into them", async () => {
     const { workspace, home } = await fixture();
     // A gh-pages worktree, as `git worktree add dist gh-pages` makes it: a gitfile.

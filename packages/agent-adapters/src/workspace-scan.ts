@@ -31,7 +31,7 @@ export interface WorkspaceScanLimits {
   now?: () => number;
 }
 
-/** Directories the walk does not descend into; for the ones other than `.git` it still lists their own entries, as it does for credential-like names. */
+/** Directories the walk does not descend into; for the ones other than `.git` it still checks their own entries, as it does for credential-like names. */
 const unscannedDirectories = new Set([".git", "node_modules", "dist"]);
 
 /**
@@ -52,7 +52,7 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
   const nestedInSensitive: string[] = [];
   const gitDirectories: string[] = [];
   const queue: string[] = [root];
-  /** Unscanned directories, whose entries are only checked for nested protected names, such as a worktree's `dist/.git`. */
+  /** Unscanned directories, whose entries are checked, such as a worktree's `dist/.git` and `dist/.env.backup`, but not walked. */
   const shallow = new Set<string>();
   /** The unscanned directories with credential-like names. */
   const sensitiveDirectories = new Set<string>();
@@ -72,14 +72,15 @@ export async function scanWorkspaceSensitivePaths(workspace: string, limits: Wor
       const absolute = path.join(directory, name);
       const nested = directory !== root;
       if (nested && nestedProtectedNames.includes(normalizePolicySegment(name))) (sensitiveDirectories.has(directory) ? nestedInSensitive : nestedProtected).push(absolute);
-      if (shallow.has(directory)) continue;
+      // What a credential-like folder holds is denied with it.
+      if (sensitiveDirectories.has(directory)) continue;
       if (isSensitiveWorkspacePath(name)) {
         sensitiveFiles.push(absolute);
         // A folder named like a credential (`.env.backup/`) can still hold a moved-in `.git`.
         if (child.isDirectory()) { shallow.add(absolute); sensitiveDirectories.add(absolute); queue.push(absolute); }
         continue;
       }
-      if (!child.isDirectory() || name.toLowerCase() === ".git") continue;
+      if (shallow.has(directory) || !child.isDirectory() || name.toLowerCase() === ".git") continue;
       if (unscannedDirectories.has(name.toLowerCase())) shallow.add(absolute);
       queue.push(absolute);
     }
