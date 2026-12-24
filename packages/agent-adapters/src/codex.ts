@@ -20,7 +20,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion, readLines } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
-import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactRequestSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexApprovalRequest, codexTokenUsage, createCodexNormalizationState, fileChangeApprovalDetails, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
@@ -1018,7 +1018,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // The conversation's turns stay in Codex; the room only needs the thread back.
       // `permissions` is per thread, so a thread first run under the legacy policy resumes under the profile.
       const couldNotContinue = (error: unknown) => {
-        this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
+        this.eventQueue.push({ type: "agent.error", message: redactRequestSecrets(`Could not continue the previous Codex conversation, so this room starts a new one: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
         return undefined;
       };
       result = await resume(resumeThreadId).catch(couldNotContinue);
@@ -1138,7 +1138,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     // The turn did start, so a stop that fails is told on its own.
     if (starting.interrupt) await this.interrupt().catch((error: unknown) => {
-      this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Could not stop the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
+      this.eventQueue.push({ type: "agent.error", message: redactRequestSecrets(`Could not stop the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
     });
     return started;
   }
@@ -1169,7 +1169,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     try {
       await this.request("thread/revert", { threadId: this.threadId, beforeTurnId: turnId } satisfies ThreadRevertParams);
     } catch (error) {
-      const message = redactSecrets(error instanceof Error ? error.message : String(error), this.options.environment ?? process.env).slice(0, 300);
+      const message = redactRequestSecrets(error instanceof Error ? error.message : String(error), this.options.environment ?? process.env).slice(0, 300);
       this.diagnose({ level: "notice", text: `Codex did not rewind its conversation: ${message}` });
       return { rewound: false, reason: /unknown variant|method not found|not supported/i.test(message) ? "this Codex can't rewind its conversation" : `Codex refused: ${message}` };
     }
@@ -1437,7 +1437,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (this.continuing === continuation) this.continuing = undefined;
       if (continuation.released) return;
       continuation.released = true;
-      this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
+      this.eventQueue.push({ type: "agent.error", message: redactRequestSecrets(`Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
       this.endRoomTurn({ ...held.completion, status: "failed" });
       return;
     }
@@ -1575,7 +1575,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (!pending) return;
       this.pending.delete(message.id);
       // Codex's error text can quote the host's environment, and RoomHost shows a failed start to the room.
-      if (message.error) pending.reject(new Error(redactSecrets(message.error.message ?? "Codex request failed", this.options.environment ?? process.env)));
+      if (message.error) pending.reject(new Error(redactRequestSecrets(message.error.message ?? "Codex request failed", this.options.environment ?? process.env)));
       else pending.resolve(object(message.result) ?? {});
       return;
     }
@@ -1636,7 +1636,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const p = object(message.params);
       const details = string(p?.details);
       const notice = `Codex ${message.method === "configWarning" ? "config warning" : "deprecation notice"}: ${string(p?.summary) ?? ""}${details ? ` (${details})` : ""}`;
-      this.diagnose({ level: "notice", text: redactSecrets(notice, this.options.environment ?? process.env) });
+      this.diagnose({ level: "notice", text: redactRequestSecrets(notice, this.options.environment ?? process.env) });
       return;
     }
     if (message.id !== undefined && message.method && serverRequestRouteFor(message.method) === "input") {
@@ -1690,8 +1690,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // Codex's own error and warning text can quote the host's environment.
       const environment = this.options.environment ?? process.env;
       if (event.type === "turn.completed") this.endRoomTurn(event);
-      else if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactSecrets(event.text, environment) });
-      else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
+      else if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactRequestSecrets(event.text, environment) });
+      else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactRequestSecrets(event.message, environment) });
       else this.eventQueue.push(event);
       if (event.type === "command.exited") void this.checkNestedArrivals(event.turnId);
     }

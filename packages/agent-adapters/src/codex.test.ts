@@ -998,12 +998,12 @@ lines.on("line", (line) => {
     const fake = scriptedCodex();
     const adapter = await startScripted(fake, { environment: { OPENAI_API_KEY: "openai-env-secret-9999" } });
     fake.send({ method: "warning", params: { threadId: "thr_1", message: "key openai-env-secret-9999 is near its limit" } });
-    fake.send({ method: "error", params: { threadId: "thr_1", turnId: "t1", willRetry: false, error: { message: "401 for openai-env-secret-9999" } } });
+    fake.send({ method: "error", params: { threadId: "thr_1", turnId: "t1", willRetry: false, error: { message: "401 for openai-env-secret-9999, url: https://gw.example/v1/responses?api-key=abc" } } });
     await fake.flush();
     await adapter.stop();
     const events = await drain(adapter);
     expect(events).toContainEqual(expect.objectContaining({ type: "agent.status", text: "key [REDACTED] is near its limit" }));
-    expect(events).toContainEqual({ type: "agent.error", message: "401 for [REDACTED]" });
+    expect(events).toContainEqual({ type: "agent.error", message: "401 for [REDACTED], url: https://gw.example/v1/responses?api-key=[REDACTED]" });
   });
 
   it("sends non-JSON stdout to the host log instead of the room", async () => {

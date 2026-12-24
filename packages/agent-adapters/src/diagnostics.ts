@@ -59,6 +59,25 @@ export function redactSecrets(text: string, environment: NodeJS.ProcessEnv = pro
     .replace(/Bearer\s+\S+/g, "Bearer [REDACTED]");
 }
 
+/** Variables named for a credential, such as the one a custom provider's `env_key` points at. */
+const credentialVariableName = /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD)$/i;
+
+/**
+ * redactSecrets for an agent's own error text, which quotes the request that failed: also the login and the query values
+ * of a URL, where a custom provider's key can be, and the value of any variable named for a credential, which a
+ * provider's answer can repeat. Not for text people or commands wrote, whose links it would spoil.
+ */
+export function redactRequestSecrets(text: string, environment: NodeJS.ProcessEnv = process.env): string {
+  const values = Object.entries(environment)
+    .flatMap(([name, value]) => credentialVariableName.test(name) && value && value.trim().length >= minimumCredentialLength ? [value.trim()] : [])
+    .sort((left, right) => right.length - left.length);
+  let redacted = redactSecrets(text, environment);
+  for (const value of values) redacted = redacted.split(value).join("[REDACTED]");
+  return redacted.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, (url) => url
+    .replace(/^([a-z]+:\/\/)[^/?#]*@/i, "$1[REDACTED]@")
+    .replace(/([?&][^=&#]*=)[^&#]*/g, "$1[REDACTED]"));
+}
+
 /** Terminal colour and cursor sequences, which a log file would otherwise keep verbatim. */
 const ansiPattern = /\u001B(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\)|[@-Z\\-_])/g;
 

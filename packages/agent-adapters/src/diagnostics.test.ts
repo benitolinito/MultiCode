@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { redactSecrets, stripAnsi } from "./diagnostics.js";
+import { redactRequestSecrets, redactSecrets, stripAnsi } from "./diagnostics.js";
+
+describe("redactRequestSecrets", () => {
+  it("removes what a failed request's URL and answer say about a custom provider's key", () => {
+    const environment = { GATEWAY_KEY: "gateway-key-value", KEYBOARD_LAYOUT: "querty-layout" };
+    expect(redactRequestSecrets("unexpected status 401: bad key gateway-key-value, url: https://me:pass@gw.example/v1/responses?api-key=abc&v=2, cf-ray: 1", environment))
+      .toBe("unexpected status 401: bad key [REDACTED], url: https://[REDACTED]@gw.example/v1/responses?api-key=[REDACTED]&v=[REDACTED] cf-ray: 1");
+    expect(redactRequestSecrets("see https://example.com/docs#a?b=c and querty-layout, or mail a@b.c", environment)).toBe("see https://example.com/docs#a?b=[REDACTED] and querty-layout, or mail a@b.c");
+    expect(redactRequestSecrets("OPENAI sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123", {})).toBe("OPENAI [REDACTED]");
+  });
+});
 
 describe("redactSecrets", () => {
   it("removes API keys by shape", () => {
