@@ -159,7 +159,18 @@ describe("readWorkspaceHandoffs", () => {
     expect(parseWorkspaceHandoff({ ...host, handedOver: { from: "Ada", arrived: false } })?.handedOver).toEqual({ from: "Ada", arrived: false });
     expect(buildWorkspaceHandoff({ workspace: host.workspace, connection, mode: "join", provider: "codex", roomLabel: "ABCDE-FGHJK", roomId: undefined, now: 1, handedOver })).not.toHaveProperty("handedOver");
     expect(parseWorkspaceHandoff({ ...join, handedOver })).not.toHaveProperty("handedOver");
-    for (const malformed of [true, "yes", { from: "", arrived: true }, { from: "Ada" }, { from: "Ada", arrived: "yes" }]) expect(parseWorkspaceHandoff({ ...host, handedOver: malformed })).toEqual(host);
+    for (const malformed of [true, "yes", { from: "Ada" }, { from: "Ada", arrived: "yes" }]) expect(parseWorkspaceHandoff({ ...host, handedOver: malformed })).toEqual(host);
+  });
+
+  it("keeps a handed-over room's mark whatever its old host is called", () => {
+    const connection = { relay: host.relay, name: "Grace", role: "participant" as const };
+    const long = "A".repeat(65);
+    const built = buildWorkspaceHandoff({ workspace: host.workspace, connection, mode: "host", provider: "codex", roomLabel: "ABCDE-FGHJK", roomId: undefined, now: 1, handedOver: { from: long, arrived: false } });
+    expect(built.handedOver).toEqual({ from: `${"A".repeat(63)}…`, arrived: false });
+    expect(parseWorkspaceHandoff(built)).toEqual(built);
+    for (const from of ["", 5, undefined, "\u202e\n"]) expect(parseWorkspaceHandoff({ ...host, handedOver: { from, arrived: false } })?.handedOver).toEqual({ from: "the previous host", arrived: false });
+    // As a version before this one stored it.
+    expect(parseWorkspaceHandoff({ ...host, handedOver: { from: long, arrived: true } })?.handedOver).toEqual({ from: `${"A".repeat(63)}…`, arrived: true });
   });
 
   it("keeps fields a newer version added", () => {

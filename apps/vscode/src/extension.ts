@@ -14,7 +14,7 @@ import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
 import { handoffExit, hostedResume, hostHandoffEvent, type HostHandoff } from "./host-handoff.js";
 import { MirrorChanges } from "./mirror-changes.js";
-import { IncomingHandoff, offerLines, type IncomingOutcome } from "./incoming-handoff.js";
+import { IncomingHandoff, type IncomingOutcome } from "./incoming-handoff.js";
 import { inviteShareText } from "./invite.js";
 import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, nodeTooOld, nodeVersion } from "./node-runtime.js";
 import { plainNotice, unreachableMessage } from "./notice.js";
@@ -24,9 +24,9 @@ import { RoomActions, type ActionResult } from "./room-actions.js";
 import { RoomProcess, type RoomProcessExit, claudeCommandArguments, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
 import { ignoredFolderSettings, loadProjectSettings, modeSetting, setting, validPromptLimit, validSpendLimit } from "./settings.js";
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
-import { samePath, shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
+import { isWithin, samePath, shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
-import { parseInvite, publicRelayUrl, validDisplayName } from "@multicode/protocol";
+import { handoffOfferText, parseInvite, publicRelayUrl, validDisplayName } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, RoomAlert, SessionStatusEvent, TransferOffer } from "@multicode/protocol";
 import { programPath } from "@multicode/protocol/windows-command";
 import { inspectHosting, inspectManagedRoomWorktree } from "@multicode/workspace";
@@ -95,6 +95,7 @@ export class MultiCodeController implements vscode.Disposable {
     },
     log: (text) => this.output.append(text),
     onOffer: (offer) => this.handoffOfferArrived(offer),
+    onUnusable: (from, reason) => this.chat.note(`${from} offered to hand you this room, but it can't be taken over: ${reason}.`, true),
     onWithdrawn: (offer, reason) => {
       this.clearIncomingOffer();
       const text = `The offer of the room from ${offer.from.name} ended: ${reason}.`;
@@ -436,7 +437,7 @@ export class MultiCodeController implements vscode.Disposable {
 
   /** An offer to hand this window the room: in the chat, the / menu and a notification, until it is answered or withdrawn. */
   private handoffOfferArrived(offer: TransferOffer): void {
-    const lines = offerLines(offer);
+    const lines = handoffOfferText(offer, "window");
     this.chat.setHandoff({ handoffOffer: { from: offer.from.name } });
     this.chat.note(`${lines.join(" ")} Accept or decline it from the / menu.`, true);
     void vscode.commands.executeCommand("setContext", "multicode.handoffOffered", true);
@@ -468,13 +469,16 @@ export class MultiCodeController implements vscode.Disposable {
     const gone = `The offer of the room from ${from} ended while you were choosing a folder, so nothing was taken over.`;
     if (this.incoming.offer !== offer) { void notify.info(gone); return; }
     if (this.inMultiCodeStorage(checkout)) { void notify.warn("That folder is MultiCode's copy of the room. Choose your own clean checkout of the repository."); return; }
+    // Checking the checkout runs git there, which can run programs that the folder's own git settings name.
+    const ownFolder = this.handoffCheckouts().some((folder) => isWithin(folder, checkout));
+    if (ownFolder && !await this.trustedToHost()) return;
     const take = "Take Over Room";
-    const detail = [...offerLines(offer), `It moves into ${checkout}, and this window then hosts the room from there.`].map(plainNotice).join("\n\n");
+    const detail = [...handoffOfferText(offer, "window"), `It moves into ${checkout}, and this window then hosts the room from there.${ownFolder ? "" : " MultiCode runs git in that folder with the folder's own settings, so continue only if you trust what is in it."}`].map(plainNotice).join("\n\n");
     if (await notify.warn(`Take over the room from ${from}?`, { modal: true, detail }, take) !== take) return;
     if (this.incoming.offer !== offer || this.incoming.receiving) { void notify.info(this.incoming.receiving ? "The room is already on its way to you." : gone.replace("choosing a folder", "confirming")); return; }
     const connection = this.collaboration.transferIdentity;
     if (!connection) { void notify.warn("This window isn't connected to the room, so the handoff wasn't accepted."); return; }
-    if (!this.incoming.accept(checkout, { code: connection.code, name: this.state.active?.name ?? this.displayName(), identity: connection.identity })) return;
+    if (!this.incoming.accept(checkout, { code: connection.code, name: this.state.active?.name ?? this.displayName(), identity: connection.identity, relay: this.state.active?.relay ?? "" })) return;
     this.setStatus("$(sync~spin) MultiCode: receiving the room", "Checking your checkout, then receiving the room");
     this.chat.note(`Checking ${checkout}, then receiving the room…`);
   }
@@ -490,8 +494,7 @@ export class MultiCodeController implements vscode.Disposable {
   }
 
   private inMultiCodeStorage(folder: string): boolean {
-    const relative = path.relative(this.context.globalStorageUri.fsPath, folder);
-    return !relative.startsWith("..") && !path.isAbsolute(relative);
+    return isWithin(this.context.globalStorageUri.fsPath, folder);
   }
 
   /** The checkout can't take the room (or the CLI couldn't start): the offer still stands, so offer another folder. */

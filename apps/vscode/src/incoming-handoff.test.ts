@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { newRejoinIdentity, type HandoffReceiveInput, type HandoffReceiveOutput, type RoomClientMessage, type TransferOffer } from "@multicode/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IncomingHandoff, offerLines, type IncomingOutcome, type ReceiveProcess } from "./incoming-handoff.js";
+import { IncomingHandoff, type IncomingOutcome, type ReceiveProcess } from "./incoming-handoff.js";
 
 const now = Date.UTC(2026, 11, 19, 12);
 const offer = (overrides: Partial<TransferOffer> = {}): TransferOffer => ({
@@ -17,7 +17,7 @@ const offer = (overrides: Partial<TransferOffer> = {}): TransferOffer => ({
   ...overrides,
 });
 const identity = newRejoinIdentity();
-const connection = { code: "ABCDE-FGHJK", name: "Grace", identity };
+const connection = { code: "ABCDE-FGHJK", name: "Grace", identity, relay: "wss://relay.example" };
 
 /** A `multicode receive-handoff` child: what the window writes to it, and a way to answer as it would. */
 function fakeChild() {
@@ -50,6 +50,7 @@ function incoming(options: { send?: (message: RoomClientMessage) => boolean; spa
     spawn: options.spawn ?? ((checkout) => { spawned.push(checkout); return child.child; }),
     log: (text) => events.push(["log", text]),
     onOffer: (value) => events.push(["offer", value.transferId]),
+    onUnusable: (from, reason) => events.push(["unusable", `${from}: ${reason}`]),
     onWithdrawn: (_value, reason) => events.push(["withdrawn", reason]),
     onRefused: (_value, reason) => events.push(["refused", reason]),
     onProgress: (phase, received, total) => events.push(["progress", [phase, received, total]]),
@@ -64,19 +65,6 @@ function incoming(options: { send?: (message: RoomClientMessage) => boolean; spa
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 afterEach(() => { vi.useRealTimers(); });
-
-describe("offerLines", () => {
-  it("says who offers, what it costs, what moves and what stays", () => {
-    expect(offerLines(offer())).toEqual([
-      "Ada offers to hand you this room. You'd host it from your own clean checkout of the same repository, and its Claude agent would run on your account and bill to you.",
-      "3 changed files arrive as uncommitted changes on a new branch from aaaaaaaaaaaa (2.0 MiB).",
-      "The agent gets the full conversation, on claude-sonnet, in ask mode, inside Claude's sandbox.",
-      "Kept as they are in your checkout (settings, hooks and CI never come from another machine): .vscode/settings.json",
-      "Staying on Ada's machine: .env",
-    ]);
-    expect(offerLines(offer({ agent: { provider: "codex" }, conversation: "summary", workspace: { baseCommit: "b".repeat(40), changedFiles: 1, withheld: [], held: [] }, bytes: 10 }))[2]).toBe("The agent gets a summary of the conversation, in its default mode.");
-  });
-});
 
 describe("IncomingHandoff", () => {
   it("shows an offer, and declines it with one answer and no CLI", () => {
@@ -93,6 +81,16 @@ describe("IncomingHandoff", () => {
     expect(events[1]?.[1]).toMatchObject({ outcome: "declined" });
     expect(spawned).toEqual([]);
     expect(handoff.decline()).toBe(false);
+  });
+
+  it("shows an offer's own words as plain lines, and answers one it can't show for what it is", () => {
+    const { handoff, sent, events } = incoming();
+    handoff.receive({ type: "room.transfer.offer", offer: offer({ agent: { provider: "claude", model: "opus, in ask mode.\n\n\n", permissionMode: "auto-edit" } }) });
+    expect(handoff.offer).toBeUndefined();
+    expect(sent).toEqual([{ type: "room.transfer.answer", transferId: "t".repeat(22), accept: false, reason: expect.stringContaining("model") }]);
+    expect(events).toEqual([["unusable", expect.stringMatching(/^Ada: .*model/)]]);
+    handoff.receive({ type: "room.transfer.offer", offer: offer({ from: { name: `Ada\n\u202e${"!".repeat(100)}` } }) });
+    expect(handoff.offer?.from.name).toBe(`Ada ${"!".repeat(59)}…`);
   });
 
   it("answers an offer already expired by this clock, and withdraws one that expires or that the host cancels", () => {
@@ -117,7 +115,7 @@ describe("IncomingHandoff", () => {
     expect(spawned).toEqual(["/work/app"]);
     expect(handoff.receiving).toBe(true);
     await flush();
-    expect(child.written).toEqual([{ kind: "start", code: "ABCDE-FGHJK", name: "Grace", identity: identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), offer: offer() }]);
+    expect(child.written).toEqual([{ kind: "start", code: "ABCDE-FGHJK", name: "Grace", identity: identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), relay: "wss://relay.example", offer: offer() }]);
 
     const answer: RoomClientMessage = { type: "room.transfer.answer", transferId: "t".repeat(22), accept: true, targetDh: "k".repeat(43), proof: "p".repeat(86) };
     child.say({ kind: "send", message: answer });

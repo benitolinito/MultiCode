@@ -4,10 +4,11 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { trust, showWarningMessage, showErrorMessage, executeCommand, commands, spawn, execFile, lookUp } = vi.hoisted(() => ({
+const { trust, showWarningMessage, showErrorMessage, showQuickPick, executeCommand, commands, spawn, execFile, lookUp } = vi.hoisted(() => ({
   trust: { isTrusted: false },
   showWarningMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
   showErrorMessage: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
+  showQuickPick: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
   executeCommand: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(undefined)),
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   spawn: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock("vscode", () => {
     fire(_value: T): void {}
     dispose(): void {}
   }
-  const uri = (value: string) => ({ fsPath: value, path: value, toString: () => value, with: () => uri(value) });
+  const uri = (value: string) => ({ scheme: "file", fsPath: value, path: value, toString: () => value, with: () => uri(value) });
   return {
     EventEmitter,
     Uri: { parse: uri, file: uri, joinPath: (base: { path: string }, ...parts: string[]) => uri([base.path, ...parts].join("/")) },
@@ -40,6 +41,8 @@ vi.mock("vscode", () => {
       showWarningMessage,
       showInformationMessage: () => Promise.resolve(undefined),
       showErrorMessage,
+      showQuickPick,
+      showOpenDialog: () => Promise.resolve([uri("/elsewhere/repo")]),
     },
     workspace: {
       get isTrusted() { return trust.isTrusted; },
@@ -60,7 +63,7 @@ vi.mock("vscode", () => {
 // Imported after the mocks so they see the stubbed modules.
 import type { ExtensionContext } from "vscode";
 import { programNotFound } from "@multicode/protocol/windows-command";
-import { activate } from "./extension.js";
+import { activate, MultiCodeController } from "./extension.js";
 import { minimumNodeVersion } from "./node-runtime.js";
 import { ControlFileReader, ensureTrustedToHost, hostingNeedsTrustMessage, manageTrustAction, restrictedMirrorNote, trustedMirrorWarning } from "./workspace-trust.js";
 
@@ -169,6 +172,46 @@ describe("ensureTrustedToHost", () => {
     const untrusted = ui(false);
     expect(await ensureTrustedToHost(untrusted)).toBe(false);
     expect(untrusted.executeCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe("accepting a handoff", () => {
+  /** What acceptHandoff uses of the controller, in a window with an offer. */
+  function offered() {
+    const offer = { transferId: "t".repeat(22), from: { name: "Ada" }, hostDh: "", expiresAt: 0, agent: { provider: "codex" }, conversation: "summary", workspace: { baseCommit: "a".repeat(40), changedFiles: 1, withheld: [], held: [] }, bytes: 1 };
+    const accept = vi.fn(() => true);
+    const controller = Object.assign(Object.create(MultiCodeController.prototype) as object, {
+      incoming: { offer, receiving: false, accept },
+      context: { globalStorageUri: { fsPath: "/storage" } },
+      collaboration: { transferIdentity: { code: "ABCDE-FGHJK", identity: {} } },
+      state: { active: { name: "Grace", relay: "wss://relay.example" } },
+      status: {},
+      chat: { note: () => undefined },
+    }) as unknown as MultiCodeController;
+    return { controller, accept };
+  }
+  const own = (items: unknown) => Promise.resolve((items as unknown[])[0]), browse = (items: unknown) => Promise.resolve((items as unknown[]).at(-1));
+
+  it("runs nothing in this window's folder until it is trusted", async () => {
+    const { controller, accept } = offered();
+    showQuickPick.mockImplementation(own);
+    await controller.acceptHandoff();
+    expect(showWarningMessage).toHaveBeenCalledExactlyOnceWith(hostingNeedsTrustMessage, { modal: true }, manageTrustAction);
+    expect(accept).not.toHaveBeenCalled();
+    trust.isTrusted = true;
+    showWarningMessage.mockResolvedValueOnce("Take Over Room");
+    await controller.acceptHandoff();
+    expect(accept).toHaveBeenCalledExactlyOnceWith("/repo", expect.objectContaining({ relay: "wss://relay.example" }));
+    expect(JSON.stringify(showWarningMessage.mock.calls.at(-1))).not.toContain("only if you trust");
+  });
+
+  it("says what a folder from elsewhere, which this window's trust says nothing about, can do", async () => {
+    const { controller, accept } = offered();
+    showQuickPick.mockImplementation(browse);
+    showWarningMessage.mockResolvedValueOnce("Take Over Room");
+    await controller.acceptHandoff();
+    expect(showWarningMessage).toHaveBeenCalledExactlyOnceWith("Take over the room from Ada?", { modal: true, detail: expect.stringContaining("continue only if you trust what is in it") }, "Take Over Room");
+    expect(accept).toHaveBeenCalledOnce();
   });
 });
 

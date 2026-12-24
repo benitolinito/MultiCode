@@ -286,7 +286,7 @@ function takeoverWindow(options: { machine: Machine; relay: TestRelay; invite: s
     accept(checkout: string): void {
       const connection = bridge.transferIdentity;
       if (!connection) throw new Error(`${name}'s window can't take the room over`);
-      expect(incoming.accept(checkout, { code: connection.code, name, identity: connection.identity })).toBe(true);
+      expect(incoming.accept(checkout, { code: connection.code, name, identity: connection.identity, relay: options.relay.url })).toBe(true);
     },
     /** The records written as the room's state arrived. */
     async recorded(): Promise<void> { await Promise.all(records); },

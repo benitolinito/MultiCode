@@ -278,10 +278,10 @@ export class ChatModel {
    * says. One person may be here on several connections; the host offers the room to one of them. The room doesn't say
    * whose client can take a room over (viewers' and older clients can't), so all are listed and the host refuses those.
    */
-  handoffCandidates(): Array<{ id: string; name: string; version?: string }> {
+  handoffCandidates(): Array<{ id: string; name: string; joinedAt: string; version?: string }> {
     return this.room.participants
       .filter((participant) => !participant.host && participant.id !== this.room.selfId)
-      .map((participant) => ({ id: participant.id, name: participant.name, ...(participant.version ? { version: participant.version } : {}) }));
+      .map((participant) => ({ id: participant.id, name: participant.name, joinedAt: participant.joinedAt, ...(participant.version ? { version: participant.version } : {}) }));
   }
 
   /** The room's usage and prompt limit as the welcome and `room.usage` last reported them. */

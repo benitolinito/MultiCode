@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
-import { describeSpend, describeUsage, extractInvite, parseInvite, parseSpendLimit, promptCount, publicRelayUrl, pullRequestPreviewDetail, usageTotals } from "@multicode/protocol";
+import { describeSpend, describeUsage, extractInvite, parseInvite, parseSpendLimit, promptCount, publicRelayUrl, pullRequestPreviewDetail, shortParticipantId, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
 import { agentExecutable, type CliCommand } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
@@ -436,9 +436,15 @@ async function replaceReviewerInvite(c: MultiCodeController): Promise<void> {
 }
 
 /** Someone the host may hand the room to: one connection, with its MultiCode version when its client says. */
-export interface HandoffCandidate { id: string; name: string; version?: string }
+export interface HandoffCandidate { id: string; name: string; joinedAt?: string; version?: string }
 
-/** The people to hand the room to, for the picker: one entry per connection, the windows of one person told apart. */
+/** "here since 10:32": what a host can check a name against, which anyone can choose. */
+function hereSince(joinedAt: string | undefined): string {
+  const joined = new Date(joinedAt ?? "");
+  return Number.isNaN(joined.getTime()) ? "" : `here since ${joined.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+/** The people to hand the room to, for the picker: one entry per connection, those under one name told apart. */
 export function handoffTargetItems(candidates: readonly HandoffCandidate[]): Array<vscode.QuickPickItem & { candidate: HandoffCandidate }> {
   const count = new Map<string, number>();
   for (const { name } of candidates) count.set(name.toLocaleLowerCase(), (count.get(name.toLocaleLowerCase()) ?? 0) + 1);
@@ -448,8 +454,8 @@ export function handoffTargetItems(candidates: readonly HandoffCandidate[]): Arr
     seen.set(key, index);
     // A name is the person's own text: $(name) in it must not render as an icon.
     const label = candidate.name.replaceAll("$(", "$\u200b(");
-    const description = [candidate.version ? `MultiCode ${candidate.version}` : "", many ? `connection ${index} of ${count.get(key)}` : ""].filter(Boolean).join(" · ");
-    return { label, ...(description ? { description } : {}), candidate };
+    const description = [candidate.version ? `MultiCode ${candidate.version}` : "", many ? `connection ${index} of ${count.get(key)}` : "", hereSince(candidate.joinedAt), `id ${shortParticipantId(candidate.id)}`].filter(Boolean).join(" · ");
+    return { label, description, candidate };
   });
 }
 
@@ -467,7 +473,7 @@ export async function pickHandoffConversation(provider: AgentProvider, name: str
 }
 
 /** The confirmation before the offer goes out: what happens, to whom, and what goes with the room. */
-export function handoffConfirmation(name: string, provider: AgentProvider, conversation: "transcript" | "summary"): { message: string; detail: string } {
+export function handoffConfirmation(name: string, provider: AgentProvider, conversation: "transcript" | "summary", since = ""): { message: string; detail: string } {
   const agent = provider === "claude" ? "Claude" : "Codex";
   const gets = provider === "claude"
     ? conversation === "transcript" ? `${name}'s Claude carries on the full conversation, which holds everything the agent read on this machine, file contents and command output included.` : `${name}'s Claude starts a new conversation with a summary of this one: the prompts and the agent's answers, as text.`
@@ -476,6 +482,7 @@ export function handoffConfirmation(name: string, provider: AgentProvider, conve
     message: `Hand the room to ${name}?`,
     detail: [
       `${name} hosts the room from then on, from their own clean checkout of this repository, and its ${agent} agent runs on their account and bills to them. They accept or decline the offer first.`,
+      `This is the ${name} who is ${since || "in the room now"}. Anyone with an invite can use any name, so be sure it's them: they get the files, the conversation and control of the room.`,
       gets,
       "The room's changes go to them as uncommitted changes on a new branch; this checkout keeps its copy. Sensitive files stay here, and their checkout keeps its own agent and editor settings, hooks and CI.",
       "Until it's done, prompts wait in the queue and no one changes files or settings. If it fails once the room itself is on its way, the room pauses here rather than carry on in two places; resume it here if they don't have it.",
@@ -502,7 +509,7 @@ export async function handOffRoom(c: MultiCodeController, participantIds?: reado
   const name = plainNotice(target.name);
   const conversation = await pickHandoffConversation(c.agentProvider, name);
   if (!conversation) return;
-  const { message, detail } = handoffConfirmation(name, c.agentProvider, conversation);
+  const { message, detail } = handoffConfirmation(name, c.agentProvider, conversation, hereSince(target.joinedAt));
   if (await notify.warn(message, { modal: true, detail }, "Hand Off Room") !== "Hand Off Room") return;
   const result = report(await c.actions.transfer(target.id, conversation));
   if (!result) return;

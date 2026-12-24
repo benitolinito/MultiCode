@@ -253,11 +253,13 @@ describe("handing the room off", () => {
 
   it("lists each connection, telling one person's windows apart", () => {
     expect(handoffTargetItems([...candidates, { id: "p5", name: "$(alert) Mallory" }]).map((item) => [item.label, item.description, item.candidate.id])).toEqual([
-      ["Grace", "MultiCode 0.7.1 · connection 1 of 2", "p2"],
-      ["Linus", undefined, "p3"],
-      ["grace", "MultiCode 0.8.0 · connection 2 of 2", "p4"],
-      ["$\u200b(alert) Mallory", undefined, "p5"],
+      ["Grace", "MultiCode 0.7.1 · connection 1 of 2 · id p2", "p2"],
+      ["Linus", "id p3", "p3"],
+      ["grace", "MultiCode 0.8.0 · connection 2 of 2 · id p4", "p4"],
+      ["$\u200b(alert) Mallory", "id p5", "p5"],
     ]);
+    // A name is anyone's to choose: when they joined and their id are not.
+    expect(handoffTargetItems([{ id: "0123abcd-4567", name: "Grace", joinedAt: "2026-12-19T10:32:00.000Z" }])[0]?.description).toMatch(/^here since .*32.* · id 0123abcd$/);
   });
 
   it("asks Claude's host what the agent gets, and tells Codex's plainly that it is a summary", async () => {
@@ -270,6 +272,7 @@ describe("handing the room off", () => {
     expect(full.message).toBe("Hand the room to Grace?");
     expect(full.detail).toContain("file contents and command output included");
     expect(full.detail).toContain("clean checkout of this repository");
+    expect(handoffConfirmation("Grace", "claude", "transcript", "here since 10:32").detail).toContain("the Grace who is here since 10:32. Anyone with an invite can use any name");
     expect(full.detail).toContain("the room pauses here");
   });
 

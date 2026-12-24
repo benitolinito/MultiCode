@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { plainLine } from "@multicode/protocol";
 import { samePath } from "./workspace-root.js";
 
 /** globalState key holding `Record<workspaceHandoffId, WorkspaceHandoff>`. */
@@ -54,9 +55,12 @@ export interface WorkspaceHandoff {
 
 export interface HandedOver { from: string; arrived: boolean }
 
+/** The old host's name as a record holds it: their own text, so one that can't be used is replaced, never a reason to drop `handedOver`. */
+const previousHost = (name: unknown): string => typeof name === "string" && plainLine(name, maxHandoffNameLength) || "the previous host";
+
 function parseHandedOver(raw: unknown): HandedOver | undefined {
-  if (!isRecord(raw) || !nonEmptyString(raw.from) || raw.from.length > maxHandoffNameLength || typeof raw.arrived !== "boolean") return undefined;
-  return { from: raw.from, arrived: raw.arrived };
+  if (!isRecord(raw) || typeof raw.arrived !== "boolean") return undefined;
+  return { from: previousHost(raw.from), arrived: raw.arrived };
 }
 
 export function workspaceHandoffId(workspace: string): string {
@@ -161,7 +165,7 @@ export function buildWorkspaceHandoff(input: WorkspaceHandoffInput): WorkspaceHa
     ...(input.roomId ? { roomId: input.roomId } : {}),
     updatedAt: input.now,
     ...(input.folder && input.mode === "host" && !samePath(input.folder, input.workspace) ? { folder: input.folder } : {}),
-    ...(input.handedOver && input.mode === "host" ? { handedOver: { from: input.handedOver.from, arrived: input.handedOver.arrived } } : {}),
+    ...(input.handedOver && input.mode === "host" ? { handedOver: { from: previousHost(input.handedOver.from), arrived: input.handedOver.arrived } } : {}),
   };
 }
 

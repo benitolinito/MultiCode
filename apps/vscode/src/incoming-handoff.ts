@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { parseHandoffReceiveOutput, type HandoffReceiveInput, type RejoinIdentity, type RoomClientMessage, type TransferOffer, type TransferPhase } from "@multicode/protocol";
+import { parseHandoffReceiveOutput, readTransferOffer, type HandoffReceiveInput, type RejoinIdentity, type RoomClientMessage, type TransferOffer, type TransferPhase } from "@multicode/protocol";
 import type { TransferServerMessage } from "./collaboration.js";
 
 /** The `multicode receive-handoff` child, as much of it as this uses. */
@@ -23,20 +23,6 @@ export type IncomingOutcome =
     mayBeIn?: string;
   };
 
-/** The plain sentences an offer says to the person it is made to, as the terminal says them (see `handoffOfferText`). */
-export function offerLines(offer: TransferOffer): string[] {
-  const agent = offer.agent.provider === "claude" ? "Claude" : "Codex";
-  const size = offer.bytes >= 1024 * 1024 ? `${(offer.bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.max(1, Math.round(offer.bytes / 1024))} KiB`;
-  const list = (paths: readonly string[]) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}`;
-  return [
-    `${offer.from.name} offers to hand you this room. You'd host it from your own clean checkout of the same repository, and its ${agent} agent would run on your account and bill to you.`,
-    `${offer.workspace.changedFiles === 1 ? "1 changed file arrives" : `${offer.workspace.changedFiles} changed files arrive`} as uncommitted changes on a new branch from ${offer.workspace.baseCommit.slice(0, 12)} (${size}).`,
-    `The agent gets ${offer.conversation === "transcript" ? "the full conversation" : "a summary of the conversation"}${offer.agent.model ? `, on ${offer.agent.model}` : ""}, in ${offer.agent.permissionMode ?? "its default"} mode${offer.agent.provider === "claude" ? `, ${offer.agent.sandboxed ? "inside" : "without"} Claude's sandbox` : ""}.`,
-    ...(offer.workspace.held.length ? [`Kept as they are in your checkout (settings, hooks and CI never come from another machine): ${list(offer.workspace.held)}`] : []),
-    ...(offer.workspace.withheld.length ? [`Staying on ${offer.from.name}'s machine: ${list(offer.workspace.withheld)}`] : []),
-  ];
-}
-
 /**
  * A room handoff offered to this window (see transfer.ts). This window holds the room connection, so the offer
  * arrives here and is shown here; the handoff itself runs in `multicode receive-handoff`, started in the checkout the
@@ -57,7 +43,10 @@ export class IncomingHandoff {
     spawn: (checkout: string) => ReceiveProcess;
     /** The child's stderr, for the output channel. */
     log: (text: string) => void;
+    /** `offer` is safe to show with `handoffOfferText`: see `readTransferOffer`. */
     onOffer: (offer: TransferOffer) => void;
+    /** An offer this window can't show for what it is, or take: answered with `reason`, and only worth a line. */
+    onUnusable?: (from: string, reason: string) => void;
     /** The offer is gone before it was taken: the host cancelled it, or it expired. */
     onWithdrawn: (offer: TransferOffer, reason: string) => void;
     /** The checkout can't take the room, or the CLI couldn't start; nothing was answered and the offer still stands. */
@@ -76,7 +65,13 @@ export class IncomingHandoff {
 
   receive(message: TransferServerMessage): void {
     if (message.type === "room.transfer.offer") {
-      const { offer } = message;
+      const read = readTransferOffer(message.offer);
+      if (!read.ok) {
+        if (read.transferId) this.options.send({ type: "room.transfer.answer", transferId: read.transferId, accept: false, reason: `This room can't be taken over: ${read.reason}` });
+        this.options.onUnusable?.(read.from, read.reason);
+        return;
+      }
+      const { offer } = read;
       // One at a time, as TransferReceiver does.
       if (this.pending || this.child) { this.options.send({ type: "room.transfer.answer", transferId: offer.transferId, accept: false, reason: "Another handoff is already under way" }); return; }
       const left = offer.expiresAt - (this.options.now ?? Date.now)();
@@ -104,9 +99,9 @@ export class IncomingHandoff {
 
   /**
    * Take the pending offer in `checkout`: start the child there and hand it the offer, the room code, the new host's
-   * name and the connection's key. It checks the checkout first and answers only if it can take the room.
+   * name, the connection's key and the relay the connection goes through, which is the only one the room may stay on. It checks the checkout first and answers only if it can take the room.
    */
-  accept(checkout: string, connection: { code: string; name: string; identity: RejoinIdentity }): boolean {
+  accept(checkout: string, connection: { code: string; name: string; identity: RejoinIdentity; relay: string }): boolean {
     const offer = this.pending;
     if (!offer || this.child) return false;
     let process: ReceiveProcess;
@@ -130,7 +125,7 @@ export class IncomingHandoff {
     };
     process.once("error", (error) => exited(`MultiCode could not start its CLI: ${error.message}`));
     process.once("close", (code) => exited(`the MultiCode CLI stopped (code ${code ?? "unknown"})`));
-    this.write({ kind: "start", code: connection.code, name: connection.name, identity: connection.identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), offer });
+    this.write({ kind: "start", code: connection.code, name: connection.name, identity: connection.identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), relay: connection.relay, offer });
     return true;
   }
 
