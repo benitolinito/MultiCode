@@ -115,7 +115,7 @@ Other files outside the workspace, such as a token in another tool's config, sta
 
 ### Credential-like files
 
-An agent's file tools ask the room before they read a file whose name says it may hold a secret: `.env` files (not templates such as `.env.example`), private keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa` and the like), git's own `config` and `credentials`, and the files tools keep credentials in: `.npmrc`, `.envrc`, `.netrc`, `.git-credentials` and `.pypirc`. One of those last five that is unchanged from the commit the room started at is read without asking, since everyone in the room already has it.
+An agent's file tools ask the room before they read a file whose name says it may hold a secret: `.env` files (not templates such as `.env.example`), private keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa` and the like), git's own `config` and `credentials`, and the files tools keep credentials in: `.npmrc`, `.envrc`, `.netrc`, `.git-credentials` and `.pypirc`. One of those last five that is unchanged from the commit the room started at is read without asking, since everyone in the room already has it. Changes to those five, which may be where you keep a token, also stay on your machine: checkpoints, preview updates and pull requests carry the version the room started from.
 
 Claude's searches of the workspace don't ask. They leave out those files and every git directory instead, committed ones included, whatever file filter Claude gives. A search aimed at such files or at a git directory, such as one filtered to `*.pem` or run in `.git`, asks the room, and searches them once it is approved.
 

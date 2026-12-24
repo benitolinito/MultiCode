@@ -188,6 +188,19 @@ describe("pull requests from a room", () => {
     expect(await pushed(remote, result.branch)).toEqual(["* Add a", "a.js", "* Fix the add function", "b.js"]);
   });
 
+  it("says which changes it leaves out, a tracked .npmrc's among them", async () => {
+    const { work } = await repository();
+    await writeFile(path.join(work, ".npmrc"), "registry=https://registry.example.invalid/\n");
+    await git(work, "add", ".npmrc");
+    await git(work, "commit", "-qm", "Use our registry");
+    await git(work, "push", "-q", "origin", "main");
+    await writeFile(path.join(work, ".npmrc"), "registry=https://registry.example.invalid/\n//registry.example.invalid/:_authToken=t\n");
+    await writeFile(path.join(work, "a.js"), "1\n");
+    const preview = await previewPullRequest({ cwd: work, prompts });
+    expect(preview.note).toBe("Leaves out your changes to .npmrc, which can hold secrets.");
+    expect(preview.body).toContain("1 file changed");
+  });
+
   it("never publishes a sensitive file from an unpushed commit, even one a later commit removed", async () => {
     const { work, remote } = await repository();
     await writeFile(path.join(work, "a.js"), "1\n");

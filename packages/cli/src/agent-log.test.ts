@@ -62,13 +62,14 @@ describe("agentDiagnostics", () => {
     expect((await readFile(log.path, "utf8")).match(/Invalid JSON/g)).toHaveLength(3);
   });
 
-  it("strips escape sequences and control characters from the notices it shows", async () => {
+  it("strips escape sequences and control characters from the notices it shows and from the log", async () => {
     const dataDirectory = await temporaryData();
     const notices: string[] = [];
     const log = agentDiagnostics("codex", { dataDirectory, writeNotice: (line) => notices.push(line) });
     log.sink({ level: "notice", text: "moved in: x\u001b]52;c;aGk=\u0007\u001b[2J\ry/.git" });
     await log.flush();
     expect(notices.map((line) => line.replace(/\u001b\[[0-9;]*m/g, ""))).toEqual(["[codex] moved in: x\ny/.git"]);
+    expect((await readFile(log.path, "utf8")).replace(/^\S+ /gm, "")).toBe("[codex] moved in: x\n[codex] y/.git\n");
   });
 
   it("swallows write failures", async () => {

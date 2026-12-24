@@ -147,7 +147,8 @@ async function preparePullRequest(options: PullRequestOptions) {
   const { remote, base } = await remoteAndBase(root);
   const { from, subjects, sensitive } = await earlierCommits(root, head, remote, base);
   // The same egress filter as room checkpoints, but a pull request never takes a sensitive file, consented or not.
-  const filter = egressTreeFilter({ point: "pull-request", consent: { sharedSensitive: new Set() }, reference: from });
+  let withheld: string[] = [];
+  const filter = egressTreeFilter({ point: "pull-request", consent: { sharedSensitive: new Set() }, reference: from, onWithheld: (files) => { withheld = files; } });
   const tree = await filter(root, await captureWorkspaceTree(root));
   // Commits already made go along as they are, unless one holds a sensitive file: then one commit takes their place.
   const parent = sensitive.length ? from : head;
@@ -168,9 +169,10 @@ async function preparePullRequest(options: PullRequestOptions) {
   const trailers = coAuthors(options.prompts, selfEmail ? { name: "", email: selfEmail } : undefined).map((author) => `Co-authored-by: ${author.name} <${author.email}>`);
   const message = [title, `Prompts by ${promptNames(options.prompts).join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
   const count = subjects.length === 1 ? "1 commit" : `${subjects.length} commits`;
+  const leftOut = listForMessage([...new Set([...sensitive, ...withheld])]);
   const note = sensitive.length
-    ? `${count} on this branch become one here, because a pull request leaves out ${listForMessage(sensitive)}. Your own branch keeps them.`
-    : subjects.length ? `Includes ${count} already on this branch:\n${[...subjects.slice(0, 10).map((subject) => `- ${oneLine(subject, 100)}`), ...(subjects.length > 10 ? [`- and ${subjects.length - 10} more`] : [])].join("\n")}` : undefined;
+    ? `${count} on this branch become one here, because a pull request leaves out ${leftOut}. Your own branch keeps them.`
+    : [...(leftOut ? [`Leaves out your changes to ${leftOut}, which can hold secrets.`] : []), ...(subjects.length ? [`Includes ${count} already on this branch:\n${[...subjects.slice(0, 10).map((subject) => `- ${oneLine(subject, 100)}`), ...(subjects.length > 10 ? [`- and ${subjects.length - 10} more`] : [])].join("\n")}`] : [])].join("\n") || undefined;
   const remoteUrl = await gitOptional(root, ["remote", "get-url", remote]);
   const commitMessage = committed ? "" : message.join("\n\n");
   const previewId = createHash("sha256").update(JSON.stringify([head, parent, tree, remote, remoteUrl, base, commitMessage, body])).digest("hex");

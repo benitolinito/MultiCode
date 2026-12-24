@@ -65,7 +65,9 @@ export function agentDiagnostics(provider: string, options: AgentDiagnosticsOpti
   };
 
   const sink: AgentDiagnosticSink = (entry) => {
-    const text = redactSecrets(entry.text);
+    // It can carry names and output an agent chose, so no escape sequence reaches the terminal: not in a notice, and not
+    // when the host prints the log.
+    const text = sanitizeTerminalText(redactSecrets(entry.text));
     const time = new Date(now()).toISOString();
     const lines = text.split("\n").map((line) => `${time} [${label}] ${line}\n`).join("");
     // Serialized so rotation never races an append; a failed write is dropped, never thrown.
@@ -77,8 +79,7 @@ export function agentDiagnostics(provider: string, options: AgentDiagnosticsOpti
     if (shownAt !== undefined && at - shownAt < noticeRepeatMs) return;
     shownNotices.set(text, at);
     for (const [notice, seenAt] of shownNotices) if (at - seenAt >= noticeRepeatMs) shownNotices.delete(notice);
-    // A notice can carry names an agent chose, such as a folder its command made, so no escape sequence reaches the terminal.
-    writeNotice(err.muted(`[${provider}] ${sanitizeTerminalText(text)}`));
+    writeNotice(err.muted(`[${provider}] ${text}`));
   };
 
   return { sink, path: file, flush: () => queue };
