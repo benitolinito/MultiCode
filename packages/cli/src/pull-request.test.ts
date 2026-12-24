@@ -70,6 +70,23 @@ describe("pull requests from a room", () => {
     expect(compareUrl("https://gitlab.com/acme/app.git", "main", "b")).toBeUndefined();
   });
 
+  it("keeps people's text from mentioning anyone or closing issues in the host's name", () => {
+    const text = "Fixes #12, acme/app#3 and GH-4, cc @acme/team &#64;ada &commat;ada, see https://github.com/acme/app/issues/5, www.github.com/acme/app/pull/6 and https://example.com/a?b=c&d=e, mail ada@example.com";
+    const prompt: PromptRecord = { name: "@grace", text, author: { name: "@acme/team", email: "g@example.com" } };
+    const body = pullRequestBody([prompt], { files: 1, additions: 1, deletions: 0 });
+    for (const written of [body, pullRequestTitle([prompt]), coAuthors([prompt])[0]!.name]) {
+      expect(written).not.toMatch(/(?<![a-z])@[a-z]|#\d|GH-\d|https?:\/\/github\.com\/[^ ]*\/issues\/\d|www\.github/i);
+    }
+    // Only the description is markdown, where a character can also be written by its number or name.
+    expect(body).not.toMatch(/(?<!\\)&#?\w+;/);
+    // It reads the same, and what isn't a reference still works.
+    expect(body.replace(/[\u200b\\]/g, "")).toContain(text);
+    expect(body).toContain("https://example.com/a?b=c&d=e, mail ada@example.com");
+    // The host's own title is theirs to write.
+    expect(pullRequestTitle([prompt], "Fixes #12")).toBe("Fixes #12");
+    expect(slugify(pullRequestTitle([prompt]))).toMatch(/^fixes-12-acme-app-3-and-gh-4/);
+  });
+
   it("names and credits whoever changed someone else's prompt", () => {
     const edited: PromptRecord[] = [{ name: "Ada", text: "Fix it", author: { name: "Ada", email: "ada@example.com" }, editors: [{ name: "Grace", author: { name: "Grace Hopper", email: "grace@example.com" } }, { name: "Lin" }] }];
     const body = pullRequestBody(edited, { files: 1, additions: 1, deletions: 0 });
@@ -229,6 +246,39 @@ describe("pull requests from a room", () => {
     expect(await git(remote, "log", "--all", "--format=%s", "--", ".env")).toBe("");
     expect(await git(work, "rev-parse", "HEAD")).toBe(head);
     expect(await readFile(path.join(work, ".env"), "utf8")).toBe("SECRET=1\n");
+  });
+
+  it("leaves out and lists what a branch the remote doesn't have would push", async () => {
+    const { work, remote } = await repository();
+    await git(work, "checkout", "-q", "--no-track", "-b", "topic");
+    await writeFile(path.join(work, "a.js"), "1\n");
+    await git(work, "add", "-A");
+    await git(work, "commit", "-qm", "Add a");
+    await writeFile(path.join(work, "b.js"), "1\n");
+    expect((await previewPullRequest({ cwd: work, prompts })).note).toBe("Includes 1 commit already on this branch:\n- Add a");
+    await writeFile(path.join(work, ".env"), "SECRET=1\n");
+    await git(work, "add", ".env");
+    await git(work, "commit", "-qm", "Oops");
+    vi.stubEnv("PATH", await pathWithGitOnly());
+    const preview = await previewPullRequest({ cwd: work, prompts });
+    expect(preview).toMatchObject({ base: "topic", note: expect.stringMatching(/^2 commits on this branch become one here.*leaves out \.env/) as string });
+    const result = await openPullRequest({ cwd: work, prompts, previewId: preview.previewId });
+    expect(await pushed(remote, result.branch)).toEqual(["* Fix the add function", "a.js", "b.js"]);
+
+    // Nothing to compare with at all: refused, not pushed unchecked.
+    for (const branch of ["main", result.branch]) await git(work, "update-ref", "-d", `refs/remotes/origin/${branch}`);
+    for (const open of [previewPullRequest, openPullRequest]) await expect(open({ cwd: work, prompts })).rejects.toThrow(/git fetch origin/);
+  });
+
+  it("never repeats the command line when gh fails without saying why", async () => {
+    const { work } = await repository();
+    await writeFile(path.join(work, "a.js"), "1\n");
+    const bin = await pathWithGitOnly();
+    if (process.platform === "win32") return;
+    await writeFile(path.join(bin.split(path.delimiter)[0] as string, "gh"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+    vi.stubEnv("PATH", bin);
+    const { note } = await openPullRequest({ cwd: work, prompts });
+    expect(note).toBe("The GitHub CLI could not open the pull request: it stopped without saying why (exit code 3)");
   });
 
   it("proposes to the remote's branch when the current one tracks a local branch with a slash in its name", async () => {

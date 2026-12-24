@@ -6,6 +6,7 @@ import { captureWorkspaceTree, egressTreeFilter, GitConfigChangedError, gitDiffA
 import { mayLeaveHost, type PullRequestPreview, type PullRequestResult } from "@multicode/protocol";
 import { programPath } from "@multicode/protocol/windows-command";
 import type { GitAuthor, PromptRecord } from "./room/room-host.js";
+import { sanitizeTerminalText } from "./terminal-text.js";
 
 interface PullRequestOptions {
   cwd: string;
@@ -28,8 +29,9 @@ function gh(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(programPath("gh"), args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...hardenedGitEnv(), ...noIndex } }, (error, stdout, stderr) => {
       if (error) {
-        const detail = stderr.trim() || stdout.trim() || error.message;
-        reject(Object.assign(new Error(detail), { code: (error as NodeJS.ErrnoException).code }));
+        // Never error.message: it holds the whole command line, the description made of everyone's prompts included.
+        const { code, signal } = error as NodeJS.ErrnoException & { signal?: string | null };
+        reject(Object.assign(new Error(stderr.trim() || stdout.trim() || `it stopped without saying why (${signal ?? (typeof code === "number" ? `exit code ${String(code)}` : String(code))})`), { code }));
         return;
       }
       resolve(stdout);
@@ -40,18 +42,32 @@ function gh(args: string[], cwd: string): Promise<string> {
 /** Git through the workspace helpers, with git's own message as the error. */
 const git = (cwd: string, args: string[]) => workspaceGit(cwd, args).catch((error: unknown) => {
   if (error instanceof GitConfigChangedError) throw error;
-  const value = error as { stderr?: unknown; message?: unknown };
-  throw new Error((typeof value.stderr === "string" && value.stderr.trim()) || String(value.message));
+  // The error's own message holds the command line, and a commit's message in it names people and quotes a prompt.
+  const value = error as { stderr?: unknown; signal?: unknown; code?: unknown };
+  throw new Error((typeof value.stderr === "string" && value.stderr.trim()) || `git ${args.find((arg) => /^[a-z][a-z-]*$/.test(arg)) ?? "command"} failed without saying why (${String(value.signal || value.code)}).`);
 });
 const gitOptional = (cwd: string, args: string[]) => git(cwd, args).catch(() => "");
 
 function oneLine(text: string, max: number): string {
-  const line = text.replace(/\s+/g, " ").trim();
+  const line = sanitizeTerminalText(text).replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-/** Escapes the characters that would make text into markdown (emphasis, strikethrough, code, links, HTML). */
-const markdownText = (text: string): string => text.replace(/([\\`*_~[\]<>])/g, "\\$1");
+/**
+ * People's text without the references GitHub would act on in the host's name: a mention (which notifies), an issue or
+ * pull request number (which "fixes #12" closes on merge) and a link to one. A zero-width space breaks each, so the text
+ * reads the same. An email address and an ordinary link stay as they are.
+ */
+export function withoutReferences(text: string): string {
+  return text
+    .replace(/(?<![A-Za-z0-9])@(?=[A-Za-z0-9])/g, "@\u200b")
+    .replace(/#(?=\d)/g, "#\u200b")
+    .replace(/\b(GH-)(?=\d)/gi, "$1\u200b")
+    .replace(/\b(https?:\/(?=\/)|www\.)(?=\/?[^\s/]+\/[^\s/]+\/[^\s/]+\/(?:issues|pull|discussions|commit)\/)/gi, "$1\u200b");
+}
+
+/** Escapes the characters that would make text into markdown (emphasis, strikethrough, code, links, HTML, `&#64;` for an @), and breaks its references. */
+const markdownText = (text: string): string => withoutReferences(text).replace(/[\\`*_~[\]<>]|&(?=#?[a-z0-9]+;)/gi, "\\$&");
 /** Everyone who prompted or changed someone's prompt, by the names they chose, each on one line so none can start a paragraph (or trailers) of the commit message. */
 const promptNames = (prompts: PromptRecord[]): string[] => [...new Set(prompts.flatMap((prompt) => [prompt, ...(prompt.editors ?? [])]).map(({ name }) => oneLine(name, 64)))];
 /** "Ada", or "Ada, edited by Grace" for a prompt someone else changed while it waited. */
@@ -67,10 +83,10 @@ export async function readGitAuthor(cwd: string): Promise<GitAuthor | undefined>
   return name && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) ? { name: name.slice(0, 128), email: email.slice(0, 256) } : undefined;
 }
 
-/** The pull request title: the one given, or the room's first prompt. */
+/** The pull request title: the one given, as the host wrote it, or the room's first prompt. */
 export function pullRequestTitle(prompts: PromptRecord[], title?: string): string {
-  const chosen = title?.trim() || prompts[0]?.text.split("\n").find((line) => line.trim()) || "Shared workspace changes";
-  return oneLine(chosen, 72);
+  if (title?.trim()) return oneLine(title, 72);
+  return withoutReferences(oneLine(prompts[0]?.text.split("\n").find((line) => line.trim()) || "Shared workspace changes", 72));
 }
 
 /** Co-authors are everyone who prompted (or changed a prompt) and shared a git identity, except the commit's own author. */
@@ -80,7 +96,7 @@ export function coAuthors(prompts: PromptRecord[], self?: GitAuthor): GitAuthor[
   for (const { author } of prompts.flatMap((prompt) => [prompt, ...(prompt.editors ?? [])])) {
     if (!author || seen.has(author.email.toLowerCase())) continue;
     seen.add(author.email.toLowerCase());
-    authors.push({ name: author.name.replace(/[<>\n]/g, ""), email: author.email.replace(/[<>\s]/g, "") });
+    authors.push({ name: withoutReferences(oneLine(author.name, 128)).replace(/[<>]/g, ""), email: sanitizeTerminalText(author.email).replace(/[<>\s]/g, "") });
   }
   return authors;
 }
@@ -128,16 +144,26 @@ async function remoteAndBase(cwd: string): Promise<{ remote: string; base: strin
 /**
  * What the pull request holds besides its new commit: the commits on this branch that `base` does not have, made by
  * the host or by the agent during the room. `from` is the commit the two share. Without a copy of the remote branch to
- * compare with, only uncommitted changes count.
+ * compare with, those are the commits on none of the remote's branches this clone knows, and `from` is the one on the
+ * remote they follow. Pushing sends every one of them, so when they can't be told the pull request is refused.
  */
 async function earlierCommits(root: string, head: string, remote: string, base: string): Promise<{ from: string; subjects: string[]; sensitive: string[] }> {
   const remoteBranch = `refs/remotes/${remote}/${base}`;
-  const from = await gitOptional(root, ["merge-base", head, remoteBranch]);
-  if (!from) return { from: head, subjects: [], sensitive: [] };
-  const range = `${remoteBranch}..${head}`;
-  const subjects = (await git(root, ["log", "--format=%s", range])).split("\n").filter(Boolean);
+  let from = await gitOptional(root, ["merge-base", head, remoteBranch]);
+  let range = [head, "--not", remoteBranch];
+  if (!from) {
+    range = [head, "--not", `--remotes=${remote}`];
+    const listed = (await git(root, ["rev-list", "--boundary", ...range])).split("\n").filter(Boolean);
+    if (!listed.some((commit) => !commit.startsWith("-"))) return { from: head, subjects: [], sensitive: [] };
+    const followed = listed.filter((commit) => commit.startsWith("-")).map((commit) => commit.slice(1));
+    // One that another of them already holds says nothing more about what the remote has.
+    const shared = followed.length ? (await git(root, ["merge-base", "--independent", ...followed])).split("\n").filter(Boolean) : [];
+    if (shared.length !== 1) throw new Error(`MultiCode can't tell which of this branch's commits ${remote} already has. Run "git fetch ${remote}" and "git remote set-head ${remote} --auto", then try again.`);
+    from = shared[0] as string;
+  }
+  const subjects = (await git(root, ["log", "--format=%s", ...range])).split("\n").filter(Boolean);
   // Every file any of them touched, not only what is left at the end: a pull request publishes each commit.
-  const files = (await gitRaw(root, ["log", "-c", "--no-renames", "--format=", "--name-only", "-z", range], { maxBuffer: 256 * 1024 * 1024 })).split("\0").filter(Boolean);
+  const files = (await gitRaw(root, ["-c", "log.showRoot=true", "log", "-c", "--no-renames", "--format=", "--name-only", "-z", ...range], { maxBuffer: 256 * 1024 * 1024 })).split("\0").filter(Boolean);
   return { from, subjects, sensitive: [...new Set(files)].filter((file) => !mayLeaveHost("pull-request", file, { sharedSensitive: new Set() })) };
 }
 
@@ -168,7 +194,7 @@ async function preparePullRequest(options: PullRequestOptions) {
   const body = pullRequestBody(options.prompts, stats, options.creditMultiCode);
   const selfEmail = await gitOptional(root, ["config", "user.email"]);
   const trailers = coAuthors(options.prompts, selfEmail ? { name: "", email: selfEmail } : undefined).map((author) => `Co-authored-by: ${author.name} <${author.email}>`);
-  const message = [title, `Prompts by ${promptNames(options.prompts).join(", ") || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
+  const message = [title, `Prompts by ${withoutReferences(promptNames(options.prompts).join(", ")) || "the host"}.`, ...(trailers.length ? [trailers.join("\n")] : [])];
   const count = subjects.length === 1 ? "1 commit" : `${subjects.length} commits`;
   const leftOut = listForMessage([...new Set([...sensitive, ...withheld])]);
   const note = sensitive.length
