@@ -151,6 +151,7 @@ export const handledNotifications = [
   "item/mcpToolCall/progress",
   "turn/started",
   "turn/completed",
+  "thread/closed",
   "turn/plan/updated",
   "item/commandExecution/outputDelta",
   "item/started",
@@ -184,6 +185,8 @@ export interface CodexNormalizationState {
   fileChanges: Map<string, CodexFileChange[]>;
   /** The step ids each file-change item has started. */
   startedFileSteps: Map<string, Set<string>>;
+  /** The turn each file-change item belongs to: a sub-agent's turn can end while another's patch waits for its approval. */
+  fileChangeTurns: Map<string, string>;
   /** The workspace, so steps show workspace-relative paths. */
   cwd?: string;
   /** The kind of the transient status on the room's working line, cleared when Codex next makes progress. */
@@ -211,10 +214,10 @@ function exhaustedWindowReset(snapshot: JsonObject | undefined): number | undefi
 }
 
 export function createCodexNormalizationState(cwd?: string): CodexNormalizationState {
-  return { fileChanges: new Map(), startedFileSteps: new Map(), ...(cwd ? { cwd } : {}) };
+  return { fileChanges: new Map(), startedFileSteps: new Map(), fileChangeTurns: new Map(), ...(cwd ? { cwd } : {}) };
 }
 
-/** File-change items remembered at once (they carry diffs); older ones are forgotten first, and all at turn/completed. */
+/** File-change items remembered at once (they carry diffs); older ones are forgotten first, and a turn's when it completes. */
 const rememberedFileChanges = 64;
 /** Above this many files a patch shows as one step, so it cannot flood the timeline. */
 const maxFileSteps = 10;
@@ -257,14 +260,25 @@ function fileSteps(id: string, changes: CodexFileChange[], cwd: string | undefin
   }));
 }
 
-function recordFileChanges(state: CodexNormalizationState, id: string, changes: CodexFileChange[]): void {
+function recordFileChanges(state: CodexNormalizationState, id: string, turnId: string, changes: CodexFileChange[]): void {
   state.fileChanges.delete(id);
   state.fileChanges.set(id, changes);
+  state.fileChangeTurns.set(id, turnId);
   for (const oldest of state.fileChanges.keys()) {
     if (state.fileChanges.size <= rememberedFileChanges) break;
-    state.fileChanges.delete(oldest);
-    state.startedFileSteps.delete(oldest);
+    forgetFileChange(state, oldest);
   }
+}
+
+function forgetFileChange(state: CodexNormalizationState, id: string): void {
+  state.fileChanges.delete(id);
+  state.startedFileSteps.delete(id);
+  state.fileChangeTurns.delete(id);
+}
+
+/** Forgets the patches of a turn that completed: each has completed too, and its diffs are no longer needed. */
+export function forgetTurnFileChanges(state: CodexNormalizationState, turnId: string): void {
+  for (const [id, patchTurnId] of state.fileChangeTurns) if (!patchTurnId || patchTurnId === turnId) forgetFileChange(state, id);
 }
 
 /** tool.started for each of the patch's steps not started yet. */
@@ -489,8 +503,7 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
     const reported = state.erroredTurns?.delete(turnId) === true;
     const failure = status === "failed" && !reported ? string(object(turn?.error)?.message) : undefined;
     if (state.statusShown) state.statusShown = undefined;
-    // Every patch of the turn has completed; its diffs are no longer needed.
-    state.fileChanges.clear(); state.startedFileSteps.clear();
+    forgetTurnFileChanges(state, turnId);
     return [
       ...(failure ? [{ type: "agent.error" as const, message: failure }] : []),
       { type: "turn.completed", threadId: string(p.threadId) ?? "", turnId, ...(status ? { status } : {}) },
@@ -537,8 +550,9 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
     const p = params as Loose<NotificationParams<"item/fileChange/patchUpdated">>;
     const id = string(p.itemId);
     if (!id) return [];
-    recordFileChanges(state, id, parseChanges(p.changes));
-    return startFileSteps(state, { threadId: string(p.threadId) ?? "", turnId: string(p.turnId) ?? "" }, id);
+    const base = { threadId: string(p.threadId) ?? "", turnId: string(p.turnId) ?? "" };
+    recordFileChanges(state, id, base.turnId, parseChanges(p.changes));
+    return startFileSteps(state, base, id);
   }
 
   if ((message.method === "item/started" || message.method === "item/completed") && params) {
@@ -586,7 +600,7 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
       const item = loose<ItemOf<"fileChange">>(p.item);
       const changes = parseChanges(item?.changes);
       // A completed item lists the patch as applied; an empty list keeps what was seen before.
-      if (started || changes.length || !state.fileChanges.has(id)) recordFileChanges(state, id, changes);
+      if (started || changes.length || !state.fileChanges.has(id)) recordFileChanges(state, id, base.turnId, changes);
       return started ? startFileSteps(state, base, id) : completeFileSteps(state, base, id, string(item?.status));
     }
 
@@ -653,6 +667,32 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
   }
 
   return [];
+}
+
+/**
+ * What the room sees of an event from a sub-agent Codex started, which works on a thread of its own: its commands, file
+ * changes and tool calls, as steps of the turn that started it, and what it spends. Not its messages, thinking and
+ * plans, which are its report to Codex (as with Claude's). An error ends the sub-agent, not the room's turn.
+ */
+export function subagentEvent(event: AgentEvent): AgentEvent | undefined {
+  switch (event.type) {
+    case "tool.started":
+      return event.toolName === "compact" ? undefined : { ...event, summary: `Subagent · ${event.summary}` };
+    case "tool.completed":
+      return event.toolName === "compact" ? undefined : event;
+    case "command.started":
+    case "command.output":
+    case "command.exited":
+    case "tool.output":
+      return event;
+    case "agent.error":
+      return agentStatus("", "warning", `A Codex sub-agent stopped: ${event.message}`, { tone: "warning" });
+    case "agent.status":
+      // The usage limit is the host's plan's, so the room's queue waits for it too.
+      return event.kind === "warning" || event.kind === "rate-limited" ? event : undefined;
+    default:
+      return undefined;
+  }
 }
 
 /**

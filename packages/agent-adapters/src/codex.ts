@@ -21,7 +21,7 @@ import type {
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion, readLines } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
-import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
+import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
@@ -378,7 +378,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private nextRequestId = 1;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
-  /** The last turn Codex reported finished; its turn/completed can arrive before turn/start's reply is handled. */
+  /** A turn/start Codex has yet to answer: `interrupt` once a stop came meanwhile, to send when the turn has an id. */
+  private starting: { interrupt: boolean } | undefined;
+  /**
+   * Turns of the sub-agents Codex started, by turn id. Each works on a thread of its own, whose notifications and
+   * approvals come over the same connection: for the room they are all part of `roomTurnId`, the turn that started them.
+   */
+  private readonly childTurns = new Map<string, { threadId: string; roomTurnId: string }>();
+  /** The end of a room turn whose sub-agents are still working: the room's turn goes on until they are done, so it can be stopped. */
+  private finishing: TurnCompleted | undefined;
+  /** The room's current turn, or its last. */
+  private roomTurnId: string | undefined;
+  /** The room turn a stop was asked for: a sub-agent that starts after it is stopped too. */
+  private stoppedTurnId: string | undefined;
+  /** The last turn Codex reported finished on the room's thread; its turn/completed can arrive before turn/start's reply is handled. */
   private lastCompletedTurnId: string | undefined;
   /** Waits for the turn Codex opens itself, such as a compaction. */
   private turnStartWaiter: ((turnId: string) => void) | undefined;
@@ -395,7 +408,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * The policy Codex holds now (it keeps each turn's for the next): the
    * running turn's, since only turn/start changes it. `key` compares policies.
    */
-  private applied: CodexAdapterPolicyState = { key: "", approval: "on-request", collaboration: undefined };
+  private applied: CodexAdapterPolicyState = { key: "", mode: undefined, approval: "on-request", collaboration: undefined };
   /** Auto-edit patch approvals being checked, by request id, with their turn; one withdrawn meanwhile is dropped. */
   private readonly screening = new Map<string | number, string | undefined>();
   /** The turn plan mode last told the room about, so it says so once per turn. */
@@ -1027,33 +1040,60 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.threadId) throw new Error("Codex adapter is not started");
-    if (this.activeTurnId || this.held || this.continuing) throw new Error("A Codex turn is already active; queue or interrupt it first");
-    if (prompt.text.trim() === "/compact") return this.compact(this.threadId);
+    if (this.busy()) throw new Error("A Codex turn is already active; queue or interrupt it first");
+    const threadId = this.threadId;
+    return prompt.text.trim() === "/compact" ? this.startTurn(() => this.compact(threadId)) : this.startTurn(async () => {
+      const { policy, state } = await this.turnPolicy(prompt);
+      const result = await this.request("turn/start", {
+        threadId,
+        clientUserMessageId: prompt.promptId,
+        input: codexInput(prompt),
+        summary: "auto",
+        ...(prompt.model ? { model: prompt.model } : {}),
+        // Codex types effort as an open string (ReasoningEffort); the model catalog lists the valid ones.
+        ...(prompt.effort ? { effort: prompt.effort satisfies ReasoningEffort } : {}),
+        ...policy,
+      } satisfies CodexTurnStartParams);
+      const turnId = string(object(result.turn)?.id);
+      if (!turnId) throw new Error("Codex turn/start returned no turn ID");
+      if (turnId !== this.lastCompletedTurnId) this.activeTurnId = turnId;
+      this.turnApplied(state);
+      this.noteRoomTurn(turnId);
+      return { turnId };
+    });
+  }
 
-    const mode = this.permissionMode;
-    const { policy, state } = await this.turnPolicy(mode, prompt);
-    const result = await this.request("turn/start", {
-      threadId: this.threadId,
-      clientUserMessageId: prompt.promptId,
-      input: codexInput(prompt),
-      summary: "auto",
-      ...(prompt.model ? { model: prompt.model } : {}),
-      // Codex types effort as an open string (ReasoningEffort); the model catalog lists the valid ones.
-      ...(prompt.effort ? { effort: prompt.effort satisfies ReasoningEffort } : {}),
-      ...policy,
-    } satisfies CodexTurnStartParams);
+  /** Whether a room turn is running, starting, waiting for a plan's approval or waiting for its sub-agents. */
+  private busy(): boolean {
+    return Boolean(this.activeTurnId || this.starting || this.held || this.continuing || this.finishing);
+  }
+
+  /** Runs `start`, which starts a room turn, then stops that turn if a stop came before Codex had named it. */
+  private async startTurn(start: () => Promise<{ turnId: string }>): Promise<{ turnId: string }> {
+    const starting = this.starting = { interrupt: false };
+    let started: { turnId: string };
+    try {
+      started = await start();
+    } finally {
+      this.starting = undefined;
+    }
+    // The turn did start, so a stop that fails is told on its own.
+    if (starting.interrupt) await this.interrupt().catch((error: unknown) => {
+      this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Could not stop the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
+    });
+    return started;
+  }
+
+  /** Records the policy the turn Codex just started runs under, and says so if the room's mode changed meanwhile. */
+  private turnApplied(state: CodexAdapterPolicyState): void {
     this.applied = state;
-    const turn = object(result.turn);
-    const turnId = string(turn?.id);
-    if (!turnId) throw new Error("Codex turn/start returned no turn ID");
-    if (turnId !== this.lastCompletedTurnId) this.activeTurnId = turnId;
-    this.noteRoomTurn(turnId);
-    return { turnId };
+    if (state.mode !== undefined && state.mode !== this.permissionMode) this.noteModeLater();
   }
 
   /** The room's turns this run started, oldest first, for rewindConversation's report; the last 64. */
   private readonly roomTurns: string[] = [];
   private noteRoomTurn(turnId: string): void {
+    this.roomTurnId = turnId;
     if (!this.roomTurns.includes(turnId)) this.roomTurns.push(turnId);
     if (this.roomTurns.length > 64) this.roomTurns.shift();
   }
@@ -1066,7 +1106,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async rewindConversation(turnId: string): Promise<ConversationRewind> {
     // Refusals, not errors, as Claude's: the room reports them as the conversation kept.
     if (!this.threadId) return { rewound: false, reason: "Codex isn't running" };
-    if (this.activeTurnId || this.held || this.continuing) return { rewound: false, reason: "a turn started before Codex's conversation could be rewound" };
+    if (this.busy()) return { rewound: false, reason: "a turn started before Codex's conversation could be rewound" };
     try {
       await this.request("thread/revert", { threadId: this.threadId, beforeTurnId: turnId } satisfies ThreadRevertParams);
     } catch (error) {
@@ -1087,32 +1127,38 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async setPermissionMode(mode: AgentPermissionMode): Promise<void> {
     const next = parseAgentPermissionMode(mode);
     this.permissionMode = next;
-    // A turn under `on-request` still edits and runs sandboxed commands without asking; say so rather than imply otherwise.
-    if (this.activeTurnId && this.applied.approval === "on-request" && next !== "sandboxed") {
-      this.eventQueue.push(agentStatus(this.threadId ?? "", "mode", `Codex keeps working in its sandbox without asking until this turn ends; ${next} mode applies from its next turn`, { turnId: this.activeTurnId, tone: "warning" }));
-    }
+    this.noteModeLater();
     // Plan allows nothing, so what the room was asked before the switch is declined, not left to approve.
     if (next === "plan") for (const [requestId, approval] of this.pendingApprovals) if (approval.kind !== codexPlanKind) this.declineForPlan(requestId, approval);
+  }
+
+  /** A turn under `on-request` still edits and runs sandboxed commands without asking after a change of mode; says so rather than imply otherwise. */
+  private noteModeLater(): void {
+    const turnId = this.activeTurnId ?? this.finishing?.turnId;
+    if (!turnId || this.applied.approval !== "on-request" || this.permissionMode === "sandboxed") return;
+    this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "mode", `Codex keeps working in its sandbox without asking until this turn ends; ${this.permissionMode} mode applies from its next turn`, { turnId, tone: "warning" })));
   }
 
   /** The policy Codex holds after a turn starts in `mode`, without its collaboration mode. */
   private policyState(mode: AgentPermissionMode): Omit<CodexAdapterPolicyState, "collaboration"> {
     const policy = codexTurnPolicy(mode, { profileActive: this.profileActive, supportsPlanMode: false });
-    return { key: JSON.stringify(policy), approval: codexApprovalPolicy(mode) };
+    return { key: JSON.stringify(policy), mode, approval: codexApprovalPolicy(mode) };
   }
 
   /**
-   * The policy fields a turn/start needs for `mode`: only what differs from
+   * The policy fields a turn/start needs for the room's mode: only what differs from
    * what Codex holds, so a room that keeps its mode sends what it always did.
    * The collaboration mode goes only into and out of plan, asking Codex once
    * whether it has one.
    */
-  private async turnPolicy(mode: AgentPermissionMode, prompt: AgentPrompt): Promise<{ policy: CodexTurnPolicy; state: CodexAdapterPolicyState }> {
-    const collaborate = mode === "plan" || this.applied.collaboration === "plan";
-    if (collaborate && this.supportsPlanMode === undefined) {
+  private async turnPolicy(prompt: AgentPrompt): Promise<{ policy: CodexTurnPolicy; state: CodexAdapterPolicyState }> {
+    const plans = () => this.permissionMode === "plan" || this.applied.collaboration === "plan";
+    if (plans() && this.supportsPlanMode === undefined) {
       this.supportsPlanMode = await this.probe("collaborationMode/list", {} satisfies CollaborationModeListParams)
         .then((result) => (Array.isArray(result.data) ? result.data : []).some((entry) => object(entry)?.mode === "plan"), () => false);
     }
+    // Read after the wait above: the mode can have changed meanwhile.
+    const mode = this.permissionMode, collaborate = plans();
     const { collaborationMode, ...policy } = codexTurnPolicy(mode, {
       profileActive: this.profileActive,
       supportsPlanMode: collaborate && this.supportsPlanMode === true,
@@ -1152,6 +1198,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
       await this.continueHeld(held, prompt);
       return { turnId: held.completion.turnId };
     }
+    const finishing = this.finishing;
+    if (finishing) {
+      // Codex's own turn has ended, and only its sub-agents work on: Codex takes the message up in the same room turn.
+      this.finishing = undefined;
+      await this.continueHeld({ requestId: "", completion: finishing }, prompt);
+      return { turnId: finishing.turnId };
+    }
     if (!this.threadId || !this.activeTurnId) throw new Error("There is no active Codex turn to steer");
     const expectedTurnId = this.activeTurnId;
     const result = await this.request("turn/steer", {
@@ -1170,14 +1223,39 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.releaseHeld("interrupted");
       return;
     }
-    // Codex has not named the continuing turn yet; continueHeld stops it once it does.
-    if (this.continuing && !this.activeTurnId) { this.continuing.interrupt = true; return; }
-    if (!this.threadId || !this.activeTurnId) return;
-    await this.request("turn/interrupt", {
-      threadId: this.threadId,
-      turnId: this.activeTurnId,
-    } satisfies TurnInterruptParams);
-    this.activeTurnId = undefined;
+    // Codex has not named the turn yet; continueHeld or startTurn stops it once it does.
+    if (this.continuing && !this.activeTurnId) { this.continuing.interrupt = true; this.stopSubagents(); return; }
+    if (this.starting && !this.activeTurnId) { this.starting.interrupt = true; return; }
+    const turnId = this.activeTurnId;
+    // Codex's own turn first, so that it starts no more sub-agents once theirs stop.
+    const stopped = this.threadId && turnId ? this.request("turn/interrupt", { threadId: this.threadId, turnId } satisfies TurnInterruptParams) : undefined;
+    if (turnId || this.finishing) this.stopSubagents();
+    if (this.finishing) this.releaseHeld("interrupted");
+    await stopped;
+    if (this.activeTurnId === turnId) this.activeTurnId = undefined;
+  }
+
+  /** Stops the sub-agents of the room's turn, and any that starts in it after this. A turn interrupt stops only its own thread. */
+  private stopSubagents(): void {
+    this.stoppedTurnId = this.roomTurnId;
+    for (const [turnId, child] of this.childTurns) this.stopSubagent(child.threadId, turnId);
+  }
+
+  private stopSubagent(threadId: string, turnId: string): void {
+    void this.request("turn/interrupt", { threadId, turnId } satisfies TurnInterruptParams).catch((error: unknown) => {
+      // One that finished meanwhile has nothing left to stop.
+      if (this.childTurns.has(turnId)) this.diagnose({ level: "log", text: `Codex did not stop a sub-agent: ${error instanceof Error ? error.message : String(error)}` });
+    });
+  }
+
+  /** Ends the room's turn, once the sub-agents Codex started in it are done too. */
+  private endRoomTurn(completion: TurnCompleted): void {
+    if (!this.childTurns.size || completion.status === "process-exited" || this.stoppedTurnId === completion.turnId) {
+      this.eventQueue.push(completion);
+      return;
+    }
+    this.finishing = completion;
+    this.eventQueue.push(agentStatus(this.threadId ?? "", "subagents", "Codex's sub-agents are still working", { turnId: completion.turnId, transient: true }));
   }
 
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
@@ -1238,14 +1316,21 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.eventQueue.push({ type: "approval.resolved", requestId: held.requestId, decision, ...(options?.actorName ? { actorName: options.actorName } : {}), ...(feedback ? { feedback } : {}) });
   }
 
-  /** Ends the held room turn (or one whose continuation Codex has yet to start) with `status`. */
+  /** Ends the held room turn (or one whose continuation Codex has yet to start, or that waits for its sub-agents) with `status`. */
   private releaseHeld(status: string): void {
+    if (this.finishing) {
+      const completion = this.finishing;
+      this.finishing = undefined;
+      this.eventQueue.push({ ...completion, status });
+      return;
+    }
     const continuation = this.continuing?.released ? undefined : this.continuing;
     const held = this.held ?? continuation?.held;
     if (!held) return;
     this.held = undefined;
     if (continuation?.held === held) continuation.released = true;
-    this.eventQueue.push({ ...held.completion, status });
+    if (status === "interrupted") this.stopSubagents();
+    this.endRoomTurn({ ...held.completion, status });
   }
 
   /**
@@ -1260,7 +1345,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.continuing = continuation;
     try {
       if (!this.threadId) throw new Error("Codex adapter is not started");
-      const { policy, state } = await this.turnPolicy(this.permissionMode, prompt);
+      const { policy, state } = await this.turnPolicy(prompt);
       const result = await this.request("turn/start", {
         threadId: this.threadId,
         clientUserMessageId: prompt.promptId,
@@ -1268,20 +1353,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
         summary: "auto",
         ...policy,
       } satisfies CodexTurnStartParams);
-      this.applied = state;
       const turnId = string(object(result.turn)?.id);
       if (!turnId) throw new Error("Codex turn/start returned no turn ID");
       if (turnId !== this.lastCompletedTurnId) {
         this.alias(turnId, held.completion.turnId);
         this.activeTurnId = turnId;
       }
+      this.turnApplied(state);
       if (this.continuing === continuation) this.continuing = undefined;
     } catch (error) {
       if (this.continuing === continuation) this.continuing = undefined;
       if (continuation.released) return;
       continuation.released = true;
       this.eventQueue.push({ type: "agent.error", message: redactSecrets(`Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
-      this.eventQueue.push({ ...held.completion, status: "failed" });
+      this.endRoomTurn({ ...held.completion, status: "failed" });
       return;
     }
     // Outside the try: the turn started, so Codex's own completion ends the room turn even if this stop fails.
@@ -1310,7 +1395,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async stop(): Promise<void> {
     const child = this.process;
     if (!child) return;
-    const turnId = this.activeTurnId && (this.turnAlias.get(this.activeTurnId) ?? this.activeTurnId);
+    const turnId = this.activeTurnId ? this.turnAlias.get(this.activeTurnId) ?? this.activeTurnId : this.finishing?.turnId;
     this.stopping = true;
     this.process = undefined;
     let settle = () => undefined as void;
@@ -1434,23 +1519,27 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
     if (message.method === "item/started" || message.method === "item/completed") this.trackMcpCall(message);
+    // A sub-agent's turn is no turn of the room's: it must not end the one that started it, or start another.
+    const notifiedThreadId = message.id === undefined ? string(object(message.params)?.threadId) : undefined;
+    const child = notifiedThreadId !== undefined && this.threadId !== undefined && notifiedThreadId !== this.threadId;
+    if (child && (message.method === "turn/started" || message.method === "turn/completed" || message.method === "thread/closed")) {
+      this.subagentTurn(message.method, notifiedThreadId, string(object(object(message.params)?.turn)?.id));
+      return;
+    }
     if (message.method === "turn/completed") {
-      this.activeTurnId = undefined;
-      // Backstop for Codex builds that do not send serverRequest/resolved.
       const completedTurnId = string(object(object(message.params)?.turn)?.id);
+      if (!completedTurnId || this.activeTurnId === completedTurnId) this.activeTurnId = undefined;
       this.lastCompletedTurnId = completedTurnId;
-      for (const [id, turnId] of this.screening) if (!turnId || turnId === completedTurnId) this.screening.delete(id);
-      this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => approval.kind !== codexPlanKind && (!approval.params.turnId || String(approval.params.turnId) === completedTurnId));
-      this.withdrawInputs("Turn ended before the question was answered", (input) => !input.turnId || input.turnId === completedTurnId);
-      for (const [itemId, run] of this.approvedRuns) if (!run.turnId || run.turnId === completedTurnId) this.approvedRuns.delete(itemId);
-      for (const [itemId, call] of this.mcpCalls) if (!call.turnId || call.turnId === completedTurnId) this.mcpCalls.delete(itemId);
+      this.settleTurn((turnId) => !turnId || turnId === completedTurnId);
     }
-    if (message.method === "turn/started" && this.continuing) {
-      // The continuation, before turn/start's reply names it: its events belong to the held room turn.
+    if (message.method === "turn/started") {
       const turnId = string(object(object(message.params)?.turn)?.id);
-      if (turnId) this.alias(turnId, this.continuing.held.completion.turnId);
+      // The continuation, before turn/start's reply names it: its events belong to the held room turn.
+      if (turnId && this.continuing) this.alias(turnId, this.continuing.held.completion.turnId);
+      // Its sub-agents can start before the reply is handled too.
+      if (turnId) this.roomTurnId = this.turnAlias.get(turnId) ?? turnId;
     }
-    if (message.method === "item/completed") {
+    if (message.method === "item/completed" && !child) {
       const p = object(message.params);
       const item = loose<ItemOf<"plan">>(p?.item);
       if (item?.type === "plan") this.latestPlan = { turnId: string(p?.turnId) ?? "", text: string(item.text) ?? "" };
@@ -1466,7 +1555,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (message.method === "thread/tokenUsage/updated") {
       const usage = codexTokenUsage(object(message.params), this.tokenTotals);
       if (usage) this.eventQueue.push(this.aliased(usage));
-      const context = codexContextUsage(object(message.params));
+      const context = child ? undefined : codexContextUsage(object(message.params));
       if (context) this.eventQueue.push(context);
       return;
     }
@@ -1501,7 +1590,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
       message = resolved;
     }
-    const events = normalizeCodexMessage(message, this.normalization);
+    // A sub-agent's progress is not Codex's: it leaves the status on the room's working line.
+    const events = normalizeCodexMessage(message, child ? { ...this.normalization, statusShown: undefined } : this.normalization);
     if (message.id !== undefined && message.method) {
       let approval = events.find((event) => event.type === "approval.requested");
       if (!approval) {
@@ -1522,8 +1612,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.routeApproval(approval);
       return;
     }
-    for (const codexEvent of events) {
-      const event = this.aliased(codexEvent);
+    for (const codexEvent of child ? events.flatMap((event) => subagentEvent(event) ?? []) : events) {
+      const event = child ? this.subagentStep(codexEvent, string(object(message.params)?.turnId)) : this.aliased(codexEvent);
       // A continuation's start is not news to the room: its turn never ended.
       if (event.type === "turn.started" && event !== codexEvent) continue;
       // A folder a command's background process moved in after the command returned.
@@ -1531,7 +1621,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (codexEvent.type === "turn.completed" && event.type === "turn.completed" && this.holdForPlan(codexEvent.turnId, event)) continue;
       // Codex's own error and warning text can quote the host's environment.
       const environment = this.options.environment ?? process.env;
-      if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactSecrets(event.text, environment) });
+      if (event.type === "turn.completed") this.endRoomTurn(event);
+      else if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactSecrets(event.text, environment) });
       else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactSecrets(event.message, environment) });
       else this.eventQueue.push(event);
       if (event.type === "command.exited") void this.checkNestedArrivals(event.turnId);
@@ -1547,11 +1638,55 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
   }
 
-  /** The event with the room turn's id when its Codex turn continues one. Kept after the turn ends, for late usage reports. */
+  /**
+   * The event with the room turn's id when its Codex turn continues one, or is a sub-agent's, and then with the room's
+   * thread too: the room resumes the thread its events name. Kept after the turn ends, for late usage reports.
+   */
   private aliased<E extends AgentEvent>(event: E): E {
-    const turnId = (event as { turnId?: unknown }).turnId;
+    const { turnId, threadId } = event as { turnId?: unknown; threadId?: unknown };
+    const child = typeof turnId === "string" ? this.childTurns.get(turnId) : undefined;
+    if (child || (typeof threadId === "string" && threadId && this.threadId && threadId !== this.threadId)) return this.subagentStep(event, turnId);
     const roomTurnId = typeof turnId === "string" ? this.turnAlias.get(turnId) : undefined;
     return roomTurnId ? { ...event, turnId: roomTurnId } : event;
+  }
+
+  /** A sub-agent's event as part of the room turn that started it. */
+  private subagentStep<E extends AgentEvent>(event: E, childTurnId: unknown): E {
+    const turnId = (typeof childTurnId === "string" ? this.childTurns.get(childTurnId)?.roomTurnId : undefined) ?? this.roomTurnId;
+    return { ...event, ...(this.threadId ? { threadId: this.threadId } : {}), ...(turnId ? { turnId } : {}) };
+  }
+
+  /** Keeps childTurns up to date, and ends the room's turn when it was waiting only for the last of them. */
+  private subagentTurn(method: string, threadId: string, turnId: string | undefined): void {
+    if (method === "turn/started") {
+      if (!turnId || !this.roomTurnId) return;
+      this.childTurns.set(turnId, { threadId, roomTurnId: this.roomTurnId });
+      if (this.stoppedTurnId === this.roomTurnId) this.stopSubagent(threadId, turnId);
+      return;
+    }
+    // A thread that closed ends whatever turn it had.
+    const ended = method === "thread/closed" ? [...this.childTurns].flatMap(([id, child]) => child.threadId === threadId ? [id] : []) : turnId ? [turnId] : [];
+    for (const id of ended) {
+      this.settleTurn((candidate) => candidate === id);
+      forgetTurnFileChanges(this.normalization, id);
+      const roomTurnId = this.childTurns.get(id)?.roomTurnId ?? this.roomTurnId;
+      this.childTurns.delete(id);
+      void this.checkNestedArrivals(roomTurnId);
+    }
+    if (this.finishing && !this.childTurns.size) {
+      const completion = this.finishing;
+      this.finishing = undefined;
+      this.eventQueue.push(completion);
+    }
+  }
+
+  /** Drops what was open for the Codex turn that ended: a backstop for Codex builds that do not send serverRequest/resolved. */
+  private settleTurn(ended: (turnId: string | undefined) => boolean): void {
+    for (const [id, turnId] of this.screening) if (ended(turnId)) this.screening.delete(id);
+    this.withdrawApprovals("Turn ended before the request was answered", (_id, approval) => approval.kind !== codexPlanKind && ended(approval.params.turnId ? String(approval.params.turnId) : undefined));
+    this.withdrawInputs("Turn ended before the question was answered", (input) => ended(input.turnId || undefined));
+    for (const [itemId, run] of this.approvedRuns) if (ended(run.turnId || undefined)) this.approvedRuns.delete(itemId);
+    for (const [itemId, call] of this.mcpCalls) if (ended(call.turnId || undefined)) this.mcpCalls.delete(itemId);
   }
 
   /**
@@ -1663,7 +1798,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const turnId = string(approval.params.turnId) ?? this.activeTurnId;
     if (this.planNoticeTurn !== undefined && this.planNoticeTurn === (turnId ?? "")) return;
     this.planNoticeTurn = turnId ?? "";
-    this.eventQueue.push(agentStatus(this.threadId ?? "", "plan-mode", planDeclinedNotice, { turnId, tone: "warning" }));
+    this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "plan-mode", planDeclinedNotice, { turnId, tone: "warning" })));
   }
 
   /**
@@ -1672,7 +1807,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * room, and a partial answer could mislead Codex.
    */
   private requestInput(rpcId: string | number, params: Loose<ToolRequestUserInputParams> | undefined): void {
-    const threadId = string(params?.threadId) ?? this.threadId ?? "";
     const turnId = string(params?.turnId);
     const raw = (Array.isArray(params?.questions) ? params.questions : []).flatMap((value) => {
       const question = loose<ToolRequestUserInputQuestion>(value);
@@ -1680,7 +1814,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     });
     const decline = (text: string) => {
       try { this.write({ id: rpcId, result: { answers: {} } satisfies ToolRequestUserInputResponse }); } catch { return; }
-      this.eventQueue.push(agentStatus(threadId, "warning", text, { turnId, tone: "warning" }));
+      this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "warning", text, { turnId, tone: "warning" })));
     };
     if (raw.some((question) => mcpApprovalQuestion.test(string(question.id) ?? ""))) {
       decline("Codex asked to call an MCP tool as a question rather than an approval, so the call was declined.");
@@ -1836,6 +1970,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.pending.clear();
     this.screening.clear();
     this.approvedRuns.clear();
+    this.childTurns.clear();
     this.withdrawApprovals(error.message);
     this.withdrawInputs(error.message);
     this.releaseHeld("process-exited");

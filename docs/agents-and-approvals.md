@@ -43,6 +43,10 @@ When Codex asks the room for more access ("Allow Codex more access?"), the appro
 
 MultiCode refuses to start Codex when its own configuration forces full access, an external sandbox, another approval policy or another approvals reviewer (such as Codex's automatic reviewer), because no mode could then be kept; the error says what to remove.
 
+### Sub-agents
+
+Codex can start sub-agents that work beside it. The room sees the commands they run, the files they change and the tools they call as steps of the turn that started them, but not what they write, which is their report to Codex. They work under the same mode, and their approval requests come to the room like Codex's own. The turn ends once Codex and its sub-agents are done, and **Stop** stops them all; a message sent while only sub-agents are still working goes to Codex in the same turn.
+
 ### Background processes
 
 When a room stops or pauses, MultiCode stops Codex and waits for it to exit, killing it if it doesn't stop within a few seconds. On macOS and Linux it also kills anything Codex started that is still in Codex's process group. Codex normally stops processes a command leaves in the background when the command finishes. A command that detaches from its session, such as one run with `setsid` or a tool that turns itself into a daemon, is out of MultiCode's and Codex's reach. It keeps running after its turn, an interrupt or the end of the room, with the access it had: inside Codex's sandbox for a command that ran without approval, and possibly as you, outside the sandbox, for one the room approved. Either way it can keep writing to the checkout. In Sandboxed mode such a command needs no approval. After a room with participants you don't fully trust, check for leftover processes (for example with `ps -ef`) before you use the checkout.

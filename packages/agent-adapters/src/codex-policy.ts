@@ -54,8 +54,8 @@ export interface CodexPolicyContext {
   effort?: string | undefined;
 }
 
-/** The policy Codex holds for a thread, as the adapter tracks it; `key` compares policies. */
-export interface CodexAdapterPolicyState { key: string; approval: "on-request" | "untrusted"; collaboration: string | undefined }
+/** The policy Codex holds for a thread, as the adapter tracks it; `key` compares policies, and `mode` is the one it was made for. */
+export interface CodexAdapterPolicyState { key: string; mode: AgentPermissionMode | undefined; approval: "on-request" | "untrusted"; collaboration: string | undefined }
 
 export type CodexTurnPolicy = Pick<TurnStartParams, "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy" | "permissions" | "collaborationMode">;
 

@@ -3195,3 +3195,184 @@ describe("Codex MCP servers the host shares", () => {
     await adapter.stop();
   });
 });
+
+describe("Codex turns that overlap", () => {
+  const written = (fake: ScriptedCodex, method: string) => fake.written().filter((message) => message.method === method);
+
+  const replied = new WeakMap<object, number>();
+  /** Answers the turn requests the adapter has made and those it then makes: turn/start with `turnId`, the rest with nothing. */
+  async function reply(fake: ScriptedCodex, turnId = "turn_1"): Promise<void> {
+    await fake.flush();
+    const requests = fake.written().filter((message) => message.method?.startsWith("turn/"));
+    const next = requests[replied.get(fake) ?? 0];
+    if (!next) return;
+    replied.set(fake, requests.indexOf(next) + 1);
+    fake.send({ id: next.id as number, result: next.method === "turn/start" ? { turn: { id: turnId } } : {} });
+    await reply(fake, turnId);
+  }
+
+  /** An adapter with a turn running, and Codex's side of its room thread and of a sub-agent's. */
+  async function running(options: Parameters<typeof startScripted>[1] = {}) {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake, options);
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of adapter.events()) events.push(event); })();
+    const sending = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    await reply(fake);
+    await sending;
+    const turn = (method: string, threadId: string, id: string, status?: string) => fake.send({ method, params: { threadId, turn: { id, ...(status ? { status } : {}) } } });
+    turn("turn/started", "thr_1", "turn_1");
+    turn("turn/started", "thr_child", "child_1");
+    await fake.flush();
+    const item = (method: string, threadId: string, turnId: string, body: Record<string, unknown>) => fake.send({ method, params: { threadId, turnId, item: body } });
+    return { fake, adapter, events, turn, item };
+  }
+
+  it("keeps the room's turn running and stoppable when a sub-agent's turn completes", async () => {
+    const { fake, adapter, events, turn } = await running();
+    turn("turn/completed", "thr_child", "child_1", "completed");
+    await fake.flush();
+    expect(events.filter((event) => event.type === "turn.started" || event.type === "turn.completed")).toEqual([{ type: "turn.started", threadId: "thr_1", turnId: "turn_1" }]);
+    await expect(adapter.sendPrompt({ promptId: "prompt_2", text: "Next" })).rejects.toThrow("already active");
+    const stopping = adapter.interrupt();
+    await reply(fake);
+    await stopping;
+    expect(written(fake, "turn/interrupt").map((message) => message.params)).toEqual([{ threadId: "thr_1", turnId: "turn_1" }]);
+    turn("turn/completed", "thr_1", "turn_1", "interrupted");
+    await fake.flush();
+    expect(events.filter((event) => event.type === "turn.completed")).toEqual([{ type: "turn.completed", threadId: "thr_1", turnId: "turn_1", status: "interrupted" }]);
+    await adapter.stop();
+  });
+
+  it("shows a sub-agent's work as steps of the room's turn, and not what it writes to Codex", async () => {
+    const { fake, adapter, events, item } = await running();
+    events.length = 0;
+    item("item/started", "thr_child", "child_1", { type: "commandExecution", id: "cmd_c", command: "ls" });
+    item("item/completed", "thr_child", "child_1", { type: "commandExecution", id: "cmd_c", exitCode: 0 });
+    item("item/started", "thr_child", "child_1", { type: "fileChange", id: "fc_c", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "+x" }] });
+    item("item/completed", "thr_child", "child_1", { type: "agentMessage", id: "msg_c", text: "Report" });
+    item("item/completed", "thr_child", "child_1", { type: "plan", id: "plan_c", text: "A plan" });
+    fake.send({ method: "item/agentMessage/delta", params: { threadId: "thr_child", turnId: "child_1", itemId: "msg_c", delta: "Rep" } });
+    fake.send({ method: "turn/plan/updated", params: { threadId: "thr_child", turnId: "child_1", plan: [{ step: "One", status: "pending" }] } });
+    fake.send({ method: "thread/tokenUsage/updated", params: { threadId: "thr_child", turnId: "child_1", tokenUsage: { total: { totalTokens: 90 }, last: { totalTokens: 90 }, modelContextWindow: 1000 } } });
+    fake.send({ method: "error", params: { threadId: "thr_child", turnId: "child_1", willRetry: false, error: { message: "stream lost" } } });
+    await fake.flush();
+    const room = { threadId: "thr_1", turnId: "turn_1" };
+    expect(events).toEqual([
+      { type: "command.started", ...room, itemId: "cmd_c", command: "ls" },
+      { type: "command.exited", ...room, itemId: "cmd_c", exitCode: 0 },
+      expect.objectContaining({ type: "tool.started", ...room, itemId: "fc_c:0", summary: "Subagent · Write file: a.ts" }),
+      { type: "turn.usage", ...room, tokens: 90 },
+      { type: "agent.status", ...room, kind: "warning", text: "A Codex sub-agent stopped: stream lost", tone: "warning" },
+    ]);
+    await adapter.stop();
+  });
+
+  it("keeps a patch waiting for approval named when another thread's turn completes", async () => {
+    const { fake, adapter, events, turn, item } = await running();
+    item("item/started", "thr_1", "turn_1", { type: "fileChange", id: "fc_1", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "+x" }] });
+    turn("turn/completed", "thr_child", "child_1", "completed");
+    fake.send({ id: 91, method: "item/fileChange/requestApproval", params: { threadId: "thr_1", turnId: "turn_1", itemId: "fc_1" } });
+    await fake.flush();
+    expect(events).toContainEqual(expect.objectContaining({ type: "approval.requested", requestId: 91, details: expect.objectContaining({ paths: ["a.ts"] }) }));
+    await adapter.stop();
+  });
+
+  it("withdraws a sub-agent's approval with its own turn only", async () => {
+    const { fake, adapter, events, turn } = await running();
+    fake.send({ id: 91, method: "item/commandExecution/requestApproval", params: { threadId: "thr_child", turnId: "child_1", itemId: "c1", command: "ls" } });
+    fake.send({ id: 92, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", turnId: "turn_1", itemId: "c2", command: "ls" } });
+    turn("turn/completed", "thr_child", "child_1", "completed");
+    await fake.flush();
+    expect(events.filter((event) => event.type === "approval.resolved").map((event) => event.requestId)).toEqual([91]);
+    await adapter.stop();
+  });
+
+  it("ends the room's turn once its sub-agents are done, and stops them with it", async () => {
+    const { fake, adapter, events, turn } = await running();
+    const completed = () => events.filter((event) => event.type === "turn.completed");
+    turn("turn/completed", "thr_1", "turn_1", "completed");
+    await fake.flush();
+    expect(completed()).toEqual([]);
+    await expect(adapter.sendPrompt({ promptId: "prompt_2", text: "Next" })).rejects.toThrow("already active");
+    turn("turn/completed", "thr_child", "child_1", "completed");
+    await fake.flush();
+    expect(completed()).toEqual([{ type: "turn.completed", threadId: "thr_1", turnId: "turn_1", status: "completed" }]);
+    await adapter.stop();
+
+    const second = await running();
+    second.turn("turn/completed", "thr_1", "turn_1", "completed");
+    await second.fake.flush();
+    const stopping = second.adapter.interrupt();
+    await reply(second.fake);
+    await stopping;
+    expect(written(second.fake, "turn/interrupt").map((message) => message.params)).toEqual([{ threadId: "thr_child", turnId: "child_1" }]);
+    expect(second.events.filter((event) => event.type === "turn.completed")).toEqual([{ type: "turn.completed", threadId: "thr_1", turnId: "turn_1", status: "interrupted" }]);
+    // One that a stopped sub-agent had just started is stopped as well.
+    second.turn("turn/started", "thr_grandchild", "child_2");
+    await second.fake.flush();
+    expect(written(second.fake, "turn/interrupt").at(-1)?.params).toEqual({ threadId: "thr_grandchild", turnId: "child_2" });
+    await second.adapter.stop();
+  });
+
+  it("gives Codex a message sent while only its sub-agents work, in the same room turn", async () => {
+    const { fake, adapter, events, turn } = await running();
+    turn("turn/completed", "thr_1", "turn_1", "completed");
+    await fake.flush();
+    const steering = adapter.steer({ promptId: "prompt_2", text: "Also this" });
+    await reply(fake, "turn_2");
+    await expect(steering).resolves.toEqual({ turnId: "turn_1" });
+    turn("turn/started", "thr_1", "turn_2");
+    turn("turn/completed", "thr_child", "child_1", "completed");
+    turn("turn/completed", "thr_1", "turn_2", "completed");
+    await fake.flush();
+    expect(events.filter((event) => event.type === "turn.completed")).toEqual([{ type: "turn.completed", threadId: "thr_1", turnId: "turn_1", status: "completed" }]);
+    await adapter.stop();
+  });
+
+  it("does not take a late end of an earlier turn for the end of the running one", async () => {
+    const { fake, adapter, turn } = await running();
+    turn("turn/completed", "thr_1", "turn_0", "interrupted");
+    await fake.flush();
+    const stopping = adapter.interrupt();
+    await reply(fake);
+    await stopping;
+    expect(written(fake, "turn/interrupt")[0]?.params).toEqual({ threadId: "thr_1", turnId: "turn_1" });
+    await adapter.stop();
+  });
+
+  it("stops a turn that was asked to stop before Codex had started it, and says when a new mode comes too late for it", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of adapter.events()) events.push(event); })();
+    const sending = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    await fake.flush();
+    await adapter.interrupt();
+    await adapter.setPermissionMode("ask");
+    await expect(adapter.sendPrompt({ promptId: "prompt_2", text: "Next" })).rejects.toThrow("already active");
+    expect(written(fake, "turn/interrupt")).toEqual([]);
+    await reply(fake);
+    await expect(sending).resolves.toEqual({ turnId: "turn_1" });
+    expect(written(fake, "turn/interrupt").map((message) => message.params)).toEqual([{ threadId: "thr_1", turnId: "turn_1" }]);
+    expect(events).toContainEqual(expect.objectContaining({ type: "agent.status", kind: "mode", text: expect.stringContaining("ask mode applies from its next turn") }));
+    await adapter.stop();
+  });
+
+  it("starts a turn in the mode chosen while it was asking Codex about plan mode", async () => {
+    const fake = scriptedCodex();
+    const adapter = await startScripted(fake);
+    await adapter.setPermissionMode("plan");
+    const sending = adapter.sendPrompt({ promptId: "prompt_1", text: "Go" });
+    await fake.flush();
+    await adapter.setPermissionMode("ask");
+    const [list] = written(fake, "collaborationMode/list");
+    fake.send({ id: list?.id as number, result: { data: [] } });
+    await fake.flush();
+    const [start] = written(fake, "turn/start");
+    expect(start?.params).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "workspaceWrite" } });
+    fake.send({ id: start?.id as number, result: { turn: { id: "turn_1" } } });
+    await sending;
+    await adapter.stop();
+  });
+});
