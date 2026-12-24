@@ -10,31 +10,36 @@ type Capabilities = RoomParticipant["capabilities"];
  * Everyone holding the invite proves it the same way, so a rejoin under a new
  * key (a fresh `multicode join`, say) is a new person to the room and the
  * invite makes them a reviewer again; only replacing the invite stops that.
+ * `byHost`: the host has set their roles, so they are the last to be forgotten.
  */
-export interface Remembered { id: string; capabilities: Capabilities; reviewerByInvite?: boolean; reviewerRevoked?: boolean }
+export interface Remembered { id: string; capabilities: Capabilities; reviewerByInvite?: boolean; reviewerRevoked?: boolean; byHost?: boolean }
+
+/** What the room knows about people when it must forget one: who is here, and who has run prompts. */
+export interface Standing { connected(participantId: string): boolean; prompted(participantId: string): boolean }
 
 /** People remembered for a reconnect, so a blip does not cost them their ID or roles. */
 export const maxReturningParticipants = 256;
 
 /**
  * The roles a connection is admitted with. Someone remembered gets their roles back, never `host` (host authority
- * is local IPC only, whatever saved state says); anyone else gets what they asked for. An invite reviewer proves the
+ * is local IPC only, whatever saved state says); anyone else gets what they asked for, or with `newcomersView` (see
+ * RoomHost.newcomersView) starts as a viewer unless they prove the reviewer invite. An invite reviewer proves the
  * invite on every connection: without the proof the role isn't theirs on this one, and a role the host took away
  * stays away under the same rejoin key.
  */
-export function admissionRoles(remembered: Remembered | undefined, requestedRole: string | undefined, inviteVerified: boolean): { capabilities: Capabilities; reviewerByInvite: boolean } {
+export function admissionRoles(remembered: Remembered | undefined, requestedRole: string | undefined, inviteVerified: boolean, newcomersView = false): { capabilities: Capabilities; reviewerByInvite: boolean } {
   const reviewerByInvite = inviteVerified && !remembered?.reviewerRevoked;
-  let capabilities: Capabilities = remembered ? remembered.capabilities.filter((capability) => capability !== "host") : requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
+  let capabilities: Capabilities = remembered ? remembered.capabilities.filter((capability) => capability !== "host") : requestedRole === "viewer" || (newcomersView && !inviteVerified) ? ["viewer"] : ["viewer", "prompter"];
   if (remembered?.reviewerByInvite && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "reviewer");
   if (reviewerByInvite) capabilities = [...new Set<Capabilities[number]>([...capabilities, "viewer", "reviewer"])];
   return { capabilities, reviewerByInvite };
 }
 
-/** Participant ID and roles by verified rejoin key, oldest first; part of RoomHost and its saved state. */
+/** Participant ID and roles by verified rejoin key, in the order the room met them; part of RoomHost and its saved state. */
 export class ReturningParticipants {
   private readonly byKey = new Map<string, Remembered>();
 
-  constructor(restore: ReadonlyArray<[string, Remembered]> = []) {
+  constructor(restore: ReadonlyArray<[string, Remembered]> = [], private readonly standing: Standing = { connected: () => false, prompted: () => false }) {
     for (const [key, remembered] of restore.slice(-maxReturningParticipants)) this.byKey.set(key, copy(remembered));
   }
 
@@ -51,17 +56,33 @@ export class ReturningParticipants {
     return [...this.byKey].map(([key, remembered]) => [key, copy(remembered)]);
   }
 
-  /** Remembers who was just admitted under `rejoinKey`, as the newest entry. An invite role or a revoke carries over. */
+  /** Remembers who was just admitted under `rejoinKey`. An invite role, a revoke and the host's hand in it carry over. */
   admitted(rejoinKey: string, participant: Pick<RoomParticipant, "id" | "capabilities">, reviewerByInvite: boolean): void {
     const before = this.byKey.get(rejoinKey);
-    this.byKey.delete(rejoinKey);
     this.byKey.set(rejoinKey, {
       id: participant.id,
       capabilities: [...participant.capabilities],
       ...(reviewerByInvite || before?.reviewerByInvite ? { reviewerByInvite: true } : {}),
       ...(before?.reviewerRevoked ? { reviewerRevoked: true } : {}),
+      ...(before?.byHost ? { byHost: true } : {}),
     });
-    if (this.byKey.size > maxReturningParticipants) this.byKey.delete(this.byKey.keys().next().value as string);
+    if (this.byKey.size > maxReturningParticipants) this.forgetOne(rejoinKey);
+  }
+
+  /**
+   * Makes room for the entry just added. Joining under a fresh key costs nothing, so whoever does it many times must not
+   * push out the people the room knows: the newest who never prompted goes first, then the newest who did, and only then
+   * someone whose roles the host decided. Someone connected is never forgotten while anyone else can be.
+   */
+  private forgetOne(added: string): void {
+    const rank = ({ id, capabilities, reviewerRevoked, byHost }: Remembered): number =>
+      this.standing.connected(id) ? 3 : byHost || reviewerRevoked || capabilities.includes("reviewer") ? 2 : this.standing.prompted(id) ? 1 : 0;
+    let chosen: string | undefined, lowest = Infinity;
+    for (const [key, remembered] of this.byKey) {
+      const own = rank(remembered);
+      if (key !== added && own <= lowest) { chosen = key; lowest = own; }
+    }
+    if (chosen !== undefined) this.byKey.delete(chosen);
   }
 
   /**
@@ -75,6 +96,7 @@ export class ReturningParticipants {
       if (remembered.id !== participantId) continue;
       if (remembered.reviewerByInvite) invited = true;
       remembered.capabilities = [...capabilities];
+      remembered.byHost = true;
       if (reviewerTaken) remembered.reviewerRevoked = true;
       if (capabilities.includes("reviewer")) delete remembered.reviewerRevoked;
     }

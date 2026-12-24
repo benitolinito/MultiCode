@@ -155,6 +155,7 @@ function savedRoomSchema(warnings: string[]) {
     })),
     reviewerByInvite: optional(z.boolean()),
     reviewerRevoked: optional(z.boolean()),
+    byHost: optional(z.boolean()),
   });
   const author = z.object({ name: z.string(), email: z.string() });
   const queuedPrompt = z.object({
@@ -198,6 +199,8 @@ function savedRoomSchema(warnings: string[]) {
     spendLimitUsd: optional(z.number().positive().nullable(), "spending cap"),
     // Credit only: damage drops the whole list, and older saves have none.
     promptAuthors: optional(z.array(z.tuple([z.string(), author])), "queued prompt authors"),
+    // Older builds ignore it, and let newcomers prompt as they always did.
+    demoted: optional(z.array(z.string()), "who the host stopped from prompting"),
   });
   /**
    * The Claude sandbox the room was started with (--claude-sandbox). Damage

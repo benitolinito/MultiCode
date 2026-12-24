@@ -147,6 +147,7 @@ const slashCommands: SlashCommand[] = [
   { name: "/pr", args: "[--preview] [--no-credit] [title]", description: "Open a draft pull request or preview it first", command: "pr" },
   { name: "/grant", args: "<name> <viewer|prompter|reviewer>", description: "Give someone a role", command: "grant" },
   { name: "/revoke", args: "<name> <viewer|prompter|reviewer>", description: "Take a role away", command: "revoke" },
+  { name: "/allow-newcomers", description: "Let newcomers prompt again after you took someone's prompter role", command: "allow-newcomers" },
   { name: "/revoke-grants", description: "Drop every command allowed for this session", command: "revoke-grants" },
   { name: "/invite", description: "Show the invite again", command: "invite" },
   { name: "/handoff", args: "<id> full|summary | cancel", description: "Hand the room to someone, who hosts it from their machine and agent account", command: "handoff" },

@@ -278,6 +278,10 @@
         "title": "MultiCode: Resume Prompt Queue"
       },
       {
+        "command": "multicode.allowNewcomers",
+        "title": "MultiCode: Let Newcomers Prompt"
+      },
+      {
         "command": "multicode.handOff",
         "title": "MultiCode: Hand Off Room…"
       },
@@ -367,6 +371,10 @@
         },
         {
           "command": "multicode.resumeQueue",
+          "when": "multicode.hosting"
+        },
+        {
+          "command": "multicode.allowNewcomers",
           "when": "multicode.hosting"
         },
         {

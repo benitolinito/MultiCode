@@ -9,6 +9,12 @@ describe("admission roles", () => {
     expect(admissionRoles(saved, "viewer", false).capabilities).toEqual(["viewer", "prompter"]);
   });
 
+  it("starts someone it doesn't know as a viewer while newcomers only view, unless they prove the reviewer invite", () => {
+    expect(admissionRoles(undefined, undefined, false, true).capabilities).toEqual(["viewer"]);
+    expect(admissionRoles(undefined, undefined, true, true).capabilities).toEqual(["viewer", "prompter", "reviewer"]);
+    expect(admissionRoles({ id: "p", capabilities: ["viewer", "prompter"] }, undefined, false, true).capabilities).toEqual(["viewer", "prompter"]);
+  });
+
   it("makes an invite reviewer prove the invite on every connection", () => {
     expect(admissionRoles(undefined, "viewer", true)).toEqual({ capabilities: ["viewer", "reviewer"], reviewerByInvite: true });
     const invited: Remembered = { id: "p", capabilities: ["viewer", "reviewer"], reviewerByInvite: true };
@@ -29,10 +35,10 @@ describe("returning participants", () => {
     returning.admitted("key", { id: "p", capabilities: ["viewer", "reviewer"] }, true);
     expect(returning.rolesChanged("p", ["viewer"], true)).toBe(true);
     returning.admitted("key", { id: "p", capabilities: ["viewer"] }, false);
-    expect(returning.get("key")).toEqual({ id: "p", capabilities: ["viewer"], reviewerByInvite: true, reviewerRevoked: true });
+    expect(returning.get("key")).toEqual({ id: "p", capabilities: ["viewer"], reviewerByInvite: true, reviewerRevoked: true, byHost: true });
     // Giving the role back lifts the revoke.
     returning.rolesChanged("p", ["viewer", "reviewer"], false);
-    expect(returning.get("key")).toEqual({ id: "p", capabilities: ["viewer", "reviewer"], reviewerByInvite: true });
+    expect(returning.get("key")).toEqual({ id: "p", capabilities: ["viewer", "reviewer"], reviewerByInvite: true, byHost: true });
   });
 
   it("takes every invite-given role away when the invite is replaced", () => {
@@ -47,13 +53,35 @@ describe("returning participants", () => {
     ]);
   });
 
-  it("forgets the longest-absent person past its limit, and hands out copies", () => {
+  it("forgets newcomers before the people it knows, however many keys someone joins with", () => {
+    const connected = new Set(["decided", "prompted"]);
+    const returning = new ReturningParticipants([], { connected: (id) => connected.has(id), prompted: (id) => id.startsWith("prompted") });
+    returning.admitted("decided", { id: "decided", capabilities: ["viewer", "prompter"] }, false);
+    returning.rolesChanged("decided", ["viewer"], false);
+    returning.admitted("prompted", { id: "prompted", capabilities: ["viewer", "prompter"] }, false);
+    returning.admitted("known", { id: "known", capabilities: ["viewer", "prompter"] }, false);
+    connected.clear();
+    const flood = (prefix: string) => {
+      for (let index = 0; index < maxReturningParticipants * 2; index += 1) {
+        connected.clear(); connected.add(`${prefix}${index}`);
+        returning.admitted(`${prefix}${index}`, { id: `${prefix}${index}`, capabilities: ["viewer", "prompter"] }, false);
+        expect(returning.get(`${prefix}${index}`)).toBeDefined();
+      }
+    };
+    flood("fresh");
+    expect(["decided", "prompted", "known"].map((key) => returning.get(key)?.id)).toEqual(["decided", "prompted", "known"]);
+    // Prompting under every key gains nothing over someone who prompted before them, or whose roles the host decided.
+    flood("prompted-");
+    expect(["decided", "prompted"].map((key) => returning.get(key)?.id)).toEqual(["decided", "prompted"]);
+    expect(returning.get("decided")).toEqual({ id: "decided", capabilities: ["viewer"], byHost: true });
+    expect(returning.snapshot()).toHaveLength(maxReturningParticipants);
+  });
+
+  it("reads back at most its limit, and hands out copies", () => {
     const saved = Array.from({ length: maxReturningParticipants + 2 }, (_, index): [string, Remembered] => [`k${index}`, { id: `p${index}`, capabilities: ["viewer"] }]);
     const returning = new ReturningParticipants(saved);
     expect(returning.get("k1")).toBeUndefined();
     expect(returning.get("k2")).toBeDefined();
-    returning.admitted("new", { id: "n", capabilities: ["viewer"] }, false);
-    expect(returning.get("k2")).toBeUndefined();
     expect(returning.get(undefined)).toBeUndefined();
     const [first] = returning.snapshot();
     first![1].capabilities.push("prompter");

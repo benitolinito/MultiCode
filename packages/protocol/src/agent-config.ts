@@ -113,7 +113,7 @@ const maxProjectCommandText = 200;
 export const reservedCommandNames: readonly string[] = [
   "help", "stop", "interrupt", "undo", "rewind", "discard", "mode", "participants", "thinking", "find", "compact", "usage",
   "limit", "pr", "grant", "revoke", "revoke-grants", "invite", "reviewer-invite", "viewer-invite", "quit", "exit", "end",
-  "approve", "answer", "resume-queue", "spend", "share", "handoff",
+  "approve", "answer", "resume-queue", "allow-newcomers", "spend", "share", "handoff",
 ];
 
 const oneLine = (value: unknown): string | undefined => {

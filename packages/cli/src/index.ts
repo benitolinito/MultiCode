@@ -9,7 +9,7 @@ import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
 import { agentLoginCommand, doctor } from "./doctor.js";
 import { createRoom, endRoom, hostRoom } from "./host.js";
-import { handoffConversationChoice, offeredTo, parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, shareExportLines, usageLines } from "./host-commands.js";
+import { handoffConversationChoice, newcomersText, offeredTo, parseSlashCommand, pullRequestLines, pullRequestPreviewText, reviewerInviteLines, shareExportLines, usageLines } from "./host-commands.js";
 import { agentModeArgument, defaultName, hostOptions, sandboxDomainArgument } from "./host-options.js";
 import { joinRoom } from "./join.js";
 import { receiveHandoff } from "./receive-handoff.js";
@@ -222,6 +222,9 @@ program.command("revoke-grants").description("Drop every command allowed for the
 program.command("resume-queue").description("Start queued prompts again after the queue paused for the agent's usage limit").option("--session <room-id>").action(async (options: { session?: string }) => {
   const result = await control(options).request({ type: "resume-queue" });
   console.log(result.resumed ? out.success("Queue resumed") : out.muted(result.reason ?? "The queue isn't paused."));
+});
+program.command("allow-newcomers").description("Let newcomers prompt again after you took someone's prompter role away").option("--session <room-id>").action(async (options: { session?: string }) => {
+  console.log(newcomersText(await control(options).request({ type: "allow-newcomers" })));
 });
 program.command("handoff").description("Hand the room to a participant, who hosts it from their machine and agent account from then on")
   .argument("[participant]", "the participant's id, or its first eight characters (from multicode participants)")

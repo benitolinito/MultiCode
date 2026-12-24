@@ -35,6 +35,7 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     "multicode.replaceReviewerInvite": () => replaceReviewerInvite(c),
     "multicode.revokeSessionGrants": () => revokeSessionGrants(c),
     "multicode.resumeQueue": () => resumeQueue(c),
+    "multicode.allowNewcomers": () => allowNewcomers(c),
     "multicode.openPullRequest": () => openPullRequest(c),
     "multicode.setPromptLimit": () => setPromptLimit(c),
     "multicode.setSpendLimit": () => setSpendLimit(c),
@@ -550,6 +551,12 @@ async function revokeSessionGrants(c: MultiCodeController): Promise<void> {
 async function resumeQueue(c: MultiCodeController): Promise<void> {
   const result = report(await c.actions.resumeQueue());
   if (result && !result.resumed && result.reason) void notify.info(result.reason);
+}
+
+/** Let newcomers prompt again after the host took someone's prompter role away. */
+async function allowNewcomers(c: MultiCodeController): Promise<void> {
+  const result = report(await c.actions.allowNewcomers());
+  if (result) void vscode.window.showInformationMessage(result.allowed ? "Newcomers can prompt again. Whoever you stopped from prompting still can't, but could rejoin as someone new." : "Newcomers can already prompt.");
 }
 
 /**

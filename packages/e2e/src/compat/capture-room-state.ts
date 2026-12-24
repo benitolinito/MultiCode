@@ -319,7 +319,7 @@ async function maximal(): Promise<Captured> {
   const repo = await makeRepo(machine);
   // The workspace functions run in this process: keep the developer's git settings out of them.
   for (const name of ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) process.env[name] = machine.env[name];
-  const people = identities("Bob", "Grace", "Rita");
+  const people = identities("Bob", "Grace", "Rita", "Vic");
   const as = (name: string) => people.get(name) as RejoinIdentity;
   const code = generateRoomCode();
   const roomId = code.replace("-", "");
@@ -367,8 +367,10 @@ async function maximal(): Promise<Captured> {
   const capabilities = ["agent-config-v1", "generic-tools-v1", "structured-input-v1"] as const;
   const bob = await memoryParticipant(transport, key, { name: "Bob", rejoin: as("Bob"), history: {}, author: { name: "Bob Builder", email: "bob@fixtures.invalid" }, protocolCapabilities: [...capabilities] });
   const grace = await memoryParticipant(transport, key, { name: "Grace", rejoin: as("Grace"), history: {}, reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
-  const rita = await memoryParticipant(transport, key, { name: "Rita", rejoin: as("Rita"), history: {}, reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
+  const rita = await memoryParticipant(transport, key, { name: "Rita", rejoin: as("Rita"), history: {}, author: { name: "Rita Reviewer", email: "rita@fixtures.invalid" }, reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
   host.setParticipantCapabilities(rita.id, ["viewer", "prompter"]);
+  const vic = await memoryParticipant(transport, key, { name: "Vic", rejoin: as("Vic"), history: {}, protocolCapabilities: [...capabilities] });
+  host.setParticipantCapabilities(vic.id, ["viewer"]);
   const publish = async (...events: AgentEvent[]) => { for (const event of events) host.publishAgentEvent(event); await tick(); };
   const thread = { threadId: "session-1" };
   await publish({ type: "agent.started", ...thread });
@@ -379,6 +381,9 @@ async function maximal(): Promise<Captured> {
   const question: AgentEvent = { type: "input.requested", requestId: "question-1", toolUseId: "tool-question-1", questions: [{ id: "q1", header: "Pick", question: "Which file?", options: [{ label: "notes.md", description: "The notes", preview: "# Notes" }], multiSelect: false, allowFreeform: true }] };
   await publish({ type: "turn.started", ...first }, question);
   await grace.send({ type: "input.resolve", requestId: "question-1", answers: { q1: "notes.md" }, digest: decisionDigest(question as Extract<AgentEvent, { type: "input.requested" }>) });
+  // Bob's next prompt waits, and Rita changes it before it runs.
+  await bob.send({ type: "prompt.submit", promptId: "prompt-2", text: "Edit the notes" });
+  await rita.send({ type: "prompt.update", promptId: "prompt-2", text: "Edit the notes, briefly" });
   await publish(
     { type: "agent.message.completed", ...first, itemId: "msg-1", text: "The notes say hello." },
     { type: "turn.usage", ...first, tokens: 1_234, costUsd: 0.0125 },
@@ -387,11 +392,11 @@ async function maximal(): Promise<Captured> {
   );
 
   // A turn still running, waiting on an approval, with a prompt queued behind it.
-  await bob.send({ type: "prompt.submit", promptId: "prompt-2", text: "Edit the notes" });
   const running = { ...thread, turnId: "turn-3" };
   await publish({ type: "turn.started", ...running }, { type: "approval.requested", requestId: "approval-1", approvalKind: "commandExecution", details: { command: "echo approved", cwd: workspace, reason: "fixture approval" } });
   // A one-pixel GIF: the queue keeps what is attached, never its bytes.
   await bob.send({ type: "prompt.submit", promptId: "prompt-3", text: "Then summarize", model: "m1", effort: "high", images: [{ mediaType: "image/gif", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" }] });
+  await rita.send({ type: "prompt.update", promptId: "prompt-3", text: "Then summarize them" });
   host.setPromptLimit(5);
   host.setSpendLimit(25);
   host.publishWorkspaceDiff({ revision: "rev-1", text: "diff --git a/notes.md b/notes.md\n+In progress.\n", truncated: false, createdAt: new Date().toISOString(), additions: 1, deletions: 0, files: [{ path: "notes.md", additions: 1, deletions: 0 }] });

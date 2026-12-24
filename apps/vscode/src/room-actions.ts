@@ -93,6 +93,9 @@ export class RoomActions {
   revokeGrants(): Promise<ActionResult<HostCommandResult<"revoke-grants">>> { return this.hostOnly({ type: "revoke-grants" }, "Could not revoke the session's allowed commands: "); }
   resumeQueue(): Promise<ActionResult<HostCommandResult<"resume-queue">>> { return this.hostOnly({ type: "resume-queue" }, "Could not resume the queue: "); }
 
+  /** Host only: people the room doesn't recognise can prompt again, after the host stopped someone from prompting. */
+  allowNewcomers(): Promise<ActionResult<HostCommandResult<"allow-newcomers">>> { return this.hostOnly({ type: "allow-newcomers" }, "Could not let newcomers prompt: "); }
+
   /** Host only: let someone prompt or review, or take that away, on every connection they have open. */
   async role(participantIds: readonly string[], capability: GrantableCapability, grant: boolean): Promise<ActionResult> {
     const host = this.host("Only the host can change what people in the room can do.");

@@ -30,7 +30,7 @@ describe("host commands", () => {
   it("covers every command type today's hosts accept", () => {
     const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
     // The v1 fixture is frozen. Commands introduced later have their own parsing tests.
-    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit", "transfer", "transfer-cancel", "share.export", "own-window"]) covered.add(type);
+    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit", "transfer", "transfer-cancel", "share.export", "own-window", "allow-newcomers"]) covered.add(type);
     const known = hostCommandSchema.options.map((option) => option.shape.type.value);
     expect([...covered].sort()).toEqual([...known].sort());
   });

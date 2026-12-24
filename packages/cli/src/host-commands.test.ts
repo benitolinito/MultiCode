@@ -27,6 +27,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
       usageReport: record("usageReport", usage),
       setPromptLimit: record("setPromptLimit", undefined),
       resumeQueue: record("resumeQueue", { resumed: true }),
+      allowNewcomers: record("allowNewcomers", { allowed: true }),
       grantOwnWindow: record("grantOwnWindow", undefined),
       // Not recorded as a call: it only refuses, here any answer but one to `open`.
       requireShown: ({ digest }) => { if (digest !== undefined && digest !== open) throw new Error("isn't the one"); },
@@ -97,6 +98,7 @@ describe("parseSlashCommand", () => {
     ["/approve 12 accept-session", { command: { type: "approval.resolve", requestId: 12, decision: "accept", scope: "session" } }],
     ["/revoke-grants", { command: { type: "revoke-grants" } }],
     ["/resume-queue", { command: { type: "resume-queue" } }],
+    ["/allow-newcomers", { command: { type: "allow-newcomers" } }],
     [`/approve 12 --shown=${open} accept-session`, { command: { type: "approval.resolve", requestId: 12, decision: "accept", scope: "session", digest: open } }],
     [`/approve 12 --shown=${open} decline "Fewer steps"`, { command: { type: "approval.resolve", requestId: 12, decision: "decline", feedback: "Fewer steps", digest: open } }],
     [`/answer q1 --shown=${open} cancel`, { command: { type: "input.resolve", requestId: "q1", answers: null, digest: open } }],
@@ -146,7 +148,7 @@ describe("parseSlashCommand", () => {
   });
 
   it("parses only commands the IPC schema accepts", () => {
-    for (const text of ["/stop", "/undo", "/approve 12 accept", "/approve 12 accept-session", "/revoke-grants", "/limit 3", "/spend 2.50", "/pr title", "/grant bob viewer", "/reviewer-invite new", "/share", "/share patches anonymous"]) {
+    for (const text of ["/stop", "/undo", "/approve 12 accept", "/approve 12 accept-session", "/revoke-grants", "/allow-newcomers", "/limit 3", "/spend 2.50", "/pr title", "/grant bob viewer", "/reviewer-invite new", "/share", "/share patches anonymous"]) {
       const parsed = parseSlashCommand(text);
       if (!("command" in parsed)) throw new Error(text);
       expect(parseHostCommand(parsed.command)).toEqual({ ok: true, command: parsed.command });

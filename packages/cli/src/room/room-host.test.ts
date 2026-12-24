@@ -228,6 +228,77 @@ describe("RoomHost over the relay", () => {
     expect(room.participants().find((participant) => participant.id !== selfId)?.capabilities).toEqual(["viewer", "prompter"]);
   });
 
+  it("starts people it doesn't recognise as viewers once the host stopped someone from prompting, until that is undone", async () => {
+    const onWarning = vi.fn();
+    const { room, join } = await setUp({ onWarning });
+    const capabilities = async (client: Client) => { const { selfId } = await client.welcome; return room.participants().find((participant) => participant.id === selfId)?.capabilities; };
+    const friend = newRejoinIdentity(), mal = newRejoinIdentity();
+    const known = await join("Grace", undefined, undefined, { rejoin: friend });
+    const target = await join("Mal", undefined, undefined, { rejoin: mal });
+    const { selfId } = await target.welcome;
+    expect(room.newcomersView()).toBe(false);
+    expect(room.setParticipantCapabilities(selfId, ["viewer"]).warning).toMatch(/^Mal can't prompt any more\..*start as viewers.*\/allow-newcomers/);
+    // Taking another role away says it no second time.
+    expect(room.setParticipantCapabilities(selfId, [])).toEqual({});
+
+    // The same person under their own key, then under fresh ones.
+    for (const rejoin of [mal, newRejoinIdentity(), newRejoinIdentity()]) {
+      target.socket.terminate();
+      const back = await join("Mal", undefined, undefined, { rejoin });
+      expect(await capabilities(back)).not.toContain("prompter");
+      back.send({ type: "prompt.submit", promptId: "m", text: "Let me in" });
+      expect((await back.next("room.error")).message).toBe(roleRefusal("prompter"));
+      back.socket.terminate();
+      await vi.waitFor(() => expect(room.participants().filter((participant) => participant.name === "Mal")).toHaveLength(0));
+    }
+    expect(onWarning.mock.calls.filter(([text]) => /^Mal is new to this room and joined as a viewer.*\/grant Mal prompter/.test(text as string))).toHaveLength(2);
+
+    // Whoever the room recognises comes back as they were, and a viewer invite's guest is nothing to report.
+    known.socket.terminate();
+    expect(await capabilities(await join("Grace", undefined, undefined, { rejoin: friend }))).toEqual(["viewer", "prompter"]);
+    const reported = onWarning.mock.calls.length;
+    await join("Watcher", "viewer");
+    expect(onWarning.mock.calls).toHaveLength(reported);
+
+    // A restarted host keeps it.
+    expect(room.snapshot().demoted).toEqual([selfId]);
+    expect(room.allowNewcomers()).toEqual({ allowed: true });
+    expect(room.allowNewcomers()).toEqual({ allowed: false });
+    expect(room.snapshot()).not.toHaveProperty("demoted");
+    expect(await capabilities(await join("Newcomer"))).toEqual(["viewer", "prompter"]);
+  });
+
+  it("lets newcomers prompt again once the host gives the role back to whoever lost it", async () => {
+    const { room, join } = await setUp();
+    const { selfId } = await (await join("Mal")).welcome;
+    room.setParticipantCapabilities(selfId, ["viewer"]);
+    expect(room.newcomersView()).toBe(true);
+    room.setParticipantCapabilities(selfId, ["viewer", "prompter"]);
+    expect(room.newcomersView()).toBe(false);
+    // Someone who only ever viewed lost nothing.
+    const viewer = await (await join("Watcher", "viewer")).welcome;
+    expect(room.setParticipantCapabilities(viewer.selfId, [])).toEqual({});
+    expect(room.newcomersView()).toBe(false);
+  });
+
+  it("tells the host when a newcomer may be someone who used up their prompts, and only then", async () => {
+    const onWarning = vi.fn();
+    const { join } = await setUp({ promptLimit: 1, onWarning });
+    const mal = await join("Mal");
+    await join("Grace");
+    expect(onWarning).not.toHaveBeenCalled();
+    mal.send({ type: "prompt.submit", promptId: "m1", text: "One" });
+    await mal.next("room.usage", (message) => message.usage.length === 1);
+    // While they are here, a newcomer is someone else.
+    await join("Lin");
+    expect(onWarning).not.toHaveBeenCalled();
+    mal.socket.terminate();
+    const other = await join("Someone else");
+    await vi.waitFor(() => expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^Someone else is new to this room and has 1 prompt of their own\. If they are Mal, who left after 1 prompt.*\/revoke [0-9a-f-]{36} prompter/)));
+    other.send({ type: "prompt.submit", promptId: "o1", text: "Still theirs" });
+    await other.next("prompt.queued", (message) => message.prompt.promptId === "o1");
+  });
+
   it("replays the conversation to a late joiner, and only the gap to a reconnect", async () => {
     const { room, join } = await setUp();
     room.submitHostPrompt("Fix the parser");

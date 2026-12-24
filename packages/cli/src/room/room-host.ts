@@ -175,6 +175,8 @@ export interface RoomHostSnapshot {
   spendLimitUsd?: number | null;
   /** Git identities of queued prompts' authors, by prompt ID, so credit survives the author leaving. Absent from rooms saved before it. */
   promptAuthors?: Array<[string, GitAuthor]>;
+  /** Participant IDs of the people whose prompter role the host took away; see `RoomHost.newcomersView`. Absent when there are none. */
+  demoted?: string[];
 }
 
 /**
@@ -213,6 +215,9 @@ export interface QueueLimits { perParticipant: number; prompts: number; bytes: n
  * burst (`relayLimits.hostBytes`). One prompt (60,000 characters) always fits.
  */
 export const defaultQueueLimits: Readonly<QueueLimits> = Object.freeze({ perParticipant: 10, prompts: 50, bytes: 1024 * 1024 });
+
+/** People whose prompter role the host took away, by participant ID; one is enough to keep newcomers from prompting. */
+const maxDemoted = 512;
 
 /** The latest people named as having changed a queued prompt. */
 const maxPromptEditors = 8;
@@ -280,6 +285,8 @@ export class RoomHost {
   /** The older-client warning each reviewer last got, by participant ID, so a reconnect on the same client doesn't repeat it. */
   private readonly warnedReviewers = new Map<string, string>();
   private reviewer: ReviewerVerifier | undefined;
+  /** Whose prompter role the host took away, by participant ID; see `newcomersView`. */
+  private readonly demoted: Set<string>;
   /**
    * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
    * out cut, and whether it offered "Allow for this session" (only then may an accept carry that scope).
@@ -308,7 +315,8 @@ export class RoomHost {
     this.transcript = restore ? RoomTranscript.restore(restore.transcript, options.transcriptBytes) : new RoomTranscript(options.transcriptBytes);
     this.maxParticipants = Math.max(1, options.maxParticipants ?? 32);
     this.usage = new RoomUsage(options.promptLimit, restore, options.spendLimitUsd);
-    this.returning = new ReturningParticipants(restore?.returning);
+    this.returning = new ReturningParticipants(restore?.returning, { connected: (id) => this.findParticipant(id) !== undefined, prompted: (id) => this.usage.promptsRun(id) > 0 });
+    this.demoted = new Set(restore?.demoted);
     this.queueLimits = { ...defaultQueueLimits, ...options.queueLimits };
     if (restore) {
       // The saved queue is held to the same limits as live submissions.
@@ -349,6 +357,7 @@ export class RoomHost {
       queue: [...this.queue],
       ...this.usage.snapshot(),
       promptAuthors: [...this.promptAuthors].map(([promptId, author]) => [promptId, { ...author }]),
+      ...(this.demoted.size ? { demoted: [...this.demoted] } : {}),
     };
   }
 
@@ -683,17 +692,36 @@ export class RoomHost {
   }
 
   /**
+   * Whether people the room doesn't recognise start as viewers: since the host took the prompter role from someone here,
+   * who could otherwise rejoin with the same invite as someone new and have it back. Ends when nobody is without the role
+   * by the host's hand, or with `allowNewcomers`.
+   */
+  newcomersView(): boolean { return this.demoted.size > 0; }
+
+  /** Lets newcomers prompt again; false when they already could. */
+  allowNewcomers(): { allowed: boolean } {
+    const allowed = this.newcomersView();
+    this.demoted.clear();
+    if (allowed) this.options.onChange?.();
+    return { allowed };
+  }
+
+  /**
    * Set a connected participant's roles. Returns a warning for the host when
    * the change is not what it seems: someone who joined with the reviewer
    * invite and loses the role gets it back by rejoining with the invite, until
-   * the host replaces it (`setReviewerInvite`).
+   * the host replaces it (`setReviewerInvite`). It also says when newcomers
+   * start as viewers from now on; see `newcomersView`.
    */
   setParticipantCapabilities(participantId: string, capabilities: RoomParticipant["capabilities"]): { warning?: string } {
     const target = this.findParticipant(participantId);
     if (!target) throw new Error("Participant is no longer connected");
-    const hadReviewer = target.participant.capabilities.includes("reviewer");
+    const hadReviewer = target.participant.capabilities.includes("reviewer"), hadPrompter = target.participant.capabilities.includes("prompter");
     target.participant.capabilities = [...new Set(capabilities.filter((capability) => capability !== "host"))];
-    const hasReviewer = target.participant.capabilities.includes("reviewer");
+    const hasReviewer = target.participant.capabilities.includes("reviewer"), hasPrompter = target.participant.capabilities.includes("prompter");
+    const newcomersPrompted = !this.newcomersView();
+    if (hasPrompter) this.demoted.delete(participantId);
+    else if (hadPrompter && this.demoted.size < maxDemoted) this.demoted.add(participantId);
     if (!hadReviewer && hasReviewer) this.warnOlderReviewer(target.participant, target.connection.features);
     if (!hasReviewer) this.warnedReviewers.delete(participantId);
     // The connection may have been admitted without the invite role (after a revoke) while the person still holds the invite.
@@ -701,17 +729,42 @@ export class RoomHost {
     const rememberedInvite = this.returning.rolesChanged(participantId, target.participant.capabilities, hadReviewer && !hasReviewer);
     const invited = target.connection.reviewerByInvite === true || rememberedInvite;
     this.broadcast({ type: "participant.capabilities", participantId, capabilities: target.participant.capabilities });
-    if (hadReviewer && !hasReviewer && invited) {
-      return { warning: `${target.participant.name} joined with the reviewer invite and can become a reviewer again by rejoining with it. To stop that, replace the invite with /reviewer-invite new (multicode reviewer-invite --new) and give the new one to the reviewers you keep.` };
+    const { name } = target.participant, warnings: string[] = [];
+    // The invite proves itself under any key, so a newcomer who proves it isn't held to viewing either.
+    if (invited && ((hadReviewer && !hasReviewer) || (hadPrompter && !hasPrompter))) {
+      warnings.push(`${name} joined with the reviewer invite and can ${hadReviewer && !hasReviewer ? "become a reviewer" : "prompt"} again by rejoining with it. To stop that, replace the invite with /reviewer-invite new (multicode reviewer-invite --new) and give the new one to the reviewers you keep.`);
     }
-    return {};
+    if (newcomersPrompted && this.newcomersView()) {
+      warnings.push(`${name} can't prompt any more. They could rejoin as someone new, so from now on people this room doesn't recognise start as viewers: give each the prompter role yourself, or let newcomers prompt again with /allow-newcomers (multicode allow-newcomers, or MultiCode: Let Newcomers Prompt in VS Code).`);
+    }
+    return warnings.length ? { warning: warnings.join(" ") } : {};
   }
 
-  /** Make the host's own window a reviewer: the connection admitted under `rejoinKey`, which only that window holds. */
+  /** Give the host's own window every role: the connection admitted under `rejoinKey`, which only that window holds. */
   grantOwnWindow(rejoinKey: string): void {
     const own = [...this.connections.values()].find((connection): connection is Extract<Connection, { stage: "admitted" }> => connection.stage === "admitted" && connection.rejoinKey === rejoinKey);
     if (!own) throw new Error("This window isn't connected to the room");
-    if (!own.participant.capabilities.includes("reviewer")) this.setParticipantCapabilities(own.participant.id, [...own.participant.capabilities, "reviewer"]);
+    // The prompter role too: a window that reloads is a newcomer, who may start as a viewer.
+    if (!["prompter", "reviewer"].every((role) => own.participant.capabilities.some((capability) => capability === role))) this.setParticipantCapabilities(own.participant.id, [...own.participant.capabilities, "prompter", "reviewer"]);
+  }
+
+  /**
+   * Tells the host what a newcomer's join means for their earlier decisions, since anyone can come back as someone new:
+   * that they only view (see `newcomersView`), or that they start their own count of prompts while someone who used
+   * theirs is gone.
+   */
+  private noteNewcomer(participant: RoomParticipant, wantsToPrompt: boolean): void {
+    const { name, capabilities } = participant, limit = this.usage.promptLimit;
+    if (!wantsToPrompt || capabilities.includes("reviewer")) return;
+    const handle = /^[\p{L}\p{N}._-]+$/u.test(name) && this.participants().filter((other) => other.name === name).length === 1 ? name : participant.id;
+    if (!capabilities.includes("prompter")) {
+      this.options.onWarning?.(`${name} is new to this room and joined as a viewer, because you stopped someone from prompting. To let them prompt: /grant ${handle} prompter. To let every newcomer: /allow-newcomers.`);
+      return;
+    }
+    if (limit === null) return;
+    const gone = this.usage.prompters().find((other) => other.id !== this.host.id && !(other.id && (this.findParticipant(other.id) || this.isReviewer(other.id)))
+      && (other.prompts >= limit || other.name.toLocaleLowerCase() === name.toLocaleLowerCase()));
+    if (gone) this.options.onWarning?.(`${name} is new to this room and has ${limit === 1 ? "1 prompt" : `${limit} prompts`} of their own. If they are ${gone.name}, who left after ${gone.prompts === 1 ? "1 prompt" : `${gone.prompts} prompts`}, you can stop them with /revoke ${handle} prompter.`);
   }
 
   /**
@@ -860,7 +913,7 @@ export class RoomHost {
       this.options.transport.kick(conn, "Room participant limit reached", "removed"); // FROZEN: matched by deployed clients
       return;
     }
-    const { capabilities, reviewerByInvite } = admissionRoles(remembered, hello.requestedRole, accepted.reviewer === "verified");
+    const { capabilities, reviewerByInvite } = admissionRoles(remembered, hello.requestedRole, accepted.reviewer === "verified", this.newcomersView());
     const participant: RoomParticipant = {
       id: remembered?.id ?? randomUUID(),
       name: hello.name,
@@ -879,6 +932,7 @@ export class RoomHost {
     // Any reviewer, remembered ones included: a room resumed after the host updated may have them rejoin on an older client.
     if (capabilities.includes("reviewer")) this.warnOlderReviewer(participant, features, false);
     else this.warnedReviewers.delete(participant.id);
+    if (!remembered) this.noteNewcomer(participant, hello.requestedRole !== "viewer");
     this.options.transport.send(conn, this.session.accepted(channel));
     this.welcome(conn, {
       type: "room.welcome",

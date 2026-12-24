@@ -42,6 +42,7 @@ export const roomCommands = {
   revoke: { role: "host" },
   "revoke-grants": { role: "host" },
   "resume-queue": { role: "host" },
+  "allow-newcomers": { role: "host" },
   "viewer-invite": { role: "host" },
   "reviewer-invite": { role: "host" },
   share: { role: "host" },

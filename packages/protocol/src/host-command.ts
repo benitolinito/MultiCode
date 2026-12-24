@@ -110,6 +110,8 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("revoke-grants") }),
   /** Start queued prompts again after the queue paused for a usage limit. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("resume-queue") }),
+  /** Let people the room doesn't recognise prompt again, after the host stopped someone from prompting. Hosts before it answer `unsupportedHostCommand`. */
+  z.object({ type: z.literal("allow-newcomers") }),
   /**
    * Hand the room to another participant, resolved by exact id, then exact name. `conversation` has no default: the
    * host picks the full transcript (everything the agent read on this machine) or a summary every time.
@@ -195,6 +197,8 @@ export interface HostCommandResults {
   "revoke-grants": { revoked: number };
   /** `reason`: why nothing resumed (the queue wasn't paused, or the agent has stopped). */
   "resume-queue": { resumed: boolean; reason?: string };
+  /** `allowed`: false when newcomers could already prompt. */
+  "allow-newcomers": { allowed: boolean };
   /** The offer went out; how it ends is told in the room. */
   /** `participantId`: whom, as names are labels anyone can choose; older hosts don't say. */
   transfer: { offered: true; participant: string; participantId?: string };
