@@ -15,6 +15,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, open: (...args: Parameters<typeof actual.open>) => { fsSpy.opened.push(String(args[0])); return actual.open(...args); } };
 });
 
+const gitSpy = vi.hoisted(() => ({ beforeDiff: undefined as (() => Promise<unknown>) | undefined }));
+vi.mock("@multicode/workspace", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@multicode/workspace")>();
+  return { ...actual, gitRaw: async (...args: Parameters<typeof actual.gitRaw>) => {
+    if (args[1].includes("--unified=3")) await gitSpy.beforeDiff?.();
+    return actual.gitRaw(...args);
+  } };
+});
+
 const run = promisify(execFile);
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -312,6 +321,28 @@ describe("readWorkspaceDiff", () => {
     const withheld = await readWorkspaceDiff(root, "r2");
     expect(withheld.text).toBe("Status:\n(clean)");
     expect(withheld.files).toEqual([]);
+  });
+
+  it("diffs only what the status allowed, even if a secret is staged in between", async () => {
+    const root = await repository({ "a.txt": "one\n" });
+    await writeFile(path.join(root, "a.txt"), "two\n");
+    await writeFile(path.join(root, ".env"), "SECRET=1\n");
+    gitSpy.beforeDiff = () => run("git", ["add", ".env"], { cwd: root });
+    try {
+      const diff = await readWorkspaceDiff(root, "r1");
+      expect(diff.text).toContain("+two");
+      expect(diff.text).not.toMatch(/SECRET|\.env/);
+    } finally { gitSpy.beforeDiff = undefined; }
+  });
+
+  it("says the diff is cut when there are more changed files than a command line can name", async () => {
+    const names = Array.from({ length: 200 }, (_, index) => `${"long-name-".repeat(15)}${index}.txt`);
+    const root = await repository(Object.fromEntries(names.map((name) => [name, "one\n"])));
+    for (const name of names) await writeFile(path.join(root, name), "two\n");
+    const diff = await readWorkspaceDiff(root, "r1");
+    expect(diff.truncated).toBe(true);
+    expect(diff.text).toContain("+two");
+    expect(diff.files).toHaveLength(64);
   });
 
   it("lists the commits a turn made, not older ones it pulled in, and none when it made none", async () => {

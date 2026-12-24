@@ -66,8 +66,11 @@ async function untrackedFileSummary(cwd: string, file: string, budget: { bytes: 
 }
 
 const noConsent: EgressConsent = { sharedSensitive: new Set() };
-/** Command-line room for the paths a filtered preview diff names; the text is cut at 96 000 characters anyway. */
-const maxPathspecBytes = 128 * 1024;
+/**
+ * Command-line room for the paths a preview's diff names: Windows allows 32 767 characters in all. Each path is in the
+ * diff's text about four times, and that is cut at 96 KB, so more would hardly show. Three more a path: its space and quotes.
+ */
+const maxPathspecBytes = 24 * 1024;
 
 interface StatusEntry { code: string; path: string; from?: string }
 
@@ -97,6 +100,7 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
   const maxBytes = 96 * 1024;
   let combined: string;
   let files: WorkspaceDiffFile[] = [];
+  let cut = false;
   try {
     // Status and diff against the working tree hash changed files through their clean filters: the filters come from
     // HEAD's .gitattributes, so one the agent wrote cannot choose which of the host's filter programs run.
@@ -109,26 +113,22 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
     const isTracked = (entry: StatusEntry) => entry.code !== "??" && entry.code !== "!!";
     const withheld = new Set<string>();
     const kept: StatusEntry[] = [];
-    let trackedWithheld = false;
     for (const entry of parseStatus(status)) {
       if (allowed(entry.path) && (entry.from === undefined || allowed(entry.from))) { kept.push(entry); continue; }
-      trackedWithheld ||= isTracked(entry);
       for (const file of [entry.path, entry.from]) if (file !== undefined) withheld.add(file);
     }
-    let diffPaths: string[] | undefined;
-    if (trackedWithheld) {
-      diffPaths = [];
-      let bytes = 0;
-      for (const file of kept.filter(isTracked).flatMap((entry) => entry.from === undefined ? [entry.path] : [entry.path, entry.from])) {
-        bytes += Buffer.byteLength(file) + 1;
-        if (bytes > maxPathspecBytes) break;
-        diffPaths.push(file);
-      }
+    // Only the kept tracked paths are ever diffed, so a secret `git add`-ed before or since the status never reaches the text.
+    const diffPaths: string[] = [];
+    let pathBytes = 0;
+    for (const { path: file, from } of kept.filter(isTracked)) {
+      const names = from === undefined ? [file] : [file, from];
+      pathBytes += names.reduce((bytes, name) => bytes + Buffer.byteLength(name) + 3, 0);
+      if (pathBytes > maxPathspecBytes) { cut = true; break; }
+      diffPaths.push(...names);
     }
-    // Only the kept tracked paths are diffed when anything is withheld, so a `git add`-ed secret never reaches the text.
-    const diff = diffPaths?.length === 0
-      ? ""
-      : await gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", ...(diffPaths ? ["--literal-pathspecs"] : []), ...gitDiffArgs(["--unified=3", "HEAD", "--", ...(diffPaths ?? [])])]);
+    const diff = diffPaths.length
+      ? await gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", "--literal-pathspecs", ...gitDiffArgs(["--unified=3", "HEAD", "--", ...diffPaths])])
+      : "";
     const statusText = kept.map((entry) => `${entry.code} ${entry.from === undefined ? "" : `${shownPath(entry.from)} -> `}${shownPath(entry.path)}`).join("\n");
     combined = [`Status:\n${statusText || "(clean)"}`, diff.trim()].filter(Boolean).join("\n\n");
     files = parseWorkspaceNumstat(numstat).filter((file) => file.path.length <= 2_048 && allowed(file.path) && !withheld.has(file.path)).slice(0, 64);
@@ -146,7 +146,7 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
   return {
     revision,
     text: truncateUtf8(combined, maxBytes),
-    truncated: Buffer.byteLength(combined) > maxBytes,
+    truncated: cut || Buffer.byteLength(combined) > maxBytes,
     createdAt: new Date().toISOString(),
     additions,
     deletions,

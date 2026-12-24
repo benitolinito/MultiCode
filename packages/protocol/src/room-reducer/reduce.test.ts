@@ -474,6 +474,7 @@ describe("reduceRoom family 4: plan, undo target, workspace actions and diffs", 
     // Nothing to restore: only the conversation went back.
     const conversationOnly = agentEvent({ type: "workspace.action.applied", action: "undo-turn", actorName: "Grace", turnId: "t1", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1"] } });
     expect(run([[conversationOnly]], view).view.forgottenTurnIds).toEqual(["t2", "t3", "t1"]);
+    expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", paths: ["a.ts"], skipped: [], withheld: 2 })).toBe("Grace undid the last turn, restoring 1 file; left 2 files that can hold secrets as they are");
     expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", turnIds: ["t3"], paths: ["a.ts"], skipped: [], conversation: { turnIds: ["t2", "t3"] } })).toBe("Grace rewound the conversation by 2 turns, restoring 1 file; the agent no longer remembers them");
     expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", turnIds: [], paths: [], skipped: [], conversation: { turnIds: ["t1"] } })).toBe("Grace rewound the conversation by 1 turn; the agent no longer remembers it");
     expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", turnIds: ["t2", "t1"], paths: ["a.ts"], skipped: [], conversationKept: "this Codex can't rewind its conversation" })).toBe("Grace rewound 2 turns, restoring 1 file; the agent's conversation was kept: this Codex can't rewind its conversation");

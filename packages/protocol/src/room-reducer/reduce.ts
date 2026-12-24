@@ -386,11 +386,12 @@ export const undoAuthor = (view: RoomView, turnId: string): string | undefined =
 /** What an applied workspace action did, without who did it. */
 export function workspaceActionSummary(event: WorkspaceActionSummaryInput): string {
   const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
-  const kept = event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : "";
+  const kept = (event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : "")
+    + (event.withheld ? `; left ${files(event.withheld)} that can hold secrets as ${event.withheld === 1 ? "it is" : "they are"}` : "");
   const forgotten = event.conversation?.turnIds.length ?? 0;
   if (event.action === "undo-turn" && forgotten) {
     const turns = forgotten === 1 ? "1 turn" : `${forgotten} turns`;
-    return `rewound the conversation by ${turns}${event.paths.length || event.skipped.length ? `, restoring ${files(event.paths.length)}${kept}` : ""}; the agent no longer remembers ${forgotten === 1 ? "it" : "them"}`;
+    return `rewound the conversation by ${turns}${event.paths.length || event.skipped.length || event.withheld ? `, restoring ${files(event.paths.length)}${kept}` : ""}; the agent no longer remembers ${forgotten === 1 ? "it" : "them"}`;
   }
   const conversationKept = event.conversationKept ? `; the agent's conversation was kept: ${event.conversationKept}` : "";
   if (event.action === "undo-turn" && event.conversationKept && !event.paths.length && !event.skipped.length) return `tried to rewind the conversation, but the agent's conversation was kept: ${event.conversationKept}`;
@@ -402,7 +403,7 @@ export function workspaceActionSummary(event: WorkspaceActionSummaryInput): stri
 }
 /** One line for an applied workspace action, as both clients show it. */
 export const workspaceActionText = (event: WorkspaceActionSummaryInput & { actorName: string }): string => `${event.actorName} ${workspaceActionSummary(event)}`;
-type WorkspaceActionSummaryInput = { action: string; paths: string[]; skipped: string[]; turnIds?: string[]; hunk?: true; conversation?: { turnIds: string[] }; conversationKept?: string };
+type WorkspaceActionSummaryInput = { action: string; paths: string[]; skipped: string[]; withheld?: number; turnIds?: string[]; hunk?: true; conversation?: { turnIds: string[] }; conversationKept?: string };
 /** Count changed lines per file from a unified diff, for hosts that send no per-file totals. */
 export function filesFromPatch(text: string): WorkspaceDiffFile[] {
   const files: WorkspaceDiffFile[] = [];

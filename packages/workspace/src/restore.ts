@@ -113,6 +113,10 @@ export async function discardFileChanges(cwd: string, file: string): Promise<voi
   const indexed = await gitRaw(repository.root, ["--literal-pathspecs", "ls-files", "-z", "--full-name", "--", relative]);
   const exists = await lstat(path.join(repository.root, ...relative.split("/"))).then(() => true, () => false);
   if (!indexed && !exists) throw new Error(`Not changing ${relative}: there is no such file.`);
+  // An ignored file (a local database, say) is no change the room can see, and neither git nor an undo could bring it back.
+  if (!indexed && !await gitRaw(repository.root, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--full-name", "--", relative])) {
+    throw new Error(`Not changing ${relative}: git ignores it, so it isn't one of the changes here.`);
+  }
   await git(repository.root, ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--", relative]);
   await unlink(path.join(repository.root, ...relative.split("/"))).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;

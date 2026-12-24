@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { AgentPolicy, openedTarget, resolveRealTarget } from "@multicode/agent-adapters";
 import {
@@ -16,6 +16,11 @@ import { mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceActio
 import { safeRoomFile } from "./room-workspace.js";
 
 const noConsent: EgressConsent = { sharedSensitive: new Set() };
+/**
+ * Whether an undo may change a file and name it to the room: the rule for one file a member picks, and the preview's,
+ * which keeps back the name of a changed credential file too. The host may have saved a secret there while the turn ran.
+ */
+const undoable = (file: string): boolean => mayLeaveHost("workspace-action", file, noConsent) && mayLeaveHost("preview", file, noConsent);
 
 /**
  * Resolve a workspace-relative path for a room member's request through the
@@ -49,7 +54,7 @@ export class PartialRewindError extends Error {
 export interface TurnRecord {
   before: string;
   after?: string;
-  /** Whether the turn changed any files; only those can be undone. */
+  /** Whether the turn changed any files an undo may change; only such a turn can be undone. */
   changed?: boolean;
   undone?: boolean;
   /** Who prompted it. */
@@ -159,7 +164,7 @@ export class TurnHistory {
     const after = await this.capture().catch(() => undefined);
     if (after) {
       record.after = after;
-      record.changed = (await changedPathsBetween(this.cwd, record.before, after).catch(() => [])).length > 0;
+      record.changed = (await changedPathsBetween(this.cwd, record.before, after).catch(() => [])).some(undoable);
     }
     if (!this.completed.includes(turnId)) this.completed.push(turnId);
     while (this.completed.length > maxRememberedTurns) this.completed.shift();
@@ -190,9 +195,9 @@ export class TurnHistory {
     if (!record?.after) throw new Error("This turn can't be undone: the host has no snapshot of it.");
     if (record.undone) throw new Error("This turn was already undone.");
     if (turnId !== this.undoTarget()?.turnId) throw new Error("Undo turns in order, newest first.");
-    const { restored, skipped } = await this.revertTurn(record);
-    if (!restored.length && !skipped.length) throw new Error("This turn didn't change any files.");
-    return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId, paths: restored, skipped };
+    const { restored, skipped, withheld } = await this.revertTurn(record);
+    if (!restored.length && !skipped.length && !withheld.length) throw new Error("This turn didn't change any files.");
+    return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId, paths: restored, skipped, ...(withheld.length ? { withheld: withheld.length } : {}) };
   }
 
   /**
@@ -216,14 +221,15 @@ export class TurnHistory {
     if (pending.some((id) => !this.turns.get(id)?.after)) throw new Error("The host can't rewind past a turn it has no snapshot of.");
     const restored = new Set<string>();
     const skipped = new Set<string>();
+    const withheld = new Set<string>();
     const done: string[] = [];
     const event = (): WorkspaceActionAppliedEvent => {
       // A file an earlier undo skipped may be restored by an older turn's undo: it counts as restored.
       for (const file of restored) skipped.delete(file);
-      return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId: done.at(-1) as string, turnIds: [...done], paths: [...restored], skipped: [...skipped] };
+      return { type: "workspace.action.applied", action: "undo-turn", actorName, turnId: done.at(-1) as string, turnIds: [...done], paths: [...restored], skipped: [...skipped], ...(withheld.size ? { withheld: withheld.size } : {}) };
     };
     for (const id of pending) {
-      let result: { restored: string[]; skipped: string[] };
+      let result: Awaited<ReturnType<TurnHistory["revertTurn"]>>;
       try {
         result = await this.revertTurn(this.turns.get(id) as TurnRecord);
       } catch (error) {
@@ -233,6 +239,7 @@ export class TurnHistory {
       done.push(id);
       for (const file of result.restored) restored.add(file);
       for (const file of result.skipped) skipped.add(file);
+      for (const file of result.withheld) withheld.add(file);
     }
     return { ...event(), turnId };
   }
@@ -243,10 +250,11 @@ export class TurnHistory {
     return start < 0 ? [] : this.completed.slice(start);
   }
 
-  /** Put back the files `record`'s turn changed, except those changed since, and mark it undone. */
-  private async revertTurn(record: TurnRecord): Promise<{ restored: string[]; skipped: string[] }> {
-    const changed = await changedPathsBetween(this.cwd, record.before, record.after as string);
-    if (!changed.length) return { restored: [], skipped: [] };
+  /** Put back the files `record`'s turn changed, except those changed since and those that aren't `undoable`, and mark it undone. */
+  private async revertTurn(record: TurnRecord): Promise<{ restored: string[]; skipped: string[]; withheld: string[] }> {
+    const files = await changedPathsBetween(this.cwd, record.before, record.after as string);
+    const changed = files.filter(undoable), withheld = files.filter((file) => !undoable(file));
+    if (!changed.length) { record.undone ||= withheld.length > 0; return { restored: [], skipped: [], withheld }; }
     // Leave alone any file someone edited after the turn ended.
     const current = await this.capture();
     const [afterEntries, currentEntries] = await Promise.all([treeEntries(this.cwd, record.after as string, changed), treeEntries(this.cwd, current, changed)]);
@@ -254,13 +262,64 @@ export class TurnHistory {
     const skipped = changed.filter((file) => afterEntries.get(file) !== currentEntries.get(file));
     await restoreWorkspacePaths(this.cwd, record.before, restored);
     record.undone = true;
-    return { restored, skipped };
+    return { restored, skipped, withheld };
   }
 }
 
 const maxMentionedFiles = 8;
 const maxMentionBytes = 100 * 1024;
 const maxTotalMentionBytes = 400 * 1024;
+/** How far into a file a line range is looked for, so a mention of a huge log doesn't hold up the room. */
+const maxMentionScanBytes = 64 * 1024 * 1024;
+const mentionChunkBytes = 64 * 1024;
+
+/** Up to `limit` bytes from the start of the file, however large it has grown since its size was read. */
+async function readStart(handle: FileHandle, limit: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(limit);
+  let length = 0;
+  while (length < limit) {
+    const { bytesRead } = await handle.read(buffer, length, limit - length, length);
+    if (!bytesRead) break;
+    length += bytesRead;
+  }
+  return buffer.subarray(0, length);
+}
+
+/** Lines `from` to `to` (or the last one) of the file, read a chunk at a time and never past them; or why they can't be attached. */
+async function readLines(handle: FileHandle, from: number, to: number): Promise<{ contents: Buffer; from: number; to: number } | { refused: string }> {
+  const tooLarge = { refused: `larger than ${maxMentionBytes / 1024} KB; mention a shorter line range` };
+  const chunk = Buffer.alloc(mentionChunkBytes);
+  const kept: Buffer[] = [];
+  let line = 1, keptBytes = 0, position = 0, last: number | undefined;
+  while (line <= to) {
+    if (position >= maxMentionScanBytes) return { refused: `past the first ${maxMentionScanBytes / 1024 / 1024} MB of the file` };
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+    if (!bytesRead) break;
+    const bytes = chunk.subarray(0, bytesRead);
+    if (bytes.includes(0)) return { refused: "not a text file" };
+    for (let start = 0; start < bytes.length && line <= to;) {
+      const newline = bytes.indexOf(0x0a, start), end = newline < 0 ? bytes.length : newline + 1;
+      if (line >= from) {
+        keptBytes += end - start;
+        // The last line's own newline is not attached.
+        if (keptBytes > maxMentionBytes + 1) return tooLarge;
+        kept.push(Buffer.from(bytes.subarray(start, end)));
+      }
+      if (newline >= 0) line += 1;
+      start = end;
+    }
+    last = bytes[bytes.length - 1];
+    position += bytesRead;
+  }
+  if (line <= to) {
+    // The file ended first. A newline at the end closes its last line rather than starting another.
+    const lines = position && last === 0x0a ? line - 1 : line;
+    if (lines < from) return { refused: `the file has ${lines === 1 ? "1 line" : `${lines} lines`}` };
+    to = lines;
+  }
+  const contents = Buffer.concat(kept);
+  return { contents: contents.at(-1) === 0x0a ? contents.subarray(0, -1) : contents, from, to };
+}
 
 /**
  * Attach the contents of files mentioned as `@path` so the agent sees exactly
@@ -314,26 +373,24 @@ export async function expandFileMentionsWithReport(cwd: string, text: string, po
       // something writes to it. The check below then turns down anything but a regular file.
       const handle = await open(resolved.target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       let contents: Buffer;
+      let lines = "";
       try {
         if (!await openedTarget(handle, resolved.target)) { skip(mention, "it changed while it was being read"); continue; }
         const info = await handle.stat();
         if (!info.isFile()) { if (mention.pathLike) skip(mention, info.isDirectory() ? "a folder, not a file" : "not a regular file"); continue; }
         if (mention.from === undefined && info.size > maxMentionBytes) { skip(mention, `larger than ${maxMentionBytes / 1024} KB; mention a line range, such as #L1-200`); continue; }
-        contents = await handle.readFile();
+        if (mention.from === undefined || mention.to === undefined) contents = await readStart(handle, maxMentionBytes + 1);
+        else {
+          const read = await readLines(handle, Math.max(1, mention.from), mention.to);
+          if ("refused" in read) { skip(mention, read.refused); continue; }
+          contents = read.contents;
+          lines = ` lines="${read.from}-${read.to}"`;
+        }
       } finally {
         await handle.close();
       }
       if (contents.includes(0)) { skip(mention, "not a text file"); continue; }
-      let decoded = new TextDecoder("utf-8", { fatal: true }).decode(contents);
-      let lines = "";
-      if (mention.from !== undefined && mention.to !== undefined) {
-        const all = (decoded.endsWith("\n") ? decoded.slice(0, -1) : decoded).split("\n");
-        const from = Math.max(1, mention.from);
-        const to = Math.min(all.length, mention.to);
-        if (from > to) { skip(mention, `the file has ${all.length === 1 ? "1 line" : `${all.length} lines`}`); continue; }
-        decoded = all.slice(from - 1, to).join("\n");
-        lines = ` lines="${from}-${to}"`;
-      }
+      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(contents);
       const bytes = Buffer.byteLength(decoded);
       if (bytes > maxMentionBytes) { skip(mention, `larger than ${maxMentionBytes / 1024} KB; mention a shorter line range`); continue; }
       if (total + bytes > maxTotalMentionBytes) { skip(mention, `attachments are limited to ${maxTotalMentionBytes / 1024} KB a prompt`); continue; }

@@ -96,7 +96,7 @@ export const agentEventGuards: Partial<Record<AgentEvent["type"], z.ZodType>> = 
     "input.requested": z.looseObject({ requestId: text, questions: z.array(z.looseObject({ id: text, question: text, options: z.array(z.unknown()) })) }),
     "input.answered": z.looseObject({ answers: z.looseObject({}) }),
     "agent.status": z.looseObject({ kind: text, text }),
-    "workspace.action.applied": z.looseObject({ actorName: text, paths: strings, skipped: strings, turnIds: strings.optional(), hunk: z.literal(true).optional(), conversation: z.looseObject({ turnIds: strings }).optional(), conversationKept: text.optional() }),
+    "workspace.action.applied": z.looseObject({ actorName: text, paths: strings, skipped: strings, withheld: z.number().optional(), turnIds: strings.optional(), hunk: z.literal(true).optional(), conversation: z.looseObject({ turnIds: strings }).optional(), conversationKept: text.optional() }),
   };
 })();
 

@@ -300,6 +300,8 @@ export interface WorkspaceActionAppliedEvent {
   paths: string[];
   /** Files an undo left alone because someone changed them after the turn. */
   skipped: string[];
+  /** How many files that can hold secrets an undo left alone, whose names the room isn't told. Hosts before it undid them too. */
+  withheld?: number;
   /** A rewind that took the agent's conversation back too: the turns the agent no longer remembers, oldest first. */
   conversation?: { turnIds: string[] };
   /** A rewind asked to take the conversation back, but the agent kept it: why, for the room. */
