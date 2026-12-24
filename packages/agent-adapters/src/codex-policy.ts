@@ -28,16 +28,25 @@ export function codexApprovalPolicy(mode: AgentPermissionMode): "on-request" | "
   return mode === "sandboxed" ? "on-request" : "untrusted";
 }
 
-/** The workspace sandbox an older Codex leaves out of its thread response. */
-export const defaultWorkspaceSandbox: SandboxPolicy = { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+/** The workspace sandbox a room runs in without MultiCode's profile: what the policy statement tells the room, whatever the host's config says. */
+const workspaceSandbox: SandboxPolicy = { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+/**
+ * The same for a thread's `config`: asked for `workspace-write` alone, Codex fills in the host's own
+ * `[sandbox_workspace_write]` settings, which can turn the network on and add folders to write in.
+ */
+export const workspaceSandboxConfig = { sandbox_workspace_write: { network_access: false, writable_roots: [], exclude_tmpdir_env_var: false, exclude_slash_tmp: false } };
+
+/** Whether the sandbox a thread reports lets commands do more than workspaceSandbox: a Codex that did not take workspaceSandboxConfig. */
+export function widerThanWorkspace(sandbox: JsonObject | undefined): boolean {
+  return sandbox?.networkAccess === true || (Array.isArray(sandbox?.writableRoots) && sandbox.writableRoots.length > 0);
+}
+
 const readOnlySandbox: SandboxPolicy = { type: "readOnly", networkAccess: false };
 
 /** What the turn policy for a mode depends on besides the mode. */
 export interface CodexPolicyContext {
   /** Threads run under MultiCode's permission profile, which replaces the sandbox setting. */
   profileActive: boolean;
-  /** The workspace sandbox the thread reported (without the profile). */
-  workspaceSandbox: SandboxPolicy;
   /** Codex lists a `plan` collaboration mode (collaborationMode/list). */
   supportsPlanMode: boolean;
   /** The model and effort a collaboration mode must name; without a model none is sent. */
@@ -62,7 +71,7 @@ export function codexTurnPolicy(mode: AgentPermissionMode, context: CodexPolicyC
   return {
     approvalPolicy: codexApprovalPolicy(mode),
     approvalsReviewer: "user",
-    ...(context.profileActive ? { permissions: codexRoomProfileId } : { sandboxPolicy: plan ? readOnlySandbox : context.workspaceSandbox }),
+    ...(context.profileActive ? { permissions: codexRoomProfileId } : { sandboxPolicy: plan ? readOnlySandbox : workspaceSandbox }),
     ...(context.supportsPlanMode && context.model
       ? { collaborationMode: { mode: plan ? "plan" : "default", settings: { model: context.model, reasoning_effort: context.effort ?? null, developer_instructions: null } } }
       : {}),

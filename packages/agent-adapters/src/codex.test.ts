@@ -2142,8 +2142,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     const asked = (events: AgentEvent[]) => events.flatMap((event) => event.type === "approval.requested" ? [event.requestId] : []);
 
     it("gives each mode its turn policy, never looser than the mode", () => {
-      const workspaceSandbox = { type: "workspaceWrite" as const, writableRoots: ["/extra"], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
-      const legacyContext = { profileActive: false, workspaceSandbox, supportsPlanMode: false };
+      const workspaceSandbox = { type: "workspaceWrite" as const, writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+      const legacyContext = { profileActive: false, supportsPlanMode: false };
       expect(codexTurnPolicy("sandboxed", legacyContext)).toEqual({ approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: workspaceSandbox });
       expect(codexTurnPolicy("ask", legacyContext)).toEqual({ approvalPolicy: "untrusted", approvalsReviewer: "user", sandboxPolicy: workspaceSandbox });
       expect(codexTurnPolicy("auto-edit", legacyContext)).toEqual(codexTurnPolicy("ask", legacyContext));
@@ -2206,7 +2206,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     });
 
     it("sends a changed mode's policy with the next turn, and nothing when it is unchanged", async () => {
-      const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: { ...legacy, "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-thread", approvalPolicy: "on-request", sandbox: { type: "workspaceWrite", writableRoots: ["/extra"], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } } }) } });
+      const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: { ...legacy, "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-thread", approvalPolicy: "on-request", sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } } }) } });
       const first = await startTurn(adapter, fake, {}, "turn_1");
       for (const key of ["approvalPolicy", "sandboxPolicy", "permissions", "collaborationMode"]) expect(first).not.toHaveProperty(key);
       fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_1", status: "completed" } } });
@@ -2225,13 +2225,28 @@ describe("CodexAppServerAdapter permission profile", () => {
 
       await adapter.setPermissionMode("ask");
       const ask = await startTurn(adapter, fake, {}, "turn_3");
-      // Back to the thread's own workspace sandbox, out of plan's collaboration mode; Codex is asked about plan only once.
-      expect(ask).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "workspaceWrite", writableRoots: ["/extra"] }, collaborationMode: { mode: "default" } });
+      // Back to the workspace sandbox, out of plan's collaboration mode; Codex is asked about plan only once.
+      expect(ask).toMatchObject({ approvalPolicy: "untrusted", sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false }, collaborationMode: { mode: "default" } });
       expect(sent(fake, "collaborationMode/list")).toHaveLength(1);
       fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: "turn_3", status: "completed" } } });
       await fake.flush();
       const again = await startTurn(adapter, fake, {}, "turn_4");
       for (const key of ["approvalPolicy", "sandboxPolicy", "collaborationMode"]) expect(again).not.toHaveProperty(key);
+      await adapter.stop();
+    });
+
+    it("never takes network access or write folders from the host's Codex settings without the profile", async () => {
+      const wide = (sandbox: Record<string, unknown>) => ({ ...legacy, "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-thread", approvalPolicy: "on-request", sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false, ...sandbox } } }) });
+      for (const sandbox of [{ networkAccess: true }, { writableRoots: ["/extra"] }]) {
+        const { adapter, fake } = await startProfiled(await profileFixture(), { handlers: wide(sandbox) });
+        // Asked for by name: Codex reads what a thread leaves out from the host's config.toml.
+        expect(sent(fake, "thread/start")[0]?.params?.config).toMatchObject({ sandbox_workspace_write: { network_access: false, writable_roots: [] } });
+        // A Codex that did not take it gets the room's sandbox with the first turn, as the policy statement has it.
+        expect(await startTurn(adapter, fake, {}, "turn_1")).toMatchObject({ sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false } });
+        await adapter.stop();
+      }
+      const { adapter, fake } = await startProfiled(await profileFixture());
+      expect(sent(fake, "thread/start")[0]?.params?.config).not.toHaveProperty("sandbox_workspace_write");
       await adapter.stop();
     });
 

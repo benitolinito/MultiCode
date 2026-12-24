@@ -23,7 +23,7 @@ import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
-import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, defaultWorkspaceSandbox, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice } from "./codex-policy.js";
+import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
 import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
@@ -53,7 +53,6 @@ import type {
 import type { InitializeCapabilities } from "./generated/codex/InitializeCapabilities.js";
 import type { ReasoningEffort } from "./generated/codex/ReasoningEffort.js";
 import type { GrantedPermissionProfile } from "./generated/codex/v2/GrantedPermissionProfile.js";
-import type { SandboxPolicy } from "./generated/codex/v2/SandboxPolicy.js";
 import type { ToolRequestUserInputParams } from "./generated/codex/v2/ToolRequestUserInputParams.js";
 import type { ToolRequestUserInputQuestion } from "./generated/codex/v2/ToolRequestUserInputQuestion.js";
 import type { ToolRequestUserInputResponse } from "./generated/codex/v2/ToolRequestUserInputResponse.js";
@@ -388,8 +387,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Each patch's files, for its steps and its approval. */
   private readonly normalization = createCodexNormalizationState();
   private permissionMode: AgentPermissionMode;
-  /** The thread's workspace sandbox, sent back when a mode leaves plan without the profile. */
-  private workspaceSandbox: SandboxPolicy = defaultWorkspaceSandbox;
   /** The model Codex chose for the thread, for collaboration modes when the room named none. */
   private threadModel: string | undefined;
   /** Whether Codex lists a plan collaboration mode; asked once, the first time plan needs it. */
@@ -926,7 +923,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       approvalPolicy: codexApprovalPolicy(mode),
       approvalsReviewer: "user",
       ...(this.profileActive ? { permissions: codexRoomProfileId } : { sandbox: mode === "plan" ? "read-only" : "workspace-write" }),
-      config: roomConfig,
+      config: this.profileActive ? roomConfig : { ...roomConfig, ...workspaceSandboxConfig },
     }) as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
     const resume = (threadId: string) => this.request("thread/resume", {
       threadId,
@@ -973,10 +970,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const refused = refusedThreadPolicy(result, codexApprovalPolicy(mode), this.profileActive && applied(result));
     if (refused) throw new Error(refused);
     if (resumed) await this.disableThreadMemories(threadId);
-    const sandbox = object(result.sandbox);
-    if (sandbox?.type === "workspaceWrite") this.workspaceSandbox = sandbox as SandboxPolicy;
     this.threadModel = string(result.model) ?? string(thread?.model);
     this.applied = { ...this.policyState(mode), collaboration: string(object(result.collaborationMode)?.mode) };
+    // Never what the room was told: the first turn then sends the room's own sandbox, which Codex keeps.
+    if (!this.profileActive && widerThanWorkspace(object(result.sandbox))) this.applied.key = "";
 
     this.threadId = threadId;
     this.sharedMcpServers = [...new Set(sharing)];
@@ -1100,7 +1097,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** The policy Codex holds after a turn starts in `mode`, without its collaboration mode. */
   private policyState(mode: AgentPermissionMode): Omit<CodexAdapterPolicyState, "collaboration"> {
-    const policy = codexTurnPolicy(mode, { profileActive: this.profileActive, workspaceSandbox: this.workspaceSandbox, supportsPlanMode: false });
+    const policy = codexTurnPolicy(mode, { profileActive: this.profileActive, supportsPlanMode: false });
     return { key: JSON.stringify(policy), approval: codexApprovalPolicy(mode) };
   }
 
@@ -1118,7 +1115,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     const { collaborationMode, ...policy } = codexTurnPolicy(mode, {
       profileActive: this.profileActive,
-      workspaceSandbox: this.workspaceSandbox,
       supportsPlanMode: collaborate && this.supportsPlanMode === true,
       model: prompt.model ?? this.config.model ?? this.threadModel,
       effort: prompt.effort ?? this.config.effort,
