@@ -1,10 +1,11 @@
-import { realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { gitRaw } from "./git.js";
 
 /*
- * Inputs for the agent policy that only git knows. Both functions are plain
+ * Inputs for the agent policy that only git knows. All of them are plain
  * reads: `git config` and `git rev-parse` run no hooks and no fsmonitor.
  */
 
@@ -24,7 +25,9 @@ async function toplevel(root: string): Promise<string> {
 }
 
 /**
- * Workspace files that the repository's local git config pulls in: files
+ * Workspace files that git's config pulls in, the host's own global and system
+ * config as well as the repository's (a dotfiles repository, or a global
+ * `core.hooksPath` of `.githooks`, which names a folder in every repository): files
  * named by `include.path` or `includeIf.*.path` (and any file git reports as
  * the origin of an included setting), and a `core.hooksPath` directory. An
  * agent that changes them changes what the host's next git command runs.
@@ -36,7 +39,7 @@ async function toplevel(root: string): Promise<string> {
  */
 export async function repositoryControlFiles(root: string): Promise<string[]> {
   const top = await toplevel(root);
-  const output = await gitRaw(top, ["config", "--local", "--list", "--show-origin", "--includes", "-z"]);
+  const output = await gitRaw(top, ["config", "--list", "--show-origin", "--includes", "-z"]);
   const fields = output.split("\0");
   const found = new Set<string>();
   const consider = (target: string) => {
@@ -58,6 +61,24 @@ export async function repositoryControlFiles(root: string): Promise<string[]> {
     else if (key === "core.hookspath") consider(expandHome(value, top));
   }
   return [...found].sort();
+}
+
+/**
+ * A check for whether a file, relative to `root`, holds just what the commit checked out now has for it, whatever is
+ * committed later. Reads the file itself, so no filter of the repository's runs; line endings git changed as it
+ * checked the file out don't count. False when in doubt.
+ */
+export async function committedFileCheck(root: string): Promise<(file: string) => Promise<boolean>> {
+  const cwd = await realpath(root);
+  const commit = (await gitRaw(cwd, ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"])).trim();
+  return async (file) => {
+    try {
+      const blob = (await gitRaw(cwd, ["rev-parse", "--verify", "--end-of-options", `${commit}:./${file}`])).trim();
+      const content = await readFile(path.join(cwd, file));
+      const id = (bytes: Buffer) => createHash(blob.length === 64 ? "sha256" : "sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      return id(content) === blob || id(Buffer.from(content.toString("latin1").replaceAll("\r\n", "\n"), "latin1")) === blob;
+    } catch { return false; }
+  };
 }
 
 /**

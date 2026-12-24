@@ -8,7 +8,7 @@ export { RepositoryConfigGuard } from "./config-guard.js";
 export type { RepositoryInfo, DirectCheckoutLease, DirectHostedWorkspace, ManagedRoomWorktree, MirroredWorkspaceState, MirrorTreeFilter, WorkspaceCheckpointCommit } from "./types.js";
 export { inspectDirectCheckout, prepareDirectHostedWorkspace, resumeDirectHostedWorkspace, releaseDirectCheckoutLease, isStaleCheckoutLease, closeDirectHostedWorkspace, cleanupLegacyHostedWorkspace } from "./direct-host.js";
 export { cleanupParticipantWorkspace } from "./legacy-cleanup.js";
-export { repositoryControlFiles, repositoryGitDirectories } from "./control-files.js";
+export { committedFileCheck, repositoryControlFiles, repositoryGitDirectories } from "./control-files.js";
 export { captureWorkspaceTree, commitWorkspaceTree, createWorkspaceCheckpoint, egressConsent, egressTreeFilter, createMirrorCommit, createMirrorBundle, MirrorBundleEmptyError, MirrorTooLargeError, MirrorPrerequisiteMissingError, MirrorCheckoutTooLargeError, encryptWorkspaceCheckpointBundle, decryptWorkspaceCheckpointBundle, applyPortableWorkspaceCheckpoint, readMirrorState, adoptUnchangedPortableCheckpoint } from "./checkpoints.js";
 export { assertRepositoryPath, changedPathsBetween, treeEntries, restoreWorkspacePaths, discardFileChanges, discardFileHunk, stageFile } from "./restore.js";
 export { MirrorReceiver, type MirrorReceiverOptions } from "./mirror-receiver.js";

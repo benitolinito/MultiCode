@@ -19,7 +19,7 @@ import { constants, existsSync } from "node:fs";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
+import { committedFileCheck, repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
 import { execAgentFile } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
 import { agentRunError, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
@@ -186,14 +186,16 @@ export async function agentPolicyOptions(cwd: string = process.cwd(), environmen
     .split(path.delimiter)
     .map((entry) => entry.trim())
     .filter((entry) => entry && path.isAbsolute(entry));
-  const [gitDirectories, extraProtected] = await Promise.all([
+  const [gitDirectories, extraProtected, isCommittedFile] = await Promise.all([
     repositoryGitDirectories(cwd).catch(() => []),
     repositoryControlFiles(cwd).catch(() => []),
+    committedFileCheck(cwd).catch(() => undefined),
   ]);
   return {
     ...(hostControlPaths.length ? { hostControlPaths } : {}),
     ...(gitDirectories.length ? { gitDirectories } : {}),
     ...(extraProtected.length ? { extraProtected } : {}),
+    ...(isCommittedFile ? { isCommittedFile } : {}),
   };
 }
 

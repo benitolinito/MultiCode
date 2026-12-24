@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { repositoryControlFiles, repositoryGitDirectories } from "./index.js";
+import { committedFileCheck, repositoryControlFiles, repositoryGitDirectories } from "./index.js";
 
 const run = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => run("git", args, { cwd });
@@ -37,11 +37,51 @@ describe("repositoryControlFiles", () => {
     expect(await repositoryControlFiles(root)).toEqual(["vendor/.git/hooks"]);
   });
 
+  it("reports what the host's global config names in the workspace", async () => {
+    const root = await repository();
+    const configuration = path.join(root, "dotfiles", "gitconfig");
+    await mkdir(path.dirname(configuration));
+    await writeFile(configuration, "[core]\n\thooksPath = .githooks\n[include]\n\tpath = more.gitconfig\n");
+    const before = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = configuration;
+    try {
+      expect(await repositoryControlFiles(root)).toEqual([".githooks", "dotfiles/gitconfig", "dotfiles/more.gitconfig"]);
+    } finally {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = before;
+    }
+  });
+
   it("leaves out paths outside the workspace", async () => {
     const root = await repository();
     await git(root, "config", "include.path", "../../outside.gitconfig");
     await git(root, "config", "core.hooksPath", "/usr/local/hooks");
     expect(await repositoryControlFiles(root)).toEqual([]);
+  });
+});
+
+describe("committedFileCheck", () => {
+  it("takes only a file as the commit it started at has it, from a subfolder too", async () => {
+    const root = await repository();
+    await mkdir(path.join(root, "pkg"));
+    for (const file of [".npmrc", "pkg/.npmrc"]) await writeFile(path.join(root, file), "registry=https://example.invalid\nx=1\n");
+    await git(root, "add", ".");
+    await git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "a");
+    const committed = await committedFileCheck(root);
+    const nested = await committedFileCheck(path.join(root, "pkg"));
+    expect([await committed(".npmrc"), await committed("pkg/.npmrc"), await nested(".npmrc")]).toEqual([true, true, true]);
+    // As a checkout with Windows line endings has it.
+    await writeFile(path.join(root, ".npmrc"), "registry=https://example.invalid\r\nx=1\r\n");
+    expect(await committed(".npmrc")).toBe(true);
+    await writeFile(path.join(root, ".npmrc"), "registry=https://example.invalid\n//example.invalid/:_authToken=t\n");
+    expect(await committed(".npmrc")).toBe(false);
+    // Committing it later doesn't make it something the room already has.
+    await git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "b");
+    expect(await committed(".npmrc")).toBe(false);
+    for (const file of ["missing", "pkg", "../outside"]) expect(await committed(file), file).toBe(false);
+  });
+
+  it("has none to give before the first commit", async () => {
+    await expect(committedFileCheck(await repository())).rejects.toThrow();
   });
 });
 
