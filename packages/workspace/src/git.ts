@@ -368,7 +368,8 @@ export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
     }),
     git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => ""),
     // Status hashes changed files through their clean filters, so it reads attributes as undo and capture do.
-    git(root, [...committedAttributesArgs, ...gitStatusArgs()]),
+    // Untracked files count even where the person's git config hides them (status.showUntrackedFiles): a room shares them.
+    git(root, [...committedAttributesArgs, ...gitStatusArgs("--untracked-files=normal")]),
     git(root, ["rev-parse", "--git-dir"]),
   ]);
 

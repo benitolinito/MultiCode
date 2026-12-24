@@ -215,7 +215,7 @@ export class HandoffTarget {
     const refused = await this.refusal(offer);
     if (refused) throw new Error(refused);
     const [bundle, transcriptPart] = parts;
-    if (bundle?.byteLength) await receiveHandoffBundle({ cwd: this.options.cwd, roomId: this.roomId, bundle, ref: parsed.data.handoff.ref, commit: parsed.data.handoff.commit });
+    if (bundle?.byteLength) await receiveHandoffBundle({ cwd: this.options.cwd, roomId: this.roomId, baseCommit: offer.workspace.baseCommit, bundle, ref: parsed.data.handoff.ref, commit: parsed.data.handoff.commit });
     let transcript: ClaudeTranscript | undefined;
     if (parsed.data.transcript && transcriptPart) {
       try {
@@ -244,7 +244,7 @@ export class HandoffTarget {
     if (header.handoff.commit !== received.header.handoff.commit) {
       const delta = parts[0];
       if (!delta?.byteLength) throw new Error("The room's latest files are missing");
-      await receiveHandoffBundle({ cwd: this.options.cwd, roomId, bundle: delta, ref: header.handoff.ref, commit: header.handoff.commit });
+      await receiveHandoffBundle({ cwd: this.options.cwd, roomId, baseCommit: offer.workspace.baseCommit, bundle: delta, ref: header.handoff.ref, commit: header.handoff.commit });
     }
     const root = await realpath(this.options.cwd);
 

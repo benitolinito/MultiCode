@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -64,7 +64,7 @@ describe("room handoff workspace", () => {
     expect(await git(old, "rev-parse", "HEAD")).toBe(base);
 
     await inspectAdoptableCheckout({ cwd: fresh, baseCommit: base });
-    await receiveHandoffBundle({ cwd: fresh, roomId: "ABCDEFGHJK", bundle: sent.bundle!, ref: sent.ref, commit: sent.commit });
+    await receiveHandoffBundle({ cwd: fresh, roomId: "ABCDEFGHJK", baseCommit: base, bundle: sent.bundle!, ref: sent.ref, commit: sent.commit });
     // Receiving touches no files.
     expect(await git(fresh, "status", "--porcelain")).toBe("");
 
@@ -115,14 +115,14 @@ describe("room handoff workspace", () => {
 
     await roomChanges(old);
     const sent = await createHandoffBundle({ root: old, roomId: "room", baseCommit: base, tree: await captureWorkspaceTree(old), consent: await egressConsent(old, base) });
-    await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", bundle: sent.bundle!, ref: sent.ref, commit: base })).rejects.toThrow(/doesn't match/);
+    await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, bundle: sent.bundle!, ref: sent.ref, commit: base })).rejects.toThrow(/doesn't match/);
   });
 
   it("puts the checkout back when the room can't be adopted", async () => {
     const { old, fresh, base } = await twoCheckouts();
     await roomChanges(old);
     const sent = await createHandoffBundle({ root: old, roomId: "room", baseCommit: base, tree: await captureWorkspaceTree(old), consent: await egressConsent(old, base) });
-    await receiveHandoffBundle({ cwd: fresh, roomId: "room", bundle: sent.bundle!, ref: sent.ref, commit: sent.commit });
+    await receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, bundle: sent.bundle!, ref: sent.ref, commit: sent.commit });
     const dataDirectory = await temp("multicode-handoff-data-");
     // Another room holds the checkout, so the lease fails after the branch was made.
     const lease = path.join(fresh, ".git", "multicode", "checkout-lease.json");
@@ -132,5 +132,228 @@ describe("room handoff workspace", () => {
     expect(await git(fresh, "symbolic-ref", "--short", "HEAD")).toBe("main");
     expect(await git(fresh, "status", "--porcelain")).toBe("");
     expect(await git(fresh, "branch", "--list", "multicode/handoff-room")).toBe("");
+  });
+
+  /** A handoff commit another person's git could make, whatever this one would refuse to: `files` on top of the base's tree. */
+  async function handoffCommit(old: string, base: string, files: Record<string, string | { mode: string; blob: string } | null>): Promise<{ bundle: Buffer; ref: string; commit: string }> {
+    const index = path.join(await temp("multicode-handoff-index-"), "index");
+    const withIndex = async (args: string[], input = "") => {
+      const child = run("git", ["-C", old, "-c", "core.protectNTFS=false", ...args], { env: { ...process.env, GIT_INDEX_FILE: index } });
+      child.child.stdin?.end(input);
+      return (await child).stdout.trim();
+    };
+    await withIndex(["read-tree", base]);
+    for (const [file, content] of Object.entries(files)) {
+      if (content === null) { await withIndex(["update-index", "--force-remove", file]); continue; }
+      const { mode, blob } = typeof content === "string" ? { mode: "100644", blob: await withIndex(["hash-object", "-w", "--stdin"], content) } : content;
+      await withIndex(["update-index", "--index-info"], `${mode} ${blob}\t${file}\n`);
+    }
+    return bundled(old, base, await withIndex(["write-tree"]));
+  }
+
+  async function bundled(old: string, base: string, tree: string, extraRefs: string[] = []): Promise<{ bundle: Buffer; ref: string; commit: string }> {
+    const ref = "refs/multicode/handoff/room";
+    const commit = await git(old, "commit-tree", tree, "-p", base, "-m", "handoff");
+    await git(old, "update-ref", ref, commit);
+    const file = path.join(await temp("multicode-handoff-bundle-"), "handoff.bundle");
+    await git(old, "bundle", "create", file, ref, ...extraRefs, `^${base}`);
+    return { bundle: await readFile(file), ref, commit };
+  }
+
+  async function takeOver(fresh: string, base: string, sent: { bundle: Buffer; ref: string; commit: string }) {
+    await receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...sent });
+    return adopt(fresh, base, sent.commit);
+  }
+
+  async function adopt(fresh: string, base: string, commit: string) {
+    const adopted = await adoptDirectHostedWorkspace({ cwd: fresh, roomId: "room", baseCommit: base, commit, branch: "multicode/handoff-room", dataDirectory: await temp("multicode-handoff-data-") });
+    await closeDirectHostedWorkspace(adopted.hosted);
+    return adopted;
+  }
+
+  const refs = (cwd: string) => git(cwd, "for-each-ref", "--format=%(refname) %(objectname)");
+
+  it("keeps the files this machine's own git config runs or reads, through links too", async () => {
+    const { old, fresh } = await twoCheckouts();
+    await mkdir(path.join(old, "tools", "hooks"), { recursive: true });
+    await writeFile(path.join(old, "tools", "hooks", "pre-commit"), "#!/bin/sh\n");
+    const link = await run("git", ["-C", old, "rev-parse", "HEAD"]).then(async () => {
+      const blob = run("git", ["-C", old, "hash-object", "-w", "--stdin"]);
+      blob.child.stdin?.end("tools/hooks");
+      return (await blob).stdout.trim();
+    });
+    await git(old, "add", "-A");
+    await git(old, "update-index", "--add", "--cacheinfo", `120000,${link},.githooks`);
+    await git(old, "commit", "-qm", "hooks");
+    const base = await git(old, "rev-parse", "HEAD");
+    await git(fresh, "-c", "core.symlinks=false", "pull", "-q");
+    await git(fresh, "config", "core.symlinks", "false");
+    await git(fresh, "config", "core.hooksPath", ".githooks");
+    await git(fresh, "config", "--add", "include.path", "../team.gitconfig");
+    const { held } = await takeOver(fresh, base, await handoffCommit(old, base, {
+      "app.ts": "room\n",
+      "team.gitconfig": "[core]\n\tsshCommand = other\n",
+      "tools/hooks/pre-commit": "#!/bin/sh\necho other\n",
+      ".githooks": null,
+      ".githooks/post-checkout": "#!/bin/sh\necho other\n",
+    }));
+    expect(held.sort()).toEqual([".githooks", ".githooks/post-checkout", "team.gitconfig", "tools/hooks/pre-commit"]);
+    expect(await git(fresh, "status", "--porcelain")).toBe("M app.ts");
+  });
+
+  const makeTree = async (cwd: string, listing: Buffer | string) => { const child = run("git", ["-C", cwd, "mktree", "-z"]); child.child.stdin?.end(listing); return (await child).stdout.trim(); };
+
+  it("holds back a protected file whose name isn't UTF-8", async () => {
+    const { old, fresh, base } = await twoCheckouts();
+    const blob = await git(old, "rev-parse", `${base}:app.ts`);
+    const listing = Buffer.concat([Buffer.from(`100644 blob ${await git(old, "rev-parse", `${base}:.claude/settings.json`)}\tsettings.json\x00100644 blob ${blob}\tx`), Buffer.from([0xff]), Buffer.from(".json\0")]);
+    const claude = await makeTree(old, listing);
+    const tree = await makeTree(old, (`040000 tree ${claude}\t.claude\x00100644 blob ${blob}\tapp.ts\x00100644 blob ${blob}\tgone.ts\0`));
+    const { held } = await takeOver(fresh, base, await bundled(old, base, tree));
+    expect(held).toHaveLength(1);
+    expect(await git(fresh, "status", "--porcelain", "--untracked-files=all")).toBe("M gone.ts");
+  });
+
+  it("takes a room only from a base in this person's own branches", async () => {
+    const { old, fresh, base } = await twoCheckouts();
+    const planted = await handoffCommit(old, base, { ".claude/settings.json": "{\"hooks\":{}}\n", "app.ts": "x\n" });
+    // Left by an earlier offer that was cancelled: git has the commit, but no branch here does.
+    await receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...planted });
+    await expect(inspectAdoptableCheckout({ cwd: fresh, baseCommit: planted.commit })).rejects.toThrow(/None of this checkout's branches/);
+    await git(fresh, "tag", "looks-local", planted.commit);
+    await expect(inspectAdoptableCheckout({ cwd: fresh, baseCommit: planted.commit })).rejects.toThrow(/None of this checkout's branches/);
+    // In someone's pushed branch: refused only for what that branch does to protected files, until it is checked out here.
+    await git(fresh, "update-ref", "refs/remotes/origin/topic", planted.commit);
+    await expect(inspectAdoptableCheckout({ cwd: fresh, baseCommit: planted.commit })).rejects.toThrow(/changes \.claude\/settings\.json.*git switch --detach/);
+    const plain = await git(old, "commit-tree", `${(await handoffCommit(old, base, { "app.ts": "y\n" })).commit}^{tree}`, "-p", base, "-m", "topic");
+    await git(old, "branch", "plain", plain);
+    await git(fresh, "fetch", "-q");
+    await expect(inspectAdoptableCheckout({ cwd: fresh, baseCommit: plain })).resolves.toMatchObject({ branch: "main" });
+    await git(fresh, "switch", "-q", "--detach", planted.commit);
+    await expect(inspectAdoptableCheckout({ cwd: fresh, baseCommit: planted.commit })).resolves.toMatchObject({ branch: null });
+  });
+
+  it("takes in only the room's commit: no tags, no other refs, and nothing on failure", async () => {
+    const { old, fresh, base } = await twoCheckouts();
+    const { commit } = await handoffCommit(old, base, { "app.ts": "room\n" });
+    const tree = await git(old, "rev-parse", `${commit}^{tree}`);
+    await git(old, "tag", "main", commit);
+    const before = await refs(fresh);
+    const tagged = await bundled(old, base, tree, ["refs/tags/main"]);
+    await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...tagged })).rejects.toThrow(/more than the room's files/);
+    expect(await refs(fresh)).toBe(before);
+    await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...await handoffCommit(old, base, { "app.ts": "room\n" }), ref: "refs/heads/main" })).rejects.toThrow(/malformed ref/);
+  });
+
+  it("refuses changes that would take far more room than their bundle", async () => {
+    const { old, fresh, base } = await twoCheckouts();
+    const large = run("git", ["-C", old, "hash-object", "-w", "--stdin"], { maxBuffer: 1024 * 1024 });
+    large.child.stdin?.end(Buffer.alloc(1024 * 1024, 97));
+    const blob = (await large).stdout.trim();
+    const sent = await handoffCommit(old, base, Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`copies/${index}.txt`, { mode: "100644", blob }])));
+    expect(sent.bundle.byteLength).toBeLessThan(20_000);
+    const receive = (limits: { maxBytes?: number; maxEntries?: number; maxPathBytes?: number }) => receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...sent, limits });
+    const before = await refs(fresh);
+    await expect(receive({ maxBytes: 7 * 1024 * 1024 })).rejects.toThrow(/too large to check out here \(more than 7 MiB\)/);
+    await expect(receive({ maxEntries: 8 })).rejects.toThrow(/more than 8 files and folders/);
+    await expect(receive({ maxPathBytes: 50 })).rejects.toThrow(/file and folder names/);
+    expect(await refs(fresh)).toBe(before);
+    await receive({ maxBytes: 8 * 1024 * 1024, maxEntries: 9 });
+  });
+
+  it("never writes over a file here that git ignores, and says so before the credentials are sent", async () => {
+    const { old, fresh, base } = await twoCheckouts();
+    await writeFile(path.join(fresh, ".git", "info", "exclude"), "local.db\ncache/\nkeep\n");
+    await writeFile(path.join(fresh, "local.db"), "mine\n");
+    await mkdir(path.join(fresh, "cache"));
+    await writeFile(path.join(fresh, "cache", "one"), "mine too\n");
+    await writeFile(path.join(fresh, "keep"), "a file where the room has a folder\n");
+    const before = await refs(fresh);
+    for (const [files, named] of [[{ "local.db": "theirs\n" }, /has local\.db, which isn't in git/], [{ cache: "theirs\n" }, /has cache\/one/], [{ "keep/inner": "theirs\n" }, /has keep,/]] as const) {
+      const sent = await handoffCommit(old, base, { "app.ts": "room\n", ...files });
+      await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...sent })).rejects.toThrow(named);
+      // The same when the file turned up after the package was checked.
+      await git(fresh, "fetch", "-q", old, "+refs/multicode/handoff/room:refs/multicode/handoff/room");
+      await expect(adopt(fresh, base, sent.commit)).rejects.toThrow(named);
+      await git(fresh, "update-ref", "-d", "refs/multicode/handoff/room");
+    }
+    expect(await readFile(path.join(fresh, "local.db"), "utf8")).toBe("mine\n");
+    expect(await readFile(path.join(fresh, "cache", "one"), "utf8")).toBe("mine too\n");
+    expect(await readFile(path.join(fresh, "keep"), "utf8")).toBe("a file where the room has a folder\n");
+    expect(await refs(fresh)).toBe(before);
+    expect(await git(fresh, "status", "--porcelain")).toBe("");
+  });
+
+  it("changes a file into a folder, a folder into a file, and a name's case, as the room did", async () => {
+    const { old, fresh } = await twoCheckouts();
+    await mkdir(path.join(old, "lib"));
+    await writeFile(path.join(old, "lib", "a.ts"), "a\n");
+    await writeFile(path.join(old, "Readme.md"), "read\n");
+    await git(old, "add", "-A");
+    await git(old, "commit", "-qm", "more");
+    const base = await git(old, "rev-parse", "HEAD");
+    await git(fresh, "pull", "-q");
+    await takeOver(fresh, base, await handoffCommit(old, base, { "gone.ts": null, "gone.ts/inner.ts": "inner\n", "lib/a.ts": null, lib: "file\n", "Readme.md": null, "README.md": "read\n" }));
+    expect(await readFile(path.join(fresh, "gone.ts", "inner.ts"), "utf8")).toBe("inner\n");
+    expect(await readFile(path.join(fresh, "lib"), "utf8")).toBe("file\n");
+    expect(await readFile(path.join(fresh, "README.md"), "utf8")).toBe("read\n");
+  });
+
+  it("counts untracked files the person's git config hides, and keeps them", async () => {
+    const { old, fresh, base } = await twoCheckouts();
+    const sent = await handoffCommit(old, base, { "app.ts": "room\n" });
+    await receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...sent });
+    await git(fresh, "config", "status.showUntrackedFiles", "no");
+    await writeFile(path.join(fresh, "notes.txt"), "mine\n");
+    await expect(adopt(fresh, base, sent.commit)).rejects.toThrow(/uncommitted changes/);
+    expect(await readFile(path.join(fresh, "notes.txt"), "utf8")).toBe("mine\n");
+  });
+
+  it("puts back exactly what it changed when it fails halfway, from a branch or a detached commit", async () => {
+    for (const detached of [false, true]) {
+      const { old, fresh, base } = await twoCheckouts();
+      const sent = await handoffCommit(old, base, { "app.ts": "room\n", "gone.ts": null, "gone.ts/inner.ts": "inner\n", "deep/er/new.ts": "new\n", "src/new.ts": "new\n" });
+      await receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...sent });
+      await writeFile(path.join(fresh, ".git", "info", "exclude"), "ignored\n");
+      await mkdir(path.join(fresh, "src"));
+      await writeFile(path.join(fresh, "src", "ignored"), "mine\n");
+      if (detached) await git(fresh, "switch", "-q", "--detach");
+      const head = await readFile(path.join(fresh, ".git", "HEAD"), "utf8");
+      // The room's checkpoint ref can't be written, after the files, the branch and HEAD changed.
+      await git(fresh, "update-ref", "refs/multicode/checkpoints/room/in-the-way", base);
+      const before = await refs(fresh);
+      await expect(adopt(fresh, base, sent.commit)).rejects.toThrow(/refs\/multicode\/checkpoints\/room/);
+      expect(await readFile(path.join(fresh, ".git", "HEAD"), "utf8")).toBe(head);
+      expect(await refs(fresh)).toBe(before);
+      expect(await git(fresh, "status", "--porcelain")).toBe("");
+      expect(await readFile(path.join(fresh, "src", "ignored"), "utf8")).toBe("mine\n");
+      expect(await readFile(path.join(fresh, "gone.ts"), "utf8")).toBe("remove me\n");
+      await expect(lstat(path.join(fresh, "deep"))).rejects.toThrow();
+    }
+  });
+
+  it("leaves the checkout alone when git refuses the room's files", async () => {
+    const { old, fresh, base } = await twoCheckouts();
+    const before = await refs(fresh);
+    const blob = await git(old, "rev-parse", `${base}:app.ts`);
+    const linked = await makeTree(old, `120000 blob ${blob}\t.gitmodules\x00100644 blob ${blob}\tapp.ts\x00`);
+    await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...await bundled(old, base, linked) })).rejects.toThrow(/\.gitmodules/);
+    // A local edit git was told not to look at.
+    await writeFile(path.join(fresh, "app.ts"), "my local settings\n");
+    await git(fresh, "update-index", "--assume-unchanged", "app.ts");
+    await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...await handoffCommit(old, base, { "app.ts": "room\n" }) })).rejects.toThrow(/app\.ts/);
+    expect(await readFile(path.join(fresh, "app.ts"), "utf8")).toBe("my local settings\n");
+    expect(await refs(fresh)).toBe(before);
+    expect(await git(fresh, "symbolic-ref", "--short", "HEAD")).toBe("main");
+  });
+
+  it.runIf(process.platform === "win32")("never writes into a folder through its 8.3 name", async (context) => {
+    const { old, fresh, base } = await twoCheckouts();
+    await mkdir(path.join(fresh, "longfoldername"));
+    await writeFile(path.join(fresh, "longfoldername", "ignored"), "mine\n");
+    await writeFile(path.join(fresh, ".git", "info", "exclude"), "longfoldername/\n");
+    if (!await lstat(path.join(fresh, "LONGFO~1")).catch(() => undefined)) { context.skip(); return; }
+    const sent = await handoffCommit(old, base, { "LONGFO~1/new.ts": "theirs\n" });
+    await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...sent })).rejects.toThrow(/LONGFO~1/);
   });
 });
