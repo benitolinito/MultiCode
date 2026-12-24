@@ -101,14 +101,14 @@ describe("browser guests", () => {
     const feed = new ViewerFeed();
     const frame = sent[0]!;
     feed.publish(frame);
-    for (let i = 0; i < 48; i++) expect(feed.read(frame.id, null).status).toBe(200);
-    expect(feed.read(frame.id, null).status).toBe(429);
+    for (let i = 0; i < 48; i++) expect(feed.read(frame.id, null, "network").status).toBe(200);
+    expect(feed.read(frame.id, null, "network").status).toBe(429);
     share.stop();
     feed.publish(sent.at(-1)!);
     feed.publish(frame);
-    expect(feed.read(frame.id, null)).toEqual({ status: 410 });
+    expect(feed.read(frame.id, null, "network")).toEqual({ status: 410 });
     vi.advanceTimersByTime(26_000);
-    expect(feed.read(frame.id, null)).toEqual({ status: 404 });
+    expect(feed.read(frame.id, null, "network")).toEqual({ status: 404 });
   });
 
   it("expires without an explicit stop and keeps stale and malformed snapshots off the relay", () => {
@@ -117,11 +117,11 @@ describe("browser guests", () => {
     const frame = sent[0]!;
     feed.publish({ ...frame, data: "a".repeat(maxViewerFrame + 1) });
     feed.publish({ ...frame, expires: Date.now() - 1 });
-    expect(feed.read(frame.id, null).status).toBe(404);
+    expect(feed.read(frame.id, null, "network").status).toBe(404);
     feed.publish(frame);
-    expect(feed.read(frame.id, null).status).toBe(200);
+    expect(feed.read(frame.id, null, "network").status).toBe(200);
     vi.advanceTimersByTime(26_000);
-    expect(feed.read(frame.id, null).status).toBe(404);
+    expect(feed.read(frame.id, null, "network").status).toBe(404);
     expect(sent.at(-1)?.data).not.toBe(frame.data);
     vi.advanceTimersByTime(viewerLifetimeMs);
     expect(share.active).toBe(false);

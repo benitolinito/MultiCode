@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { isAgentPermissionMode, productVersion, type AgentAdapter, type AgentConfig, type AgentConversationTurn, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
@@ -159,7 +159,8 @@ export class RoomStateStore {
   /**
    * Save the room and mark it alive, as the lowest format version that holds
    * it (`roomStateFileVersion`). Written to a temporary file and renamed, so a
-   * crash never leaves half a file.
+   * crash never leaves half a file, and flushed to the disk before this
+   * resolves: the relay then forgets the room's earlier resume token.
    */
   async save(room: SavedRoom, now = Date.now()): Promise<void> {
     const saved = { ...room, version: roomStateFileVersion(room), writer: { version: roomStateWriterVersion } };
@@ -261,8 +262,11 @@ async function writeAtomically(file: string, contents: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    await writeFile(temporary, contents, { mode: 0o600 });
+    await writeFile(temporary, contents, { mode: 0o600, flush: true });
     await replaceFile(temporary, file);
+    // The new name too, where a folder can be flushed (not on Windows).
+    const folder = await open(path.dirname(file)).catch(() => undefined);
+    await folder?.sync().catch(() => undefined).finally(() => folder.close());
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;

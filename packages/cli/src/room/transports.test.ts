@@ -25,6 +25,20 @@ async function directRoom() {
   return { socket, delivered, closed };
 }
 
+/** The frames that admit a participant, as a host and its client exchange them: challenge, answer, acceptance. */
+async function admit(room: Awaited<ReturnType<typeof directRoom>>, conn = 1): Promise<void> {
+  const received = () => new Promise((resolve) => { room.socket.once("message", resolve); });
+  const challenged = received();
+  transport?.send(conn, new Uint8Array([1]));
+  await challenged;
+  room.socket.send(new Uint8Array([2]));
+  await expect.poll(() => room.delivered.length).toBe(1);
+  const accepted = received();
+  transport?.send(conn, new Uint8Array([3]));
+  await accepted;
+  room.delivered.length = 0;
+}
+
 /** Resolves once the socket has written everything it was given, so the host has had the chance to read it. */
 async function flushed(socket: WebSocket): Promise<void> {
   await new Promise<void>((resolve) => socket.send(new Uint8Array(1), () => resolve()));
@@ -54,14 +68,65 @@ describe("DirectTransport participant limits", () => {
   });
 
   it("closes a participant that bursts past the relay byte budget", async () => {
-    const { socket, delivered, closed } = await directRoom();
+    const room = await directRoom();
+    await admit(room);
+    const { socket, delivered, closed } = room;
     for (let index = 0; index < 12; index += 1) socket.send(new Uint8Array(200 * 1024));
     expect(await closed).toEqual({ code: closeCode.rateLimited, reason: "Rate limit exceeded" });
     expect(delivered.length).toBeLessThanOrEqual(10);
   });
 
+  it("takes no more than an answer to the challenge from a connection the host has not admitted", async () => {
+    const { socket, delivered, closed } = await directRoom();
+    for (let index = 0; index < 5; index += 1) socket.send(new Uint8Array(8 * 1024));
+    expect(await closed).toEqual({ code: closeCode.rateLimited, reason: "Rate limit exceeded" });
+    expect(delivered).toHaveLength(4);
+  });
+
+  it("gives an invited person the place of a connection that never answers the challenge", async () => {
+    transport = new DirectTransport(code, { maxConnections: 2 });
+    const opened: number[] = [], closes: number[] = [];
+    transport.attach({ open: (conn) => { opened.push(conn); }, data: () => {}, close: (conn) => { closes.push(conn); } });
+    const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });
+    const join = async () => {
+      const socket = new WebSocket(roomJoinUrl(`ws://127.0.0.1:${port}`, code));
+      const closed = new Promise<{ code: number; reason: string }>((resolve) => socket.once("close", (value, reason) => resolve({ code: value, reason: reason.toString() })));
+      await new Promise((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+      return { socket, closed };
+    };
+    const busy = { code: closeCode.busy, reason: "The room is busy with new connections; trying again shortly" };
+    const silent = await join();
+    await join();
+    // They may only be slow yet, so the next one is told to try again.
+    expect(await (await join()).closed).toEqual(busy);
+    const later = Date.now() + 6_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+    try { await join(); } finally { clock.mockRestore(); }
+    expect(await silent.closed).toEqual(busy);
+    expect({ opened, closes }).toEqual({ opened: [1, 2, 3], closes: [1] });
+  });
+
+  it("frees the place of a connection the host turned away, whether or not it answers the close", async () => {
+    transport = new DirectTransport(code, { maxConnections: 1 });
+    const opened: number[] = [], closes: number[] = [];
+    transport.attach({ open: (conn) => { opened.push(conn); }, data: () => {}, close: (conn) => { closes.push(conn); } });
+    const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });
+    const stalled = new WebSocket(roomJoinUrl(`ws://127.0.0.1:${port}`, code));
+    await new Promise((resolve) => stalled.once("open", resolve));
+    (stalled as unknown as { _socket: Socket })._socket.pause();
+    transport.kick(1, "The room handshake timed out");
+    expect(closes).toEqual([1]);
+    const next = new WebSocket(roomJoinUrl(`ws://127.0.0.1:${port}`, code));
+    await new Promise((resolve) => next.once("open", resolve));
+    await expect.poll(() => opened).toEqual([1, 2]);
+    next.terminate();
+    stalled.terminate();
+  });
+
   it("delivers a burst under both the frame and byte budgets", async () => {
-    const { socket, delivered } = await directRoom();
+    const room = await directRoom();
+    await admit(room);
+    const { socket, delivered } = room;
     for (let index = 0; index < 149; index += 1) socket.send(new Uint8Array(1024));
     await flushed(socket);
     await expect.poll(() => delivered.length).toBe(150);
@@ -118,7 +183,7 @@ async function loopbackListener(pathSecret = randomBytes(32).toString("base64url
   return { loopback, port, pathSecret, base: `ws://127.0.0.1:${port}/host-ui/${pathSecret}` };
 }
 
-const loopbackSockets = (transport: DirectTransport) => [...(transport as unknown as { sockets: Map<number, WebSocket> }).sockets.values()];
+const loopbackSockets = (transport: DirectTransport) => [...(transport as unknown as { connections: Map<number, { socket: WebSocket }> }).connections.values()].map(({ socket }) => socket);
 
 /** Resolves true when the socket opens, false when the server refuses the upgrade. */
 function upgrades(url: string, headers: Record<string, string> = {}): Promise<boolean> {
@@ -168,7 +233,7 @@ describe("the loopback DirectTransport", () => {
 });
 
 /** A relay that creates one room, opens connections on request and answers a resume with the given open conns; `refuseFirst` turns the first connection away, as an unavailable relay does. */
-async function scriptedRelay({ refuseFirst = false } = {}) {
+async function scriptedRelay({ refuseFirst = false, beforeReply = [] as string[] } = {}) {
   let refusals = refuseFirst ? 1 : 0;
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0, verifyClient: (_info, done) => { if (refusals > 0) { refusals -= 1; done(false, 503); } else done(true); } });
   await new Promise((resolve) => server.once("listening", resolve));
@@ -178,6 +243,7 @@ async function scriptedRelay({ refuseFirst = false } = {}) {
   server.on("connection", (socket) => socket.once("message", (data) => {
     const message = JSON.parse(data.toString()) as HostControl;
     host = socket;
+    for (const text of beforeReply) socket.send(text);
     socket.send(JSON.stringify(message.t === "create" ? { t: "created", code, resumeToken: "token" } : { t: "resumed", code, conns: stillOpen }));
     socket.on("message", (frame, isBinary) => {
       if (!isBinary) { received.push(JSON.parse(frame.toString()) as HostControl); return; }
@@ -191,6 +257,7 @@ async function scriptedRelay({ refuseFirst = false } = {}) {
     url: `ws://127.0.0.1:${address.port}`,
     received,
     open: (conn: number) => host?.send(JSON.stringify({ t: "open", conn })),
+    text: (text: string) => host?.send(text),
     data: (conn: number, payload: number[]) => host?.send(encodePipeData(pipeOp.direct, conn, new Uint8Array(payload))),
     /** Drop the host's socket; its resume will find only `conns` still open. */
     drop: (conns: number[]) => { stillOpen = conns; host?.terminate(); },
@@ -223,6 +290,8 @@ describe("CompositeTransport", () => {
     expect(new Set(events.opened).size).toBe(3);
     expect([composite.origin(relayOne), composite.origin(uiConn), composite.origin(relayTwo)]).toEqual(["relay", "loopback", "relay"]);
 
+    composite.send(uiConn, new Uint8Array([8]));
+    await vi.waitFor(() => expect(uiFrames).toEqual([[8]]));
     relayServer.data(2, [7]);
     ui.send(new Uint8Array([9]));
     await vi.waitFor(() => expect(events.data).toEqual(expect.arrayContaining([[relayTwo, [7]], [uiConn, [9]]])));
@@ -230,7 +299,7 @@ describe("CompositeTransport", () => {
     composite.send(relayTwo, new Uint8Array([1]));
     composite.send(uiConn, new Uint8Array([2]));
     composite.broadcast(new Uint8Array([3]));
-    await vi.waitFor(() => expect(uiFrames).toEqual([[2], [3]]));
+    await vi.waitFor(() => expect(uiFrames).toEqual([[8], [2], [3]]));
     await vi.waitFor(() => expect(relayServer.received).toEqual([{ op: pipeOp.direct, conn: 2, payload: [1] }, { op: pipeOp.broadcast, conn: 0, payload: [3] }]));
 
     // The relay's resume finds only conn 2: conn 1 closes, the loopback client is untouched.
@@ -343,6 +412,105 @@ describe("checkpoint pacing hooks", () => {
     expect(handlers).toHaveLength(1);
     handlers[0]?.(() => true);
     expect([affected[0]?.(viaRelay), affected[0]?.(viaLoopback)]).toEqual([true, false]);
+  });
+});
+
+describe("RelayTransport and a relay that misbehaves", () => {
+  it("ignores messages of no known shape, before and after the room is created", async () => {
+    const nonsense = ["null", "7", "[]", "{}", "not json", '{"t":"open"}', '{"t":"open","conn":-1}', '{"t":"open","conn":4294967296}', '{"t":"close","conn":"1"}', '{"t":"error","message":{}}', '{"t":"created"}', '{"t":"resumed","conns":null}'];
+    const relayServer = await scriptedRelay({ beforeReply: nonsense });
+    const uncaught: Error[] = [];
+    const record = (error: Error) => { uncaught.push(error); };
+    process.on("uncaughtException", record);
+    const statuses: string[] = [];
+    const relay = new RelayTransport(relayServer.url, (message) => statuses.push(message), 10_000);
+    cleanups.push(() => relay.close());
+    const opened: number[] = [];
+    try {
+      // The first connection fails to open: its handler answers it, as RoomHost does, and that throws.
+      relay.attach({ open: (conn) => { opened.push(conn); if (conn === 1) throw new Error("no such connection"); }, data: () => undefined, close: () => undefined });
+      await expect(relay.open()).resolves.toEqual({ code });
+      for (const text of nonsense) relayServer.text(text);
+      relayServer.open(1);
+      relayServer.open(2);
+      await vi.waitFor(() => expect(opened).toEqual([1, 2]));
+    } finally { process.off("uncaughtException", record); }
+    expect(uncaught).toEqual([]);
+    expect(statuses).toEqual(["Ignored a message from the relay: no such connection"]);
+  });
+});
+
+describe("RelayTransport resume tokens", () => {
+  /** A room on a real relay whose first host has stopped without ending it. */
+  async function pausedRoom() {
+    const relay = new RelayServer({ logger: () => undefined });
+    const { port } = await relay.listen({ host: "127.0.0.1", port: 0 });
+    cleanups.push(() => relay.close());
+    const host = () => { const transport = new RelayTransport(`ws://127.0.0.1:${port}`, () => undefined, 2_000); cleanups.push(() => transport.close()); return transport; };
+    const first = host();
+    await first.open();
+    const { code: room, resumeToken } = first.credentials;
+    await first.pause();
+    return { host, room, resumeToken };
+  }
+  const gone = { code: closeCode.notFound };
+
+  it("gets a new token when it takes a room back, and the old one stops working once the new one is saved", async () => {
+    const { host, room, resumeToken } = await pausedRoom();
+    const second = host();
+    await second.reopen(room, resumeToken);
+    const { resumeToken: saved } = second.credentials;
+    expect(saved).not.toBe(resumeToken);
+    second.tokenSaved(saved);
+    await vi.waitFor(async () => { await expect(host().reopen(room, resumeToken)).rejects.toMatchObject(gone); });
+    expect(second.superseded).toBe(false);
+    await second.pause();
+    await host().reopen(room, saved);
+  });
+
+  it("can take the room back with either token until the new one is saved", async () => {
+    const { host, room, resumeToken } = await pausedRoom();
+    const second = host();
+    await second.reopen(room, resumeToken);
+    const { resumeToken: unsaved } = second.credentials;
+    // Stopped before it saved: the next host still has the old one.
+    await second.pause();
+    const third = host();
+    await third.reopen(room, resumeToken);
+    await third.pause();
+    // Stopped after it saved, before it said so: using the new one says it, and the old one is dead.
+    const fourth = host();
+    await fourth.reopen(room, unsaved);
+    await expect(host().reopen(room, resumeToken)).rejects.toMatchObject(gone);
+  });
+
+  it("resumes after an outage with the token it holds, whether or not that is saved yet", async () => {
+    const { host, room, resumeToken } = await pausedRoom();
+    const second = host();
+    await second.reopen(room, resumeToken);
+    const drop = async () => {
+      const resumed = new Promise<void>((resolve, reject) => {
+        second.onConnectionChange((state) => { if (state === "connected") resolve(); else if (state === "lost") reject(new Error("lost")); });
+      });
+      (second as unknown as { socket: WebSocket }).socket.terminate();
+      await resumed;
+    };
+    await drop();
+    second.tokenSaved(second.credentials.resumeToken);
+    await drop();
+    await expect(host().reopen(room, resumeToken)).rejects.toMatchObject(gone);
+  });
+
+  it("keeps the token it has with a relay that gives no new one", async () => {
+    const relayServer = await scriptedRelay();
+    const host = new RelayTransport(relayServer.url, () => undefined, 2_000);
+    cleanups.push(() => host.close());
+    await host.reopen(code, "saved");
+    host.tokenSaved(host.credentials.resumeToken);
+    expect(host.credentials).toEqual({ code, resumeToken: "saved" });
+    host.kick(1, "Marks the end of what the host sent");
+    await vi.waitFor(() => expect(relayServer.received).toHaveLength(1));
+    expect(relayServer.received[0]).toMatchObject({ t: "kick" });
   });
 });
 

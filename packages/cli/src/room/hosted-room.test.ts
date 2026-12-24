@@ -418,7 +418,7 @@ describe("HostedRoom", () => {
         // The reply comes once the relay has ended the room.
         await expect(HostControlClient.forSession(roomId).request({ type: "end" })).resolves.toEqual({ ending: true, ended: true });
       });
-      expect(relayed.hellos).toEqual([{ t: "resume", code: saved.code, resumeToken }, { t: "resume", code: saved.code, resumeToken, end: true }]);
+      expect(relayed.hellos).toEqual([{ t: "resume", code: saved.code, resumeToken, rotate: true }, { t: "resume", code: saved.code, resumeToken, end: true }]);
       expect((await store.load(repo)).status).toBe("none");
       expect(errors).toEqual([]);
     } finally {
@@ -582,6 +582,52 @@ describe("HostedRoom", () => {
     agent.finish();
     expect(await Promise.race([room.done, new Promise((resolve) => setTimeout(() => resolve("open"), 300))])).toBe("open");
     expect(room.state).toBe("running");
+  });
+
+  /** The resume token the room's saved state has now. */
+  async function savedToken(): Promise<string> {
+    const { transport } = await savedRoom();
+    return transport.kind === "relay" ? transport.resumeToken : "";
+  }
+
+  it("(tokens) taking a paused room back ends every other copy of its resume token, as a handoff leaves on another machine", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await room.pause();
+    const copy = await savedToken();
+    const resumed = await open(scriptedAgent(), await savedRoom());
+    await resumed.start();
+    expect(await savedToken()).not.toBe(copy);
+    // As refused as a room that has ended, which is all that ending it with the copy finds.
+    await new RelayTransport(relayUrl).endPausedRoom(resumed.status().roomId, copy);
+    await expect(new RelayTransport(relayUrl).reopen(resumed.status().roomId, copy)).rejects.toMatchObject({ code: closeCode.notFound });
+    expect(resumed.state).toBe("running");
+    // And the next restart has the one that works.
+    await resumed.pause();
+    const again = await open(scriptedAgent(), await savedRoom());
+    await again.start();
+    expect(again.state).toBe("running");
+  });
+
+  it("(tokens) keeps the old resume token working while the new one can't be saved", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await room.pause();
+    const saved = await savedRoom();
+    const old = await savedToken();
+    const save = store.save.bind(store);
+    let saves = 0;
+    vi.spyOn(store, "save").mockImplementation(async (state) => { if ((saves += 1) === 1) await save(state); else throw new Error("disk full"); });
+    const resumed = await open(scriptedAgent(), saved);
+    await resumed.start();
+    expect(saves).toBeGreaterThan(1);
+    expect(await savedToken()).toBe(old);
+    // What is on disk still takes the room back, as after a crash here.
+    const restarted = new RelayTransport(relayUrl);
+    takeovers.push(restarted);
+    await restarted.reopen(saved.code, old);
   });
 
   /** Run a room, let `meddle` change the checkout lease, then resume the room on the relay from elsewhere, as a second host would. */

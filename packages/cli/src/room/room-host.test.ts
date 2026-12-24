@@ -1651,8 +1651,14 @@ describe("DirectTransport close codes", () => {
   }
 
   it("refuses a participant over its connection limit with a coded control and 4007", async () => {
-    const { connect } = await listen(1);
-    await connect();
+    const { transport, connect } = await listen(1);
+    // One the host has admitted: a challenge, its answer, and the acceptance.
+    const { socket } = await connect();
+    const answered = new Promise<void>((resolve) => transport.attach({ open: () => undefined, data: () => resolve(), close: () => undefined }));
+    socket.once("message", () => socket.send(new Uint8Array([2])));
+    transport.send(1, new Uint8Array([1]));
+    await answered;
+    transport.send(1, new Uint8Array([3]));
     const extra = await connect();
     expect(await extra.closed).toEqual({ code: closeCode.full, reason: "Room participant limit of 1 reached" });
     expect(extra.controls).toEqual([{ t: "error", message: "Room participant limit of 1 reached", fatal: true, code: closeCode.full }]);
@@ -1672,7 +1678,7 @@ describe("DirectTransport close codes", () => {
 
     const slow = await connect();
     await vi.waitFor(() => expect(conns).toHaveLength(3));
-    const socket = (transport as unknown as { sockets: Map<number, WebSocket> }).sockets.get(conns[2] as number) as WebSocket;
+    const { socket } = (transport as unknown as { connections: Map<number, { socket: WebSocket }> }).connections.get(conns[2] as number) as { socket: WebSocket };
     Object.defineProperty(socket, "bufferedAmount", { get: () => 9 * 1024 * 1024 });
     transport.send(conns[2] as number, new Uint8Array([1]));
     expect(await slow.closed).toEqual({ code: closeCode.tooSlow, reason: "Connection is too slow to keep up with the room" });
@@ -1808,7 +1814,7 @@ describe("RelayTransport resume", () => {
     let answered = 0;
     const relay = await fakeRelay((socket) => {
       answered += 1;
-      if (answered > 2) { socket.send(JSON.stringify({ t: "resumed", conns: [] })); return; }
+      if (answered > 2) { socket.send(JSON.stringify({ t: "resumed", code: "K7MNP-4XQ2R", conns: [] })); return; }
       socket.send(JSON.stringify({ t: "error", message: "This network already has 5 open rooms", fatal: true, code: closeCode.busy }));
       socket.close(closeCode.busy, "This network already has 5 open rooms");
     });

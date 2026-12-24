@@ -91,6 +91,15 @@ export function refuse(socket: WebSocket, message: string, code: number): void {
   socket.close(code, closeReason(message));
 }
 
+/** How long a connection gets to read why it was closed, once it holds no place in its room. */
+const closeGraceMs = 5_000;
+
+/** Drop a connection that holds no place: `ws` alone would leave one that doesn't answer the close half a minute. */
+export function turnAway(socket: WebSocket, verdict: { code: number; reason: string; fatal: boolean }): void {
+  drop(socket, verdict);
+  setTimeout(() => socket.terminate(), closeGraceMs).unref();
+}
+
 /** Drop a participant as `admitParticipantFrame` or a kick says: a fatal refusal, or a plain close to reconnect after. */
 export function drop(socket: WebSocket, verdict: { code: number; reason: string; fatal: boolean }): void {
   if (verdict.fatal) refuse(socket, verdict.reason, verdict.code);

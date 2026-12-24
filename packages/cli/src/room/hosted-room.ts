@@ -208,7 +208,13 @@ export class HostedRoom implements HostEngine {
     const turns = this.turns = new TurnHistory(workspacePath, (operation) => authority.withWorkspaceLock(operation), filePolicy, async () => (await snapshotter.capture()).tree);
     if (saved) await restoringPausedRoom(store, saved, () => turns.restore(saved.turns));
     this.threadId = saved?.agent.threadId;
-    this.saver = new RoomSaver(store, () => this.snapshot(), reporter.warn);
+    this.saver = new RoomSaver({
+      save: async (room) => {
+        await store.save(room);
+        if (room.transport.kind === "relay") this.relay?.tokenSaved(room.transport.resumeToken);
+      },
+      touch: (workspace, id) => store.touch(workspace, id),
+    }, () => this.snapshot(), reporter.warn);
     const pathSecret = process.env[hostUiEnv] === "loopback" && process.env[sessionStatusFdEnv] ? randomBytes(32).toString("base64url") : undefined;
     if (pathSecret) {
       this.loopback = new DirectTransport(canonicalRoomCode(code) as string, { pathSecret, loopbackOnly: true });
@@ -351,6 +357,9 @@ export class HostedRoom implements HostEngine {
       } finally {
         this.reopening = false;
       }
+      // With the new resume token, if the relay gave one: any other copy, such as the one a handoff sent, then stops
+      // working. A save that fails is only reported, as the old token works until one succeeds.
+      await this.saver?.saveNow();
     }
     this.arrival = saved ? await takeHandoffNote((this.hosted as DirectHostedWorkspace).sessionDirectory) : undefined;
     this.threadId = await startAgent(this.adapter, this.workspacePath, this.options, reporter);
@@ -515,8 +524,8 @@ export class HostedRoom implements HostEngine {
 
   /**
    * Once the room's credentials went out, the new host may hold the room, so this one must never carry it on alone or
-   * end it: it pauses, keeping its saved state and leaving the room open on the relay, and the host decides.
-   * (Until resume tokens can be rotated, two machines could otherwise both resume the room.)
+   * end it: it pauses, keeping its saved state and leaving the room open on the relay, and the host decides. The two
+   * can't end up both resuming it: whoever does first gets a new resume token, and the other's stops working.
    */
   private pauseAfterHandoff(reason?: string): Promise<void> {
     const name = this.handoff?.name ?? "The new host";

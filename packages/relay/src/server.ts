@@ -34,7 +34,7 @@ import WebSocket, { type ServerOptions, WebSocketServer } from "ws";
 import { ViewerFeed, watchHeaders, watchRoute } from "@multicode/protocol/viewer";
 import { KeyedBuckets, TokenBucket, networkGroup, networkGroupShare, networkKey, relayDefaults, relayLimits, roomJoinLimit } from "@multicode/protocol/limits";
 import { describeTrustProxy, resolveClientIp, type ClientIp, type TrustProxy } from "./client-ip.js";
-import { BacklogBound, deliver, drop, control as sendControl, refuse } from "./sockets.js";
+import { BacklogBound, deliver, drop, control as sendControl, refuse, turnAway } from "./sockets.js";
 import { viewerAsset, type ViewerAssets } from "./viewer-assets.js";
 
 /**
@@ -86,9 +86,6 @@ function defaultMaxBufferedBytes(): number {
   const memory = Math.min(totalmem(), process.constrainedMemory() || Infinity);
   return Math.max(64 * mib, Math.min(1024 * mib, Math.floor(memory / 4)));
 }
-
-/** How long a connection gets to read why it was closed, once it holds no place in its room. */
-const closeGraceMs = 5_000;
 
 /** How long a room's host must have been away, with nobody connected, before a full relay gives its slot to a new room. */
 const abandonedAfterMs = 60_000;
@@ -162,9 +159,9 @@ class PipeRoom {
   addParticipant(socket: WebSocket, network: string): void {
     if (this.closed) { refuse(socket, "Room is closed", closeCode.notFound); return; }
     const now = Date.now();
-    if (!this.joins.take(networkGroup(network)).allowed) { this.turnAway(socket, { code: closeCode.busy, reason: relayText.placesBusy, fatal: false }); return; }
+    if (!this.joins.take(networkGroup(network)).allowed) { turnAway(socket, { code: closeCode.busy, reason: relayText.placesBusy, fatal: false }); return; }
     const place = findPlace([...this.connections.values()], { network, limit: this.maxConnections, hostPresent: this.hostSocket?.readyState === WebSocket.OPEN, now });
-    if (!place.ok) { this.turnAway(socket, place); return; }
+    if (!place.ok) { turnAway(socket, place); return; }
     if (place.displaces) this.release(place.displaces, { code: closeCode.busy, reason: relayText.placesBusy, fatal: false });
     const conn = this.nextConnection++;
     const connection: Connection = {
@@ -206,13 +203,8 @@ class PipeRoom {
   }
 
   private release(connection: Connection, verdict: { code: number; reason: string; fatal: boolean }): void {
-    this.turnAway(connection.socket, verdict);
+    turnAway(connection.socket, verdict);
     this.forget(connection);
-  }
-
-  private turnAway(socket: WebSocket, verdict: { code: number; reason: string; fatal: boolean }): void {
-    drop(socket, verdict);
-    setTimeout(() => socket.terminate(), closeGraceMs).unref();
   }
 
   private forget(connection: Connection): void {
