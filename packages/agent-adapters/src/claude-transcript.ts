@@ -4,6 +4,7 @@
  * host resumes the same conversation. The SDK reads what it finds; `installClaudeTranscript` checks it can, and
  * takes the files back out when it can't, so the caller falls back to a summary.
  */
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { getSessionInfo, importSessionToStore, type SessionKey, type SessionStore, type SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
@@ -106,12 +107,12 @@ export function claudeTranscriptPaths(transcript: Pick<ClaudeTranscript, "sessio
 }
 
 /**
- * How installing a transcript went: `installed` new on this machine; `updated` over an earlier copy of the same
- * conversation that what arrived continues (a room handed back to a machine that hosted it); `existing` an earlier
- * copy is kept as it was, because what arrived doesn't continue it or couldn't be written over it; `unreadable` the
- * SDK couldn't read what arrived, which was taken out again.
+ * How installing a transcript went, and the session that now holds it: `installed` new on this machine; `updated` over
+ * an earlier copy of the same conversation that what arrived continues (a room handed back to a machine that hosted
+ * it); `existing` an earlier copy is kept as it was, because what arrived adds nothing to it or couldn't be written over
+ * it; `unreadable` the SDK couldn't read what arrived, which was taken out again.
  */
-export type ClaudeTranscriptInstall = "installed" | "updated" | "existing" | "unreadable";
+export type ClaudeTranscriptInstall = { outcome: "installed" | "updated" | "existing"; sessionId: string } | { outcome: "unreadable" };
 
 /** The entries that make up a conversation. */
 const conversationEntries: ReadonlySet<unknown> = new Set(["user", "assistant", "system", "attachment", "progress"]);
@@ -141,7 +142,13 @@ function transcriptFiles(transcript: ClaudeTranscript, root: string): { jsonl: s
   });
 }
 
-const uuidsOf = (transcript: Pick<ClaudeTranscript, "files">): string[] => (transcript.files.find((file) => file.subpath === undefined)?.entries ?? []).flatMap((entry) => typeof entry.uuid === "string" ? [entry.uuid] : []);
+const uuidsOf = (transcript: Pick<ClaudeTranscript, "files">): string[] => (transcript.files.find((file) => file.subpath === undefined)?.entries ?? []).flatMap((entry) => conversationEntry(entry) ? [entry.uuid as string] : []);
+
+/** `transcript` as a session of its own, under an ID nothing here has. */
+function asNewSession(transcript: ClaudeTranscript): ClaudeTranscript {
+  const sessionId = randomUUID();
+  return { ...transcript, sessionId, files: transcript.files.map((file) => ({ ...file, entries: file.entries.map((entry) => "sessionId" in entry ? { ...entry, sessionId } : entry) })) };
+}
 
 async function readable(sessionId: string, root: string): Promise<boolean> {
   return (await getSessionInfo(sessionId, { dir: root }).catch(() => undefined))?.sessionId === sessionId;
@@ -149,13 +156,23 @@ async function readable(sessionId: string, root: string): Promise<boolean> {
 
 /**
  * Write `transcript` where the SDK looks for `cwd`'s sessions, then check the SDK reads it; see
- * `ClaudeTranscriptInstall` for the outcomes. Nothing that was on this machine before is ever removed.
+ * `ClaudeTranscriptInstall` for the outcomes. Nothing that was on this machine before is ever removed, and nothing the
+ * arrived transcript lacks is ever resumed: the session ID is the old host's word, and could name another conversation
+ * of this person's, so one here with messages of its own stays apart and what arrived becomes a new session.
  */
 export async function installClaudeTranscript(transcript: ClaudeTranscript, cwd: string, environment: NodeJS.ProcessEnv = process.env): Promise<ClaudeTranscriptInstall> {
   const root = await realpath(cwd);
   const directory = await claudeProjectDirectory(root, environment);
+  if (!await readable(transcript.sessionId, root)) return installNewSession(transcript, root, directory);
+  const earlier = await exportClaudeTranscript(transcript.sessionId, root).then(uuidsOf, () => []);
+  const arrived = new Set(uuidsOf(transcript));
+  if (!earlier.length || !earlier.every((uuid) => arrived.has(uuid))) return installNewSession(asNewSession(transcript), root, directory);
+  return { outcome: arrived.size > earlier.length ? await replaceEarlierCopy(transcript, root, directory) : "existing", sessionId: transcript.sessionId };
+}
+
+/** Write a session this machine doesn't have; taken out again when the SDK can't read it. */
+async function installNewSession(transcript: ClaudeTranscript, root: string, directory: string): Promise<ClaudeTranscriptInstall> {
   const files = transcriptFiles(transcript, root);
-  if (await readable(transcript.sessionId, root)) return replaceEarlierCopy(transcript, root, directory, files);
   const sessionDirectory = path.join(directory, transcript.sessionId);
   const sessionDirectoryExisted = await stat(sessionDirectory).then(() => true, () => false);
   const written: string[] = [];
@@ -171,27 +188,22 @@ export async function installClaudeTranscript(transcript: ClaudeTranscript, cwd:
         written.push(path.join(directory, meta));
       }
     }
-    if (await readable(transcript.sessionId, root)) return "installed";
+    if (await readable(transcript.sessionId, root)) return { outcome: "installed", sessionId: transcript.sessionId };
   } catch {
     // Falls through to removing what was written.
   }
   await Promise.all(written.map((file) => rm(file, { force: true })));
   // Only a directory this call made: one that was there before may hold this machine's own subagent files.
   if (!sessionDirectoryExisted) await rm(sessionDirectory, { recursive: true, force: true });
-  return "unreadable";
+  return { outcome: "unreadable" };
 }
 
 /**
- * This machine already has the conversation, from when it hosted the room before. What arrived is written over it
- * when it continues it (every message here is in it, and it has more), and the earlier copy is put back if the SDK
- * can't read the result; otherwise the earlier copy is kept.
+ * This machine already has the conversation, from when it hosted the room before, and what arrived continues it: write
+ * that over it, and put the earlier copy back if the SDK can't read the result.
  */
-async function replaceEarlierCopy(transcript: ClaudeTranscript, root: string, directory: string, files: ReturnType<typeof transcriptFiles>): Promise<ClaudeTranscriptInstall> {
-  let earlier: ClaudeTranscript | undefined;
-  try { earlier = await exportClaudeTranscript(transcript.sessionId, root); } catch { return "existing"; }
-  const arrived = new Set(uuidsOf(transcript));
-  const kept = uuidsOf(earlier);
-  if (!kept.length || arrived.size <= kept.length || !kept.every((uuid) => arrived.has(uuid))) return "existing";
+async function replaceEarlierCopy(transcript: ClaudeTranscript, root: string, directory: string): Promise<"updated" | "existing"> {
+  const files = transcriptFiles(transcript, root);
   const backups = new Map<string, Buffer | undefined>();
   try {
     for (const { jsonl, meta, lines, sidecar } of files) {

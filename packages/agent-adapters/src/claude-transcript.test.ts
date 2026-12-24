@@ -37,6 +37,8 @@ async function seed(cwd: string, sessionId = randomUUID()): Promise<string> {
   return sessionId;
 }
 
+const uuidsIn = (from: { files: { subpath?: string; entries: { uuid?: string }[] }[] }) => from.files.find((file) => file.subpath === undefined)!.entries.map((entry) => entry.uuid);
+
 describe("Claude transcript handoff", () => {
   it("computes the SDK's project key, cutting long paths with its hash", () => {
     expect(transcript.claudeProjectKey("/Users/ada/my project.v2")).toBe("-Users-ada-my-project-v2");
@@ -73,13 +75,13 @@ describe("Claude transcript handoff", () => {
     // Remove the original, as if it were on another machine.
     await rm(await transcript.claudeProjectDirectory(from), { recursive: true, force: true });
 
-    expect(await transcript.installClaudeTranscript(exported, to)).toBe("installed");
+    expect(await transcript.installClaudeTranscript(exported, to)).toEqual({ outcome: "installed", sessionId });
     const directory = await transcript.claudeProjectDirectory(to);
     const main = (await readFile(path.join(directory, `${sessionId}.jsonl`), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { cwd: string });
     expect(main.map((entry) => entry.cwd)).toEqual([to, path.join(to, "src")]);
     expect(JSON.parse(await readFile(path.join(directory, sessionId, "subagents", "agent-a1.meta.json"), "utf8"))).toEqual({ agentType: "Explore" });
     // The same conversation again, with nothing new: the copy here is kept as it was.
-    expect(await transcript.installClaudeTranscript(exported, to)).toBe("existing");
+    expect(await transcript.installClaudeTranscript(exported, to)).toEqual({ outcome: "existing", sessionId });
   });
 
   it("brings over the conversation only, not the state of the session it was", async () => {
@@ -95,7 +97,7 @@ describe("Claude transcript handoff", () => {
       { type: "worktree-state", uuid: randomUUID(), sessionId, worktreeSession: elsewhere },
       { type: "permission-mode", permissionMode: "bypassPermissions", sessionId },
     ] });
-    expect(await transcript.installClaudeTranscript({ ...exported, files }, to)).toBe("installed");
+    expect(await transcript.installClaudeTranscript({ ...exported, files }, to)).toEqual({ outcome: "installed", sessionId });
     const lines = (await readFile(path.join(await transcript.claudeProjectDirectory(to), `${sessionId}.jsonl`), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(lines.map((entry) => entry.type)).toEqual(["user", "assistant"]);
     expect(lines.every((entry) => !("slug" in entry))).toBe(true);
@@ -111,14 +113,32 @@ describe("Claude transcript handoff", () => {
     const later = { type: "user", uuid: randomUUID(), parentUuid: last.uuid, sessionId, cwd, timestamp: new Date().toISOString(), isSidechain: false, userType: "external", message: { role: "user", content: "and then?" } };
     const continued = { ...exported, files: exported.files.map((file) => file === main ? { ...file, entries: [...file.entries, later] } : file) };
 
-    expect(await transcript.installClaudeTranscript(continued, cwd)).toBe("updated");
+    expect(await transcript.installClaudeTranscript(continued, cwd)).toEqual({ outcome: "updated", sessionId });
     const lines = (await readFile(path.join(directory, `${sessionId}.jsonl`), "utf8")).trim().split("\n");
     expect(lines).toHaveLength(3);
 
-    // One missing a message this machine has is not a continuation of it: the copy here stays.
+    // One missing a message this machine has is not a continuation of it: the copy here stays as it is, and what
+    // arrived becomes a session of its own, so the agent never resumes what only this machine had.
     const diverged = { ...exported, files: exported.files.map((file) => file === main ? { ...file, entries: [file.entries[0]!, { ...later, uuid: randomUUID() }] } : file) };
-    expect(await transcript.installClaudeTranscript(diverged, cwd)).toBe("existing");
+    const apart = await transcript.installClaudeTranscript(diverged, cwd);
+    if (apart.outcome !== "installed") throw new Error(apart.outcome);
+    expect(apart.sessionId).not.toBe(sessionId);
     expect((await readFile(path.join(directory, `${sessionId}.jsonl`), "utf8")).trim().split("\n")).toEqual(lines);
+    const own = (await readFile(path.join(directory, `${apart.sessionId}.jsonl`), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { uuid: string; sessionId: string });
+    expect(own.map((entry) => entry.uuid)).toEqual(uuidsIn(diverged));
+    expect(own.every((entry) => entry.sessionId === apart.sessionId)).toBe(true);
+  });
+
+  it("never resumes another conversation of this person's that a transcript names", async () => {
+    const from = await workspace(), cwd = await workspace();
+    const mine = await seed(cwd);
+    const exported = await transcript.exportClaudeTranscript(await seed(from), from);
+    // A line that only claims to be one of this conversation's messages counts for nothing.
+    const claimed = uuidsIn(await transcript.exportClaudeTranscript(mine, cwd)).map((uuid) => ({ type: "summary", uuid: String(uuid), sessionId: mine }));
+    const named = { ...exported, sessionId: mine, files: exported.files.map((file) => file.subpath ? file : { ...file, entries: [...file.entries, ...claimed] }) };
+    const installed = await transcript.installClaudeTranscript(named, cwd);
+    expect(installed).toMatchObject({ outcome: "installed" });
+    expect(installed).not.toMatchObject({ sessionId: mine });
   });
 
   it("takes the files back out when the SDK can't read them, so the caller falls back to a summary", async () => {
@@ -129,7 +149,7 @@ describe("Claude transcript handoff", () => {
     await mkdir(path.join(directory, sessionId, "subagents"), { recursive: true });
     await writeFile(path.join(directory, sessionId, "subagents", "mine.jsonl"), "{}\n");
     const broken = { sessionId, root: "/elsewhere", files: [{ entries: [{ type: "summary", note: "no messages" }] }] };
-    expect(await transcript.installClaudeTranscript(broken, to)).toBe("unreadable");
+    expect(await transcript.installClaudeTranscript(broken, to)).toEqual({ outcome: "unreadable" });
     await expect(readdir(directory)).resolves.toEqual([sessionId]);
     await expect(readFile(path.join(directory, sessionId, "subagents", "mine.jsonl"), "utf8")).resolves.toBe("{}\n");
   });
