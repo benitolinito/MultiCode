@@ -1,5 +1,5 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { classifyClaudeLogin, classifyCodexLogin, claudeEffectiveEnvironment, claudeStatusFields, detectAgentLogin, hasPlanConsent, rememberPlanConsent } from "./agent-login.js";
@@ -26,9 +26,8 @@ afterEach(async () => {
  * npm installs an agent there, a `.cmd` shim beside it runs the script, and
  * the extensionless path finds the shim through PATHEXT.
  */
-async function fakeCli(name: string, output: string, exitCode = 0): Promise<string> {
+async function fakeCli(name: string, output: string, exitCode = 0, script = `process.stdout.write(${JSON.stringify(output)});\nprocess.exit(${exitCode});\n`): Promise<string> {
   const executable = path.join(directory, name);
-  const script = `process.stdout.write(${JSON.stringify(output)});\nprocess.exit(${exitCode});\n`;
   if (process.platform === "win32") {
     await writeFile(`${executable}.js`, script);
     await writeFile(`${executable}.cmd`, `@"${process.execPath}" "${executable}.js" %*\r\n`);
@@ -72,6 +71,14 @@ describe("Claude sign-in detection", () => {
     const executable = await fakeCli("claude", JSON.stringify({ loggedIn: true, authMethod: "claude.ai", subscriptionType: "team" }));
     await expect(detectAgentLogin("claude", executable, { PATH: process.env.PATH }, [])).resolves.toMatchObject({ kind: "plan", label: "Claude Team plan" });
     await expect(detectAgentLogin("claude", path.join(directory, "missing"), {}, [])).rejects.toThrow(/Could not run/);
+    // A path relative to this folder still finds it, though it is run in the home folder.
+    await expect(detectAgentLogin("claude", path.relative(process.cwd(), executable), { PATH: process.env.PATH }, [])).resolves.toMatchObject({ kind: "plan" });
+  });
+
+  it("asks from the home folder, so the repository's own settings don't change the answer", async () => {
+    const executable = await fakeCli("claude", "", 0, "console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: process.cwd() }))");
+    const login = await detectAgentLogin("claude", executable, { PATH: process.env.PATH }, []);
+    expect(login.label).toBe(`Claude ${await realpath(homedir())} plan`);
   });
 });
 

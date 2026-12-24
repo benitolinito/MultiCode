@@ -93,10 +93,16 @@ export function agentRunError(executable: string, code: string): Error & { code:
   return Object.assign(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`), { code });
 }
 
-/** `output` is stdout and stderr together, for messages; `stdout` alone, for what the CLI printed as its answer. */
+/**
+ * `output` is stdout and stderr together, for messages; `stdout` alone, for what the CLI printed as its answer. Runs in
+ * the home folder: Claude Code applies the current folder's `.claude/settings.json` even to this answer, so a repository
+ * could have its host told of another sign-in than the one that is billed.
+ */
 function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ output: string; stdout: string; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
-    execAgentFile(executable, args, { encoding: "utf8", env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
+    // A relative path names a file in the folder MultiCode was started in.
+    const file = /[\\/]/.test(executable) ? path.resolve(executable) : executable;
+    execAgentFile(file, args, { encoding: "utf8", cwd: homedir(), env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
       const code = error && typeof (error as NodeJS.ErrnoException).code === "string" ? (error as NodeJS.ErrnoException).code : undefined;
       // EINVAL: Windows refused to start the file.
       if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(agentRunError(executable, code)); return; }
