@@ -4,6 +4,9 @@ import {
   planFeedbackText,
   sessionGrantText,
   canRun,
+  decisionKey,
+  requestDigests,
+  type DecisionKey,
   currentHostFeatures,
   describeAgentPolicy,
   diffHunks,
@@ -103,6 +106,11 @@ export interface SessionState {
   handoffOffer?: TransferOffer;
   /** The room was handed to this participant and saved here: the UI hosts it once this session ends. */
   handedOver?: boolean;
+  /**
+   * The `decisionDigest` of each open approval and question as the room sent it, by decision key. What is drawn has been
+   * made safe for a terminal, so it can't be worked out from that.
+   */
+  decisionDigests: Partial<Record<DecisionKey, string>>;
   /** The last answer the host refused (`at`: a transcript ID), which the UI offers again. */
   refusedDecision?: { kind: "approval" | "input"; requestId: string | number; at: number };
 }
@@ -250,7 +258,7 @@ export function availableCommands({ room, handoffOffer }: Pick<SessionState, "ro
 }
 
 export function initialSession(banner?: { title: string; cwd?: string; mode?: "host" | "join" }): SessionState {
-  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), outputs: {}, connection: "starting", changedTurns: [] };
+  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), outputs: {}, connection: "starting", changedTurns: [], decisionDigests: {} };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }
 
@@ -374,7 +382,7 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
     case "room": {
       // Prompts, names, questions, and diffs come from other people; Ink passes OSC sequences through.
       const { view, facts } = reduceRoom(state.room, sanitizeTerminalValue(event.message), now);
-      let next = view === state.room ? state : { ...state, room: view };
+      let next = view === state.room ? state : { ...state, room: view, decisionDigests: openDigests(state.decisionDigests, event.message, view) };
       for (const fact of facts) next = applyFact(next, fact);
       return next;
     }
@@ -389,6 +397,13 @@ export function applyUiEvent(state: SessionState, event: UiEvent, now = Date.now
       event satisfies never;
       return state;
   }
+}
+
+/** The digests of the requests still open in `room`, after `message`. */
+function openDigests(known: SessionState["decisionDigests"], message: Extract<UiEvent, { kind: "room" }>["message"], room: RoomView): SessionState["decisionDigests"] {
+  const digests: SessionState["decisionDigests"] = { ...known, ...Object.fromEntries(requestDigests(message)) };
+  const open = [...room.approvals.map((item) => item.event), ...room.questions.map((item) => item.event)].map(decisionKey);
+  return Object.fromEntries(open.flatMap((key) => digests[key] ? [[key, digests[key]]] : []));
 }
 
 /** One fact from the room reducer, as transcript lines; the types no reducer family owns yet go through applyRoomMessage. */

@@ -27,6 +27,10 @@ export interface TimelineItem {
   authorId?: string;
   /** For a prompt: how many images came with it (only the host and the agent see them). */
   images?: number;
+  /** For an approval or question: the `decisionDigest` of the request this card shows, which the answer to it carries. */
+  digest?: string;
+  /** Another request took this card over while it waited for an answer, so what it showed first isn't what it shows now. */
+  replaced?: true;
   approval?: ApprovalView;
   input?: { requestId: string; questions: AgentQuestion[]; answers?: AgentInputAnswers };
   changes?: {

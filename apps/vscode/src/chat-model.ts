@@ -1,4 +1,4 @@
-import { approvalOutcome, approvalText, sessionGrantText, describeSpend, describeUsage, formatCost, formatTokens, hostFeature, projectCommandsOf, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalOutcome, approvalText, decisionDigest, type DecisionRequest, sessionGrantText, describeSpend, describeUsage, formatCost, formatTokens, hostFeature, projectCommandsOf, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
 import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
@@ -6,7 +6,7 @@ import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, Time
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
 export type { ChatSnapshot } from "./chat-snapshot.js";
 
-type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input" | "images">>;
+type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input" | "images" | "digest" | "replaced">>;
 
 const maxTimelineItems = 300;
 /** The first line once older entries have been dropped. */
@@ -191,7 +191,7 @@ export class ChatModel {
       }
       case "agentStarted": this.add("system", `${agentName} connected`, undefined, at); break;
       case "agentError": this.add("error", fact.message, agentName, at); break;
-      case "approvalRequested": this.upsert(at, `approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view); break;
+      case "approvalRequested": this.upsert(at, `approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view, this.requestShown(`approval:${fact.approval.requestId}`, fact.approval.event)); break;
       case "approvalResolved": {
         // A late one (afterExpiry) corrects the 'expired' guess. The settled card reads "Allowed by Ana"; older hosts name nobody.
         const id = `approval:${fact.requestId}`, current = this.find(id), resolved = approvalOutcome(fact.event), { outcome, reason, actorName } = resolved;
@@ -204,7 +204,7 @@ export class ChatModel {
       }
       case "questionAsked": {
         const { requestId, questions, turnId } = fact.question;
-        this.upsert(at, `input:${requestId}`, "input", questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, { ...(turnId ? { turnId } : {}), input: { requestId, questions } });
+        this.upsert(at, `input:${requestId}`, "input", questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, { ...this.requestShown(`input:${requestId}`, fact.question.event), ...(turnId ? { turnId } : {}), input: { requestId, questions } });
         break;
       }
       case "questionAnswered": case "questionCancelled": {
@@ -415,6 +415,14 @@ export class ChatModel {
     if (!item) return;
     const insertionIndex = diffIndex < lastActivityIndex ? lastActivityIndex : lastActivityIndex + 1;
     this.timeline.splice(insertionIndex, 0, item);
+  }
+
+  /** Which request a card shows from now on. One that takes over a card still waiting for an answer says so on it. */
+  private requestShown(id: string, event: DecisionRequest): Pick<TimelineItem, "digest" | "replaced"> {
+    const digest = decisionDigest(event), current = this.find(id);
+    const replaced = current?.status === "pending" && current.digest !== undefined && (current.replaced === true || current.digest !== digest);
+    if (current && !replaced) delete current.replaced;
+    return { digest, ...(replaced ? { replaced } : {}) };
   }
 
   approvalSubmitting(requestId: string | number): void { this.decisionSending("approval", requestId); }

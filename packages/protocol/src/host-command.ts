@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { decisionDigestSchema } from "./decision-digest.js";
 import type { Capability, RoomParticipant, WorkspaceActionAppliedEvent } from "./index.js";
 import type { UsageReport } from "./usage.js";
 
@@ -78,10 +79,12 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   /**
    * `scope` makes an accept a session grant; hosts before it strip it and do a plain accept. `feedback` sends a declined
    * plan back with changes (planFeedbackSchema); hosts before it strip it and do a plain decline, so clients send it only
-   * to a host whose welcome lists `hostFeature.planFeedback`.
+   * to a host whose welcome lists `hostFeature.planFeedback`. `digest`: the `decisionDigest` of the request the person
+   * was shown, which the host checks against the one that is open; programs from before it send none, and hosts from
+   * before it strip it.
    */
-  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema, scope: approvalScopeSchema.exactOptional(), feedback: planFeedbackSchema.exactOptional() }),
-  z.object({ type: z.literal("input.resolve"), requestId: z.string(), answers: agentInputAnswersSchema.nullable().exactOptional() }),
+  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema, scope: approvalScopeSchema.exactOptional(), feedback: planFeedbackSchema.exactOptional(), digest: decisionDigestSchema.exactOptional() }),
+  z.object({ type: z.literal("input.resolve"), requestId: z.string(), answers: agentInputAnswersSchema.nullable().exactOptional(), digest: decisionDigestSchema.exactOptional() }),
   /** The whole capability set. The host drops `host` itself, so this stays as loose as it always was. */
   z.object({ type: z.literal("capabilities"), participantId: z.string().min(1), capabilities: z.array(z.string()) }),
   /** Grant or revoke one capability, resolved on the host by exact id, then exact name. Hosts before it answer `unsupportedHostCommand`. */

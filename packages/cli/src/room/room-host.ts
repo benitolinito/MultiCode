@@ -1076,10 +1076,15 @@ export class RoomHost {
     return undefined;
   }
 
+  /** Throws unless the request a host's own answer names is open and is the one its window showed. An answer from a program that predates saying which passes. */
+  requireShown(answer: { type: "approval.resolve" | "input.resolve"; requestId: string | number; digest?: string }): void {
+    if (answer.digest !== undefined) this.matchesDecision(decisionKey(answer), answer.digest, (text) => { throw new Error(text); });
+  }
+
   /**
    * Whether an answer is to the request the agent actually made: every remote
-   * answer must carry the digest of an open request. Host-local answers don't
-   * come through here.
+   * answer must carry the digest of an open request. Host-local answers come
+   * through `requireShown`.
    */
   private matchesDecision(key: DecisionKey, digest: string | undefined, fail: (text: string) => void): boolean {
     if (digest !== undefined && this.openDecisions.get(key)?.digest === digest) return true;

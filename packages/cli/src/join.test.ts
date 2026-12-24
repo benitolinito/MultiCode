@@ -2,10 +2,10 @@ import { randomBytes } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startTestHost, testRoomCode, testWelcome } from "../../room-client/src/test-host.js";
-import { hostFeature, productVersion, roleRefusal, type Capability, type RoomParticipant } from "@multicode/protocol";
+import { decisionDigest, hostFeature, productVersion, roleRefusal, type AgentEvent, type Capability, type RoomParticipant } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { createRoomView, reduceRoom } from "@multicode/protocol/room-reducer";
-import { joinRoom, outdatedHint, participantCommand, promptForInvite, promptSubmit } from "./join.js";
+import { PrintedRequests, joinRoom, outdatedHint, participantCommand, promptForInvite, promptSubmit } from "./join.js";
 
 /** What the participant types, and how they leave, without a real stdin or signals. */
 const typed = vi.hoisted(() => ({ line: undefined as ((text: string) => void) | undefined, leave: undefined as (() => Promise<void>) | undefined }));
@@ -343,6 +343,41 @@ describe("joining without an invite argument", () => {
     cleanups.push(host.close);
     await joinRoom(`Join my MultiCode room.\nmulticode join '${directInvite(host.url)}'\n`, { name: "Grace", bootstrapOnly: true, credit: false });
     expect(host.paths).toEqual([`/v3/rooms/${testRoomCode}`]);
+  });
+});
+
+describe("answers in a plain terminal", () => {
+  const ask = (command: string, requestId = 7) => ({ type: "approval.requested" as const, requestId, approvalKind: "command", details: { command } });
+  const accept = { type: "approval.resolve" as const, requestId: 7, decision: "accept" as const };
+  const room = () => {
+    const printed = new PrintedRequests();
+    let view = createRoomView();
+    return { printed, say: (event: AgentEvent) => { view = reduceRoom(view, { type: "agent.event", event }, 0).view; printed.update(view); } };
+  };
+
+  it("name the request that was printed, and print one that took its place before an answer to it counts", () => {
+    const { printed, say } = room();
+    expect(printed.answer(accept)).toEqual({ error: "Request 7 isn't open." });
+    say(ask("echo hi"));
+    say(ask("ls", 8));
+    expect(printed.answer(accept)).toEqual({ ...accept, digest: decisionDigest(ask("echo hi")) });
+    say(ask("rm -rf build"));
+    say(ask("ls", 8));
+    expect(printed.answer({ ...accept, requestId: 8 })).toMatchObject({ digest: decisionDigest(ask("ls", 8)) });
+    expect(printed.answer(accept)).toEqual({ again: ask("rm -rf build") });
+    expect(printed.answer(accept)).toEqual({ ...accept, digest: decisionDigest(ask("rm -rf build")) });
+  });
+
+  it("don't ask twice about an ID the agent uses again, and leave the terminal UI's own digest alone", () => {
+    const { printed, say } = room();
+    say(ask("echo hi"));
+    say({ type: "approval.resolved", requestId: 7, decision: "accept" });
+    say(ask("npm test"));
+    expect(printed.answer(accept)).toMatchObject({ digest: decisionDigest(ask("npm test")) });
+    const digest = "d".repeat(43);
+    expect(participantCommand(`/approve 7 --shown=${digest} accept --partial`, createRoomView())).toEqual({ ...accept, acknowledgeTruncated: true, digest });
+    expect(participantCommand(`/answer q1 --shown=${digest} {"pick":"Yes"}`, createRoomView())).toEqual({ type: "input.resolve", requestId: "q1", answers: { pick: "Yes" }, digest });
+    expect(printed.answer({ ...accept, digest })).toEqual({ ...accept, digest });
   });
 });
 

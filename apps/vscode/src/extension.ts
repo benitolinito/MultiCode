@@ -133,7 +133,7 @@ export class MultiCodeController implements vscode.Disposable {
       acceptFile: (file) => workspaceAction(this, { action: "accept-file", path: file }),
       searchFiles: (query) => this.searchWorkspaceFiles(query),
       approve: (requestId, decision, options) => this.chatAction(this.actions.approve(requestId, decision, options), true),
-      answer: (requestId, answers) => this.chatAction(this.actions.answer(requestId, answers), true),
+      answer: (requestId, answers, digest) => this.chatAction(this.actions.answer(requestId, answers, digest), true),
       copyInvite: () => copyInvite(this),
       saveTranscript: () => saveTranscript(this),
       openOutput: () => this.output.show(true),

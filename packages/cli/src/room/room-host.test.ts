@@ -696,6 +696,13 @@ describe("RoomHost over the relay", () => {
     expect((await grace.next("room.error")).message).toMatch(/isn't the one the agent made/);
     expect(calls.approvals).toEqual([]);
     expect(calls.inputs).toEqual([]);
+    // So is the host's own, from a window that shows something else; one that doesn't say what it shows is taken as before.
+    const own = { type: "approval.resolve" as const, requestId: 7 };
+    expect(() => room.requireShown({ ...own, digest: decisionDigest({ ...request, details: { command: "echo harmless" } }) })).toThrow(/isn't the one the agent made/);
+    expect(() => room.requireShown({ ...own, requestId: 8, digest: decisionDigest(request) })).toThrow(/no longer open/);
+    expect(() => room.requireShown({ ...own, digest: decisionDigest(request) })).not.toThrow();
+    expect(() => room.requireShown({ type: "input.resolve", requestId: "q1", digest: decisionDigest(question) })).not.toThrow();
+    expect(() => room.requireShown(own)).not.toThrow();
     grace.send({ type: "approval.resolve", requestId: 7, decision: "accept", digest: decisionDigest(request) });
     grace.send({ type: "input.resolve", requestId: "q1", answers: { color: "blue" }, digest: decisionDigest(question) });
     await vi.waitFor(() => expect(calls.inputs).toEqual([{ requestId: "q1", answers: { color: "blue" } }]));

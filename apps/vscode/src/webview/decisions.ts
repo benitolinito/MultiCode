@@ -17,7 +17,7 @@ let focusedChanges: string | undefined;
 /** Cards that just sent an answer: until the card turns "Sending…" (a re-render), a double click or a second key sends nothing. */
 const sending = new WeakSet<Element>();
 /**
- * Posts a decision once per card. Its choices are disabled until the re-render that follows; if none comes (the
+ * Posts a decision once per card, with the digest of the request that card shows, whatever arrived since. Its choices are disabled until the re-render that follows; if none comes (the
  * extension didn't take it), they come back after a moment, so a card can never be left unanswerable.
  */
 function sendDecision<T extends 'approval' | 'input'>(origin: Element, type: T, payload: Parameters<typeof post<T>>[1]) {
@@ -29,7 +29,8 @@ function sendDecision<T extends 'approval' | 'input'>(origin: Element, type: T, 
     for (const button of choices) button.disabled = true;
     setTimeout(() => { sending.delete(card); for (const button of choices) if (button.isConnected) button.disabled = false; }, 1_500);
   }
-  post(type, payload);
+  const digest = card instanceof HTMLElement ? card.dataset.digest : undefined;
+  post(type, { ...payload, ...(digest ? { digest } : {}) } as typeof payload);
 }
 
 function allowedLabel(item: WebviewTimelineItem) {
@@ -52,6 +53,8 @@ function decisionShell(item: WebviewTimelineItem, iconName: string, title: strin
   if (expiredReason) { const meta = node('div', 'decision-meta', expiredReason); meta.title = expiredReason; body.append(meta); head.title = expiredReason; }
   wrap.append(body);
   wrap.dataset.decision = pending ? 'pending' : '';
+  if (item.digest) wrap.dataset.digest = item.digest;
+  if (pending && item.replaced) body.append(node('div', 'decision-truncated', 'This request changed after it was first shown. Read it again before you answer.'));
   return { wrap, body };
 }
 
@@ -108,8 +111,8 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     body.append(node('div', 'decision-truncated', 'Part of this request' + size + " was too large to show. You haven't seen all of it."));
   }
   if (pending && approval.files?.length) body.append(renderFiles(approval.files, item.diffHtml));
-  // Cut, or holding hidden characters: the user hasn't plainly seen what they'd allow, so allowing takes two clicks.
-  const twoStep = approval.truncated === true || approval.hiddenCharacters === true;
+  // Cut, holding hidden characters, or changed under them: the user hasn't plainly seen what they'd allow, so allowing takes two clicks.
+  const twoStep = approval.truncated === true || approval.hiddenCharacters === true || item.replaced === true;
   if (pending && state.canApprove && item.approval) {
     const requestId = item.approval.requestId;
     const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel', scope?: 'session') => {
@@ -123,7 +126,7 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     const cancel = decide('ghost', label('cancel', 'Stop turn'), 'cancel');
     cancel.title = 'Deny and end this turn';
     // Why allowing takes two clicks: part of the request is missing, or it only holds hidden characters (shown escaped).
-    const despite = approval.truncated === true ? ' without seeing all…' : ' despite hidden characters…';
+    const despite = approval.truncated === true ? ' without seeing all…' : approval.hiddenCharacters === true ? ' despite hidden characters…' : ' the changed request…';
     const choices = [twoStep ? confirmTwice(requestId, '', 'Allow' + despite, 'Click again to allow', true) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept')];
     // The host offers this exact command for the rest of the session; the description says what that covers. A grant
     // goes on allowing it without asking anyone, so it always takes two clicks.

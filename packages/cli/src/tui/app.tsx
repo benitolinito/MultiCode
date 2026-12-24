@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
-import { agentModesOf, canRun, extractInvite, hostFeature, joinInviteEnv, maxPlanFeedbackChars, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
+import { agentModesOf, canRun, decisionKey, extractInvite, hostFeature, joinInviteEnv, maxPlanFeedbackChars, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
 import { append, approvalModeLabel, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
@@ -143,7 +143,10 @@ export function InteractiveCli({
 
   const approval = session.room.approvals[0]?.view;
   const pendingQuestion = approval ? undefined : session.room.questions[0];
-  const questionId = pendingQuestion?.requestId;
+  /** The digest of the request on screen: the answer carries it, so it can't reach another request that took over the ID. */
+  const shownDigest = approval ? session.decisionDigests[decisionKey({ type: "approval.requested", requestId: approval.requestId })] : pendingQuestion ? session.decisionDigests[decisionKey(pendingQuestion.event)] : undefined;
+  const shown = shownDigest ? ` --shown=${shownDigest}` : "";
+  const questionId = pendingQuestion && `${pendingQuestion.requestId}${shown}`;
   const question = questionState.requestId === questionId ? questionState.progress : freshProgress;
   const setQuestion = (next: QuestionProgress | ((current: QuestionProgress) => QuestionProgress)): void => setQuestionState((state) => {
     const current = state.requestId === questionId ? state.progress : freshProgress;
@@ -190,11 +193,14 @@ export function InteractiveCli({
   // Each approval, and each question of a request, starts fresh and arms its keys in the render where this user can first
   // act on it (an effect ran too late and undid a press made before it). One shown while they couldn't, before they were
   // made a reviewer or prompter, only starts then.
-  const shownDecision = approval && canApprove ? `approval:${String(approval.requestId)}` : pendingQuestion && canPrompt ? `input:${pendingQuestion.requestId}:${question.index}` : undefined;
+  const shownDecision = approval && canApprove ? `approval:${String(approval.requestId)}${shown}` : pendingQuestion && canPrompt ? `input:${questionId}:${question.index}` : undefined;
   const [armedDecision, setArmedDecision] = useState<string | undefined>(undefined);
   // An approval starts on Deny with no first press, even one the user could act on before (a role taken and given back).
   if (armedDecision !== shownDecision) {
     setArmedDecision(shownDecision); setApprovalChoice(1); setConfirmingApproval(undefined); decisionShownAt.current = now(); engaged.current = false;
+    // Another request under an ID answered before (IDs start over with the agent) hasn't been answered yet.
+    if (approval) sentDecisions.current.delete(`approval:${String(approval.requestId)}`);
+    else if (pendingQuestion && question.index === 0) sentDecisions.current.delete(`input:${pendingQuestion.requestId}`);
     // The plan was settled (or this user stopped reviewing) while they wrote changes: the prompt draft comes back, and
     // what they wrote goes to the history (↑), never into the next prompt by accident.
     if (changesFor !== undefined) {
@@ -493,7 +499,7 @@ export function InteractiveCli({
     }
     if (sentDecisions.current.has(`input:${pending.requestId}`)) return;
     sentDecisions.current.add(`input:${pending.requestId}`);
-    send(`/answer ${pending.requestId} ${JSON.stringify(answers)}`);
+    send(`/answer ${pending.requestId}${shown} ${JSON.stringify(answers)}`);
   };
 
   /** ↑ (-1) to an earlier prompt, ↓ (1) back towards the text being written, which waits below the newest one. */
@@ -612,7 +618,7 @@ export function InteractiveCli({
         if (sentDecisions.current.has(id)) return;
         sentDecisions.current.add(id);
         sentChanges.current.set(id, text);
-        send(`/approve ${String(approval.requestId)} decline ${JSON.stringify(text)}`);
+        send(`/approve ${String(approval.requestId)}${shown} decline ${JSON.stringify(text)}`);
         back();
         return;
       }
@@ -654,7 +660,7 @@ export function InteractiveCli({
         if (option.decision === "accept" && (partial || option.session) && !(confirming && approvalChoice === index)) { setApprovalChoice(index); setConfirmingApproval(approval.requestId); engaged.current = true; return; }
         sentDecisions.current.add(id);
         const acknowledge = option.decision === "accept" && approval.truncated && session.room.localRole === "participant" ? " --partial" : "";
-        send(`/approve ${String(approval.requestId)} ${option.session ? "accept-session" : option.decision}${acknowledge}`);
+        send(`/approve ${String(approval.requestId)}${shown} ${option.session ? "accept-session" : option.decision}${acknowledge}`);
       };
       // A key that doesn't decide puts the highlight back on Deny and drops a first press, so neither a highlight moved
       // nor a choice begun before typing went on is taken by the enter that submits what was typed.
@@ -684,7 +690,7 @@ export function InteractiveCli({
       if (submission && "cancel" in submission) {
         if (!sentDecisions.current.has(`input:${pendingQuestion.requestId}`)) {
           sentDecisions.current.add(`input:${pendingQuestion.requestId}`);
-          send(`/answer ${pendingQuestion.requestId} cancel`);
+          send(`/answer ${pendingQuestion.requestId}${shown} cancel`);
         }
         return;
       }

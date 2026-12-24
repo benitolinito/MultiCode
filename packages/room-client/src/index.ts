@@ -2,8 +2,6 @@ import {
   ParticipantSession,
   checkHistoryEntries,
   checkRoomServerMessage,
-  decisionDigest,
-  decisionKey,
   newRejoinIdentity,
   HostProofError,
   HostVerifier,
@@ -15,7 +13,6 @@ import {
   sessionKey,
   type ParsedInvite,
   type ParticipantControl,
-  type DecisionKey,
   type ParticipantHelloFields,
   type RoomClientMessage,
   type RoomServerMessage,
@@ -98,8 +95,6 @@ export class RoomClient {
   /** The room run and the last conversation message seen, so a reconnect asks only for what it missed. */
   private historyEpoch: string | undefined;
   private historySeq = 0;
-  /** `decisionDigest` of each approval and question seen, so an answer says exactly what it answers. */
-  private readonly decisionDigests = new Map<DecisionKey, string>();
 
   constructor(private readonly options: RoomClientOptions) {
     const invite = options.invite;
@@ -141,12 +136,16 @@ export class RoomClient {
    * Seal and send a message to the host. False until the host has admitted this
    * connection, or when the sealed message is too large for the relay (an
    * `error` notice says so), since an oversized frame would cost the connection.
+   *
+   * An answer to an approval or question needs the `digest` of the request the person was shown (`decisionDigest`).
+   * Only the UI that drew it knows that, so sending an answer without one is a mistake in the caller, and throws.
    */
   send(message: RoomClientMessage): boolean {
+    if ((message.type === "approval.resolve" || message.type === "input.resolve") && message.digest === undefined) throw new Error("This answer doesn't say which request it was for, so it wasn't sent.");
     const socket = this.socket;
     const session = this.session;
     if (!socket || socket.readyState !== WebSocket.OPEN || !session?.accepted) return false;
-    const frame = session.seal(this.withDigest(message));
+    const frame = session.seal(message);
     if (frame.byteLength > maxSealedPayloadBytes) {
       this.diagnostic("send.oversized", { type: message.type, bytes: frame.byteLength });
       this.options.onNotice?.({ kind: "error", message: oversizedMessage });
@@ -154,22 +153,6 @@ export class RoomClient {
     }
     socket.send(frame);
     return true;
-  }
-
-  private withDigest(message: RoomClientMessage): RoomClientMessage {
-    if ((message.type !== "approval.resolve" && message.type !== "input.resolve") || message.digest) return message;
-    const digest = this.decisionDigests.get(decisionKey(message));
-    return digest ? { ...message, digest } : message;
-  }
-
-  private trackDecisions(message: RoomServerMessage): void {
-    const events = message.type === "agent.event" ? [message.event]
-      : message.type === "room.history" ? message.entries.flatMap((entry) => entry.message.type === "agent.event" ? [entry.message.event] : [])
-      : [];
-    for (const event of events) {
-      if (event.type === "approval.requested" || event.type === "input.requested") this.decisionDigests.set(decisionKey(event), decisionDigest(event));
-    }
-    while (this.decisionDigests.size > 500) this.decisionDigests.delete(this.decisionDigests.keys().next().value as DecisionKey);
   }
 
   private open(status: "connecting" | "reconnecting"): void {
@@ -309,7 +292,6 @@ export class RoomClient {
         await this.fatal(message.message, message.code !== undefined ? { code: message.code, outdated: message.code === closeCode.outdated } : undefined);
         return;
       }
-      this.trackDecisions(message);
       await this.options.onMessage(message, bytes.byteLength);
     }
   }

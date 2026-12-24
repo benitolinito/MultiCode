@@ -49,11 +49,12 @@ export class RoomActions {
    * `acknowledgeTruncated` goes to a remote host only: the host's own approval goes over its trusted control socket and needs none.
    * `scope: "session"` ("Allow for this session") goes either way; hosts before session grants do a plain accept.
    * `feedback` (a plan sent back with changes) goes either way, offered only when the room's host lists `hostFeature.planFeedback`.
+   * `digest` (the request on the card, see `decisionDigest`) goes either way; the host refuses an answer to any other request.
    */
-  approve(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true; scope?: ApprovalScope; feedback?: string } = {}): Promise<ActionResult> {
-    return this.ownerRouted("approval", { type: "approval.resolve", requestId, decision, ...(options.scope ? { scope: options.scope } : {}), ...(options.feedback ? { feedback: options.feedback } : {}) }, (bridge) => bridge.resolveApproval(requestId, decision, options));
+  approve(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true; scope?: ApprovalScope; feedback?: string; digest?: string } = {}): Promise<ActionResult> {
+    return this.ownerRouted("approval", { type: "approval.resolve", requestId, decision, ...(options.scope ? { scope: options.scope } : {}), ...(options.feedback ? { feedback: options.feedback } : {}), ...(options.digest ? { digest: options.digest } : {}) }, (bridge) => bridge.resolveApproval(requestId, decision, options));
   }
-  answer(requestId: string, answers: AgentInputAnswers | null): Promise<ActionResult> { return this.ownerRouted("answer", { type: "input.resolve", requestId, answers }, (bridge) => bridge.resolveInput(requestId, answers)); }
+  answer(requestId: string, answers: AgentInputAnswers | null, digest?: string): Promise<ActionResult> { return this.ownerRouted("answer", { type: "input.resolve", requestId, answers, ...(digest ? { digest } : {}) }, (bridge) => bridge.resolveInput(requestId, answers, digest)); }
   interrupt(): Promise<ActionResult> { return this.ownerRouted("stop request", { type: "interrupt" }, (bridge) => bridge.requestInterrupt()); }
   workspace(action: WorkspaceAction): Promise<ActionResult> { return this.ownerRouted("request", { type: "workspace.action", action }, (bridge) => bridge.sendWorkspaceAction(action)); }
 

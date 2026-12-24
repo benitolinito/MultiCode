@@ -284,7 +284,7 @@ function decide(view: RoomView, event: DecisionEvent, key: DecisionKey, at: numb
       return { ...view, approvals: [...view.approvals.filter((item) => !same(item)), next], expiredDecisionKeys };
     }
     case "input.requested": {
-      const next = { requestId: event.requestId, questions: event.questions ?? [], ...placed };
+      const next = { requestId: event.requestId, questions: event.questions ?? [], event, ...placed };
       emit({ kind: "questionAsked", question: next });
       return { ...view, questions: [...view.questions.filter((item) => !same(item)), next], expiredDecisionKeys };
     }

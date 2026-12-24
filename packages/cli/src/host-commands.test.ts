@@ -11,6 +11,9 @@ import { discardUsage, executeHostCommand, handoffUsage, parseSlashCommand, plan
 const participant = (id: string, name: string, capabilities: RoomParticipant["capabilities"] = ["viewer"]) => ({ id, name, capabilities }) as RoomParticipant;
 const usage = { usage: [], promptLimit: null };
 
+/** The digest of the request the fake engine has open. */
+const open = "o".repeat(43);
+
 /** A fake engine that records every call it gets. */
 function fakeEngine(people: RoomParticipant[] = []) {
   const calls: Array<[string, ...unknown[]]> = [];
@@ -24,6 +27,8 @@ function fakeEngine(people: RoomParticipant[] = []) {
       usageReport: record("usageReport", usage),
       setPromptLimit: record("setPromptLimit", undefined),
       resumeQueue: record("resumeQueue", { resumed: true }),
+      // Not recorded as a call: it only refuses, here any answer but one to `open`.
+      requireShown: ({ digest }) => { if (digest !== undefined && digest !== open) throw new Error("isn't the one"); },
     },
     status: record("status", { roomId: "R", mode: "local", workspacePath: "/w", participants: people }),
     interrupt: record("interrupt", Promise.resolve()),
@@ -91,6 +96,9 @@ describe("parseSlashCommand", () => {
     ["/approve 12 accept-session", { command: { type: "approval.resolve", requestId: 12, decision: "accept", scope: "session" } }],
     ["/revoke-grants", { command: { type: "revoke-grants" } }],
     ["/resume-queue", { command: { type: "resume-queue" } }],
+    [`/approve 12 --shown=${open} accept-session`, { command: { type: "approval.resolve", requestId: 12, decision: "accept", scope: "session", digest: open } }],
+    [`/approve 12 --shown=${open} decline "Fewer steps"`, { command: { type: "approval.resolve", requestId: 12, decision: "decline", feedback: "Fewer steps", digest: open } }],
+    [`/answer q1 --shown=${open} cancel`, { command: { type: "input.resolve", requestId: "q1", answers: null, digest: open } }],
     ["/answer q1 cancel", { command: { type: "input.resolve", requestId: "q1", answers: null } }],
     ['/answer q1 {"color":"blue"}', { command: { type: "input.resolve", requestId: "q1", answers: { color: "blue" } } }],
     ["/usage", { command: { type: "usage" } }],
@@ -146,6 +154,15 @@ describe("parseSlashCommand", () => {
 });
 
 describe("executeHostCommand", () => {
+  it.each<HostCommand>([
+    { type: "approval.resolve", requestId: 7, decision: "accept", digest: "x".repeat(43) },
+    { type: "input.resolve", requestId: "q1", answers: { color: "blue" }, digest: "x".repeat(43) },
+  ])("answers nothing when $type is for a request other than the one shown", async (command) => {
+    const { engine, calls } = fakeEngine();
+    await expect(executeHostCommand(engine, command)).rejects.toThrow("isn't the one");
+    expect(calls).toEqual([]);
+  });
+
   it.each<[HostCommand, string, unknown[]]>([
     [{ type: "status" }, "status", []],
     [{ type: "prompt", text: "hi", model: "m1" }, "submitHostPrompt", ["hi", { model: "m1" }]],
@@ -155,6 +172,8 @@ describe("executeHostCommand", () => {
     [{ type: "approval.resolve", requestId: 7, decision: "accept" }, "resolveApproval", [7, "accept"]],
     [{ type: "approval.resolve", requestId: 7, decision: "accept", scope: "session" }, "resolveApproval", [7, "accept", "session"]],
     [{ type: "approval.resolve", requestId: 7, decision: "decline", feedback: "Use SQLite" }, "resolveApproval", [7, "decline", undefined, "Use SQLite"]],
+    [{ type: "approval.resolve", requestId: 7, decision: "accept", digest: open }, "resolveApproval", [7, "accept"]],
+    [{ type: "input.resolve", requestId: "q1", digest: open }, "resolveInput", ["q1", null]],
     [{ type: "revoke-grants" }, "revokeGrants", []],
     [{ type: "input.resolve", requestId: "q1" }, "resolveInput", ["q1", null]],
     [{ type: "capabilities", participantId: "p1", capabilities: ["viewer"] }, "setParticipantCapabilities", ["p1", ["viewer"]]],

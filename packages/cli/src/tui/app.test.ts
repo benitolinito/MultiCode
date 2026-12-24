@@ -4,7 +4,8 @@ import React from "react";
 import { render } from "ink-testing-library";
 import stringWidth from "string-width";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentLogin, RoomAlert } from "@multicode/protocol";
+import { decisionDigest, type AgentLogin, type RoomAlert } from "@multicode/protocol";
+import { shownRequest } from "../host-commands.js";
 import type { UiEvent } from "../ui-events.js";
 import { InteractiveCli } from "./app.js";
 import { lineReader } from "./session-process.js";
@@ -53,10 +54,13 @@ function launch(login: AgentLogin, consented = false, extra: Partial<React.Compo
   return { child, spawnSession, acceptPlan, alerts, instance, clock };
 }
 
+/** Answers without the digest of the request that was on screen, which the test for it reads; see shownRequest. */
+const withoutDigest = (line: unknown): string => typeof line === "string" ? shownRequest(line).text : line as string;
+
 async function startHost(extra: Partial<React.ComponentProps<typeof InteractiveCli>> = {}) {
   const { child, spawnSession, alerts, instance, clock } = launch(apiKey, false, extra);
   const lines: string[] = [];
-  child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
+  child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => withoutDigest(JSON.parse(line)))));
   instance.stdin.write("2");
   await waitFor(() => expect(spawnSession).toHaveBeenCalledWith(["host", "--agent", "claude", "--claude-auth", "api-key", "--name", "Ben"]));
   child.emitUi({ kind: "hosting", self: host, roomCode: "TEST1-ROOM2", agentConfig });
@@ -279,6 +283,34 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("answers the request on screen, and starts over when another takes its ID", async () => {
+    const { child, instance, clock } = await startHost();
+    const sent: ReturnType<typeof shownRequest>[] = [];
+    child.stdin.on("data", (chunk: Buffer) => sent.push(...chunk.toString().split("\n").filter(Boolean).map((line) => shownRequest(JSON.parse(line) as string))));
+    // The control character is taken out before it is drawn, so the digest must be of the request as it came.
+    const ask = (command: string) => ({ type: "approval.requested" as const, requestId: 7, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command } } });
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: ask("echo\u0007 hi") } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("echo"));
+    clock.advance(5_000);
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: ask("rm -rf \u0007build") } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("rm -rf"));
+    // The key was meant for the first one: the second hasn't been on screen long enough to be allowed.
+    instance.stdin.write("1");
+    await settle();
+    expect(sent).toEqual([]);
+    clock.advance(5_000);
+    instance.stdin.write("2");
+    await waitFor(() => expect(sent).toEqual([{ text: "/approve 7 decline", digest: decisionDigest(ask("rm -rf \u0007build")) }]));
+    // The agent started over and uses the ID again.
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 7, decision: "decline" } } });
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: ask("npm test") } });
+    await waitFor(() => expect(instance.lastFrame()).toContain("npm test"));
+    clock.advance(5_000);
+    instance.stdin.write("2");
+    await waitFor(() => expect(sent.at(-1)).toEqual({ text: "/approve 7 decline", digest: decisionDigest(ask("npm test")) }));
+    instance.cleanup();
+  });
+
   it("answers an approval with a single key once it has been on screen, starting on Deny", async () => {
     const { child, instance, lines, clock } = await startHost();
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 42, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "rm -rf dist" } } } } });
@@ -464,7 +496,7 @@ describe("InteractiveCli", () => {
     const child = new FakeSessionProcess(), clock = fakeClock();
     const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
     const lines: string[] = [];
-    child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
+    child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => withoutDigest(JSON.parse(line)))));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or token"));
     instance.stdin.write("ABCDE-FGHIJ.secret");
@@ -573,7 +605,7 @@ describe("InteractiveCli", () => {
     const child = new FakeSessionProcess(), clock = fakeClock();
     const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child, now: clock.now }));
     const lines: string[] = [];
-    child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
+    child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => withoutDigest(JSON.parse(line)))));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.secret");
@@ -811,7 +843,7 @@ describe("InteractiveCli", () => {
     const child = new FakeSessionProcess();
     const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js" }, spawnSession: () => child }));
     const lines: string[] = [];
-    child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string)));
+    child.stdin.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((line) => withoutDigest(JSON.parse(line)))));
     instance.stdin.write("3");
     await waitFor(() => expect(instance.lastFrame()).toContain("Paste the invite message or room token"));
     instance.stdin.write("ABCDE-FGHIJ.secret");

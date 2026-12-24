@@ -96,6 +96,8 @@ afterEach(async () => {
 });
 
 describe("CollaborationBridge", () => {
+  const digest = "d".repeat(43);
+
   it("joins through the encrypted session and sends plaintext messages inside it", async () => {
     const host = await startHost();
     const { bridge, messages } = bridgeWithSpies();
@@ -108,28 +110,31 @@ describe("CollaborationBridge", () => {
 
     expect(bridge.sendPrompt("fix the bug", { model: "m1" })).toBe(true);
     expect(bridge.sendWorkspaceAction({ action: "revert-file", path: "src/a.ts" })).toBe(true);
-    expect(bridge.resolveInput("req-1", { color: "blue" })).toBe(true);
+    expect(bridge.resolveInput("req-1", { color: "blue" }, digest)).toBe(true);
+    // An answer that doesn't say which request the person saw is a bug here, never sent.
+    expect(() => bridge.resolveInput("req-1", { color: "blue" })).toThrow("doesn't say which request");
+    expect(() => bridge.resolveApproval(9, "accept")).toThrow("doesn't say which request");
     expect(bridge.requestInterrupt()).toBe(true);
-    expect(bridge.resolveApproval(7, "accept", { acknowledgeTruncated: true })).toBe(true);
-    expect(bridge.resolveApproval(8, "decline", { acknowledgeTruncated: true })).toBe(true);
-    expect(bridge.resolveApproval(9, "accept")).toBe(true);
-    expect(bridge.resolveApproval(10, "accept", { scope: "session" })).toBe(true);
-    expect(bridge.resolveApproval(11, "decline", { scope: "session" })).toBe(true);
-    expect(bridge.resolveApproval(12, "decline", { feedback: " Use SQLite " })).toBe(true);
-    expect(bridge.resolveApproval(13, "accept", { feedback: "Use SQLite" })).toBe(true);
+    expect(bridge.resolveApproval(7, "accept", { acknowledgeTruncated: true, digest })).toBe(true);
+    expect(bridge.resolveApproval(8, "decline", { acknowledgeTruncated: true, digest })).toBe(true);
+    expect(bridge.resolveApproval(9, "accept", { digest })).toBe(true);
+    expect(bridge.resolveApproval(10, "accept", { scope: "session", digest })).toBe(true);
+    expect(bridge.resolveApproval(11, "decline", { scope: "session", digest })).toBe(true);
+    expect(bridge.resolveApproval(12, "decline", { feedback: " Use SQLite ", digest })).toBe(true);
+    expect(bridge.resolveApproval(13, "accept", { feedback: "Use SQLite", digest })).toBe(true);
     await waitFor(() => expect(host.received).toHaveLength(11));
     expect(host.received).toEqual([
       { type: "prompt.submit", promptId: expect.any(String), text: "fix the bug", model: "m1" },
       { type: "workspace.action", action: { action: "revert-file", path: "src/a.ts" } },
-      { type: "input.resolve", requestId: "req-1", answers: { color: "blue" } },
+      { type: "input.resolve", requestId: "req-1", answers: { color: "blue" }, digest },
       { type: "agent.interrupt.request" },
-      { type: "approval.resolve", requestId: 7, decision: "accept", acknowledgeTruncated: true },
-      { type: "approval.resolve", requestId: 8, decision: "decline" },
-      { type: "approval.resolve", requestId: 9, decision: "accept" },
-      { type: "approval.resolve", requestId: 10, decision: "accept", scope: "session" },
-      { type: "approval.resolve", requestId: 11, decision: "decline" },
-      { type: "approval.resolve", requestId: 12, decision: "decline", feedback: "Use SQLite" },
-      { type: "approval.resolve", requestId: 13, decision: "accept" },
+      { type: "approval.resolve", requestId: 7, decision: "accept", acknowledgeTruncated: true, digest },
+      { type: "approval.resolve", requestId: 8, decision: "decline", digest },
+      { type: "approval.resolve", requestId: 9, decision: "accept", digest },
+      { type: "approval.resolve", requestId: 10, decision: "accept", scope: "session", digest },
+      { type: "approval.resolve", requestId: 11, decision: "decline", digest },
+      { type: "approval.resolve", requestId: 12, decision: "decline", feedback: "Use SQLite", digest },
+      { type: "approval.resolve", requestId: 13, decision: "accept", digest },
     ]);
   });
 

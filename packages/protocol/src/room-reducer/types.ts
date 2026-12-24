@@ -28,7 +28,7 @@ export interface RunningTool {
 /** An approval the agent asked for that nobody has resolved yet; `view` is how every client shows it. `turnId`: set only while exactly one turn runs. */
 export interface PendingApproval { requestId: string | number; approvalKind: string; view: ApprovalView; event: Extract<AgentEvent, { type: "approval.requested" }>; turnId?: string; requestedAt: number }
 /** A structured question the agent asked that nobody has answered yet. */
-export interface PendingQuestion { requestId: string; questions: AgentQuestion[]; turnId?: string; requestedAt: number }
+export interface PendingQuestion { requestId: string; questions: AgentQuestion[]; event: Extract<AgentEvent, { type: "input.requested" }>; turnId?: string; requestedAt: number }
 /** Why the open decisions expired: as the host does, a turn end or agent exit closes every one. */
 export type DecisionExpiry = "turn-ended" | "turn-stopped" | "agent-exited";
 

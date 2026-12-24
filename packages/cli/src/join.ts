@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { canRun, hostingClientFeatures, newRejoinIdentity, type TransferOffer, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { canRun, decisionDigest, decisionKey, hostingClientFeatures, newRejoinIdentity, type TransferOffer, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type DecisionKey, type DecisionRequest, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { canRewindConversation, createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
-import { discardPattern, discardUsage, planFeedbackArgument, planFeedbackPattern, rewindPattern, rewindUsage } from "./host-commands.js";
+import { discardPattern, discardUsage, planFeedbackArgument, planFeedbackPattern, rewindPattern, rewindUsage, shownRequest } from "./host-commands.js";
 import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -19,6 +19,38 @@ import { sanitizeTerminalText, sanitizeTerminalValue } from "./terminal-text.js"
 
 export const outdatedHint = updateHint();
 
+type AnswerCommand = Extract<RoomClientMessage, { type: "approval.resolve" | "input.resolve" }>;
+const isAnswer = (message: RoomClientMessage): message is AnswerCommand => message.type === "approval.resolve" || message.type === "input.resolve";
+
+/**
+ * The open requests as a plain terminal printed them. Someone there answers by ID, so what they are answering is the
+ * request last printed under it, unless another took its place: that one is printed again before an answer to it counts.
+ */
+export class PrintedRequests {
+  private open = new Map<DecisionKey, { event: DecisionRequest; digest: string; replaced: boolean }>();
+
+  /** After each message has been printed. */
+  update(view: RoomView): void {
+    const events: DecisionRequest[] = [...view.approvals.map((item) => item.event), ...view.questions.map((item) => item.event)];
+    this.open = new Map(events.map((event) => {
+      const key = decisionKey(event), before = this.open.get(key);
+      if (before?.event === event) return [key, before];
+      const digest = decisionDigest(event);
+      return [key, { event, digest, replaced: Boolean(before && (before.replaced || before.digest !== digest)) }];
+    }));
+  }
+
+  /** The answer with the digest of what it answers, or the request to print again when it isn't the one first printed. */
+  answer(command: AnswerCommand): AnswerCommand | { again: DecisionRequest } | { error: string } {
+    if (command.digest !== undefined) return command;
+    const request = this.open.get(decisionKey(command));
+    if (!request) return { error: `Request ${String(command.requestId)} isn't open.` };
+    if (!request.replaced) return { ...command, digest: request.digest };
+    request.replaced = false;
+    return { again: request.event };
+  }
+}
+
 /**
  * A line a participant typed: a message for the host, an error to show, or a prompt. `/approve <id> accept|accept-session|decline|cancel
  * [--partial]`, or `/approve <id> decline "<feedback as a JSON string>"` for a plan sent back with changes, always needs an id; `accept-session` is an accept that also allows the command for the session (approving whatever is first is a review risk); `--partial` says the user was told part
@@ -26,7 +58,12 @@ export const outdatedHint = updateHint();
  * said who this is, what their roles don't allow (protocol's roomCommands) is refused here, in the host's words.
  * `/rewind <turn-id>` and `/discard <hunk-id> <path>` (the terminal UI's) go only to a host that lists their feature.
  */
-export function participantCommand(text: string, view: RoomView): RoomClientMessage | { error: string } | { prompt: string } {
+export function participantCommand(line: string, view: RoomView): RoomClientMessage | { error: string } | { prompt: string } {
+  const { text, digest } = shownRequest(line);
+  if (digest !== undefined) {
+    const command = participantCommand(text, view);
+    return "type" in command && isAnswer(command) ? { ...command, digest } : command;
+  }
   const refused = (id: RoomCommandId): { error: string } | undefined => self(view) && !canRun(view, id) ? { error: roleRefusal(roomCommands[id].role) } : undefined;
   const older = (feature: string, what: string): { error: string } | undefined => view.hostFeatures?.includes(feature) ? undefined : { error: `The host runs an older MultiCode that can't ${what}.` };
   // `/approve <id> decline "<feedback>"` sends a plan back with changes; an older host would drop them and only decline.
@@ -160,6 +197,7 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
   let warnedUnavailable = false;
   let input: Interface | undefined;
   let view = createRoomView();
+  const printed = new PrintedRequests();
   let finish: () => void = () => undefined;
   const finished = new Promise<void>((resolve) => { finish = resolve; });
   // Kept for the whole run, so a handoff's answer can be signed with the key the host admitted this client under.
@@ -184,6 +222,7 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
       view = reduceRoom(view, message, Date.now()).view;
       if (view.agentConfig) setActiveAgentDisplayName(view.agentConfig.displayName);
       printRoomMessage(message);
+      printed.update(view);
       // The host refuses a plain accept of a request it had to cut; say how to allow it knowingly.
       if (!uiEventsEnabled() && message.type === "agent.event" && message.event.type === "approval.requested" && message.event.truncated) {
         console.error(err.warning(`  Part of this request was too large to show. To allow it without seeing all of it: /approve ${sanitizeTerminalText(String(message.event.requestId))} accept --partial`));
@@ -232,6 +271,16 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
   });
 
   const send = (message: RoomClientMessage): void => {
+    if (isAnswer(message)) {
+      const answer = printed.answer(message);
+      if ("error" in answer) { console.error(err.error(sanitizeTerminalText(answer.error))); return; }
+      if ("again" in answer) {
+        console.error(err.warning(`Request ${sanitizeTerminalText(String(message.requestId))} changed after it was first shown, so nothing was answered. Here it is again; answer it if you still want to.`));
+        printRoomMessage({ type: "agent.event", event: answer.again });
+        return;
+      }
+      message = answer;
+    }
     // An admitted client refuses only an oversized message, and its notice already said so.
     if (!room.send(message) && !room.admitted) console.error(err.warning("Not connected; that was not sent."));
   };

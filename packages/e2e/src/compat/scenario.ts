@@ -182,10 +182,12 @@ export async function runProcessScenario(options: ProcessScenarioOptions): Promi
   const graceFrom = grace.messages.items.length;
   submit(bob, scenarioText.approve);
   const requested = await grace.messages.waitFor((message) => agentEvent(message)?.type === "approval.requested", { from: graceFrom, what: "the approval request" });
-  const requestId = (agentEvent(requested) as Extract<AgentEvent, { type: "approval.requested" }>).requestId;
-  bob.send({ type: "approval.resolve", requestId, decision: "accept" });
+  const request = agentEvent(requested) as Extract<AgentEvent, { type: "approval.requested" }>;
+  // What its UI does from 0.7.13: clients before it add the digest themselves, or predate digests.
+  const answer = { type: "approval.resolve" as const, requestId: request.requestId, decision: "accept" as const, ...(has("digest") ? { digest: decisionDigest(request) } : {}) };
+  bob.send(answer);
   await bob.messages.waitFor((message) => message.type === "room.error" && /reviewer/.test(message.message), { from, what: "Bob's approval to be refused" });
-  grace.send({ type: "approval.resolve", requestId, decision: "accept" });
+  grace.send(answer);
   if (options.host.hostFeatures.includes("digest") && !has("digest")) {
     // The security floor: a host that checks digests refuses an answer from a client that can't send one.
     await grace.messages.waitFor((message) => message.type === "room.error" && /Update MultiCode/.test(message.message), { from: graceFrom, what: "Grace's digest-less approval to be refused" });

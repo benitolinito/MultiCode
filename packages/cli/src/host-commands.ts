@@ -10,7 +10,7 @@ import type { RoomHost } from "./room/room-host.js";
  * session subcommands, VS Code) and the slash commands typed on its stdin.
  */
 export interface HostEngine {
-  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setSpendLimit" | "setParticipantCapabilities" | "resumeQueue">;
+  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setSpendLimit" | "setParticipantCapabilities" | "resumeQueue" | "requireShown">;
   status(): HostStatus;
   /** Announces the stop to the room while a prompt is active, then interrupts the agent. */
   interrupt(): Promise<void>;
@@ -44,10 +44,11 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
     case "workspace.action": return engine.applyWorkspaceAction(command.action);
     case "mode": return engine.changeMode(command.mode);
     case "approval.resolve":
+      engine.room.requireShown(command);
       await (command.feedback !== undefined ? engine.resolveApproval(command.requestId, command.decision, command.scope, command.feedback)
         : engine.resolveApproval(command.requestId, command.decision, ...(command.scope ? [command.scope] as const : [])));
       return { resolved: true };
-    case "input.resolve": await engine.resolveInput(command.requestId, command.answers ?? null); return { resolved: true };
+    case "input.resolve": engine.room.requireShown(command); await engine.resolveInput(command.requestId, command.answers ?? null); return { resolved: true };
     case "capabilities": {
       const { warning } = engine.room.setParticipantCapabilities(command.participantId, command.capabilities as Capability[]);
       return { updated: true, ...(warning ? { warning } : {}) };
@@ -115,8 +116,22 @@ export function planFeedbackArgument(json: string): { feedback: string } | { err
 
 export const handoffUsage = `Usage: /handoff <participant> full|summary, or /handoff cancel. ${handoffConversationChoice}`;
 
+/**
+ * An answer from the terminal UI, which says which request it had on screen: `/approve <id> --shown=<digest> accept`, the
+ * digest being the request's `decisionDigest`. Gives the answer without it, as a person types one, and the digest.
+ */
+export function shownRequest(text: string): { text: string; digest?: string } {
+  const match = /^(\/(?:approve|answer)\s+\S+)\s+--shown=([A-Za-z0-9_-]{43})(\s[\s\S]*)$/.exec(text);
+  return match ? { text: `${match[1]}${match[3]}`, digest: match[2] as string } : { text };
+}
+
 /** Reads a line typed on the host's stdin: a slash command, or else a prompt (unknown /words included, as always). */
-export function parseSlashCommand(text: string): SlashCommand {
+export function parseSlashCommand(line: string): SlashCommand {
+  const { text, digest } = shownRequest(line);
+  if (digest !== undefined) {
+    const parsed = parseSlashCommand(text);
+    return "command" in parsed && (parsed.command.type === "approval.resolve" || parsed.command.type === "input.resolve") ? { ...parsed, command: { ...parsed.command, digest } } : parsed;
+  }
   if (text === "/interrupt" || text === "/stop") return { command: { type: "interrupt" } };
   if (text === "/end") return { command: { type: "end" } };
   if (text === "/usage") return { command: { type: "usage" } };

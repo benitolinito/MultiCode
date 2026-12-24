@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { agentInputAnswersSchema, approvalDecisionSchema, approvalRequestIdSchema, approvalScopeSchema, planFeedbackSchema, workspaceActionSchema, type ApprovalScope } from "./host-command.js";
 import { agentPermissionModes, projectCommandsOf, type AgentConfig, type AgentPermissionMode, type AgentProvider } from "./agent-config.js";
 import type { ApprovalKind } from "./approval-view.js";
+import { decisionDigestSchema } from "./decision-digest.js";
 import type { AgentPolicySummary } from "./policy.js";
 import type { ProtocolCapability } from "./features.js";
 import type { UsageReport } from "./usage.js";
@@ -381,28 +381,6 @@ export interface AgentConversationTurn {
  * What a participant sends the host, inside the encrypted session (see
  * `session.ts`). The relay never sees these.
  */
-const decisionDigestSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional();
-
-/** JSON with object keys sorted, so the same value always gives the same text. */
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value).sort().filter((key) => (value as Record<string, unknown>)[key] !== undefined).map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
-
-/**
- * A fingerprint of an approval or question exactly as it was shown. A
- * reviewer's answer carries it, and the host refuses the answer when it does
- * not match what the host asked, so a forged or stale request (one shown with
- * a harmless description, or left over from before a host restart) can't be
- * approved in place of the real one.
- */
-export function decisionDigest(event: Extract<AgentEvent, { type: "approval.requested" | "input.requested" }>): string {
-  return createHash("sha256").update(canonicalJson(event), "utf8").digest("base64url");
-}
-
 export const roomClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("prompt.submit"),
@@ -467,7 +445,7 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
     requestId: approvalRequestIdSchema,
     decision: approvalDecisionSchema,
     /** `decisionDigest` of the request as this participant saw it; see there. */
-    digest: decisionDigestSchema,
+    digest: decisionDigestSchema.optional(),
     /**
      * The participant's user was told part of the request wasn't shown and allowed it anyway. A host refuses a remote
      * accept of a truncated approval without it. Optional and additive: older hosts strip it.
@@ -484,7 +462,7 @@ export const roomClientMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("input.resolve"),
     requestId: z.string().min(1).max(128),
-    digest: decisionDigestSchema,
+    digest: decisionDigestSchema.optional(),
     answers: agentInputAnswersSchema.nullable(),
   }),
   /**
@@ -743,6 +721,7 @@ export * from "./room-commands.js";
 export * from "./server-messages.js";
 export * from "./session.js";
 export * from "./host-identity.js";
+export * from "./decision-digest.js";
 export * from "./session-status.js";
 export * from "./transfer.js";
 export * from "./usage.js";

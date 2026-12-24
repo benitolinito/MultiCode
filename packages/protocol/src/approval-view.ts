@@ -262,7 +262,7 @@ export function decisionTransition(event: AgentEvent): { open?: DecisionKey; clo
   return event.type === "turn.completed" || event.type === "agent.exited" ? { closeAll: true } : undefined;
 }
 
-type DecisionRequest = Extract<AgentEvent, { type: "approval.requested" | "input.requested" }>;
+export type DecisionRequest = Extract<AgentEvent, { type: "approval.requested" | "input.requested" }>;
 /** Keeps a reader's open decisions in step with decisionTransition; `keep` is what it holds for each one opened. */
 export function trackDecisions<T>(open: Map<DecisionKey, T>, event: AgentEvent, keep: (event: DecisionRequest) => T): void {
   const change = decisionTransition(event);

@@ -27,7 +27,7 @@ export function approvalPatchSource(files: ApprovalFileView[] | undefined): stri
 }
 
 /** An accept's extras: the user allowed a request they couldn't see all of, or allowed it for the session. */
-export type ApproveOptions = { acknowledgeTruncated?: true; scope?: ApprovalScope; feedback?: string };
+export type ApproveOptions = { acknowledgeTruncated?: true; scope?: ApprovalScope; feedback?: string; digest?: string };
 
 export interface ChatActions {
   back(): void | Promise<void>;
@@ -54,7 +54,7 @@ export interface ChatActions {
   setAgentMode(mode: AgentPermissionMode): void | Promise<void>;
   setRole(participantIds: string[], capability: "prompter" | "reviewer", grant: boolean): void | Promise<void>;
   approve(requestId: string | number, decision: ApprovalDecision, options?: ApproveOptions): void | Promise<void>;
-  answer(requestId: string, answers: AgentInputAnswers | null): void | Promise<void>;
+  answer(requestId: string, answers: AgentInputAnswers | null, digest?: string): void | Promise<void>;
   copyInvite(): void | Promise<void>;
   saveTranscript(): void | Promise<void>;
   openOutput(): void | Promise<void>;
@@ -241,7 +241,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         const accept = message.decision === "accept";
         const feedback = message.decision === "decline" && typeof message.feedback === "string" ? message.feedback.trim() : "";
         if (feedback.length > maxPlanFeedbackChars) { this.model.approvalFailed(message.requestId, `the changes can be at most ${maxPlanFeedbackChars} characters`); this.publish(); break; }
-        const options: ApproveOptions = { ...(accept && message.acknowledgeTruncated === true ? { acknowledgeTruncated: true } : {}), ...(accept && message.scope === "session" ? { scope: "session" } : {}), ...(feedback ? { feedback } : {}) };
+        const options: ApproveOptions = { ...(accept && message.acknowledgeTruncated === true ? { acknowledgeTruncated: true } : {}), ...(accept && message.scope === "session" ? { scope: "session" } : {}), ...(feedback ? { feedback } : {}), ...(typeof message.digest === "string" ? { digest: message.digest } : {}) };
         try { await (Object.keys(options).length ? this.actions.approve(message.requestId, message.decision, options) : this.actions.approve(message.requestId, message.decision)); }
         catch (error) { this.model.approvalFailed(message.requestId, error instanceof Error ? error.message : String(error)); this.publish(); }
         break;
@@ -249,7 +249,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "input": {
         if (!nonEmpty(message.requestId)) break;
         this.model.inputSubmitting(message.requestId); this.publish();
-        try { await this.actions.answer(message.requestId, message.answers ?? null); }
+        try { await this.actions.answer(message.requestId, message.answers ?? null, typeof message.digest === "string" ? message.digest : undefined); }
         catch (error) { this.model.inputFailed(message.requestId, error instanceof Error ? error.message : String(error)); this.publish(); }
         break;
       }

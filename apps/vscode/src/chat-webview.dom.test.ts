@@ -27,7 +27,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { RoomServerMessage } from "@multicode/protocol";
+import { decisionDigest, type DecisionRequest, type RoomServerMessage } from "@multicode/protocol";
 import {
   agentMessage,
   approvalRequested,
@@ -120,6 +120,8 @@ const $ = <T extends Element = HTMLElement>(selector: string, root: ParentNode =
   return element;
 };
 const $$ = <T extends Element = HTMLElement>(selector: string, root: ParentNode = document) => [...root.querySelectorAll<T>(selector)];
+/** The digest of the request a card showed, which every answer carries. */
+const shown = expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) as unknown as string;
 const text = (element: Element | null | undefined) => (element?.textContent ?? "").replace(/\s+/g, " ").trim();
 const buttonByText = (label: string, root: ParentNode = document) => {
   const button = $$<HTMLButtonElement>("button", root).find((candidate) => text(candidate) === label);
@@ -990,7 +992,7 @@ describe("decisions", () => {
     await key($(".decision-actions button[data-key=\"1\"]", card), "2", { repeat: true });
     expect(m.actions.approve).not.toHaveBeenCalled();
     await key($(".decision-actions button[data-key=\"1\"]", card), "2");
-    expect(m.actions.approve).toHaveBeenCalledWith(7, "decline");
+    expect(m.actions.approve).toHaveBeenCalledWith(7, "decline", { digest: shown });
   });
 
   it("lets a reviewer allow a command", async () => {
@@ -1001,7 +1003,7 @@ describe("decisions", () => {
     expect(text($(".decision-command", card))).toBe("rm -rf build");
     expect(text($(".decision-reason", card))).toBe("Clean the build");
     await click(buttonByText("Allow", card));
-    expect(m.actions.approve).toHaveBeenCalledWith(7, "accept");
+    expect(m.actions.approve).toHaveBeenCalledWith(7, "accept", { digest: shown });
     expect(text($(".decision-state", article("approval:7")))).toBe("Sending…");
   });
 
@@ -1019,7 +1021,7 @@ describe("decisions", () => {
     expect(text(allow)).toBe("Allow without seeing all…");
     await click(allow);
     await click(allow);
-    expect(m.actions.approve).toHaveBeenCalledWith(8, "accept", { acknowledgeTruncated: true });
+    expect(m.actions.approve).toHaveBeenCalledWith(8, "accept", { acknowledgeTruncated: true, digest: shown });
   });
 
   it("shows a viewer the decision without buttons", async () => {
@@ -1031,6 +1033,25 @@ describe("decisions", () => {
     expect(text($(".decision-waiting", card))).toBe("Waiting for the host or a reviewer to decide.");
   });
 
+  it("answers the request the card showed, and asks again when another took its place", async () => {
+    const m = await mountRoom();
+    const [harmless, real] = [approvalRequested(7, { command: "echo hi" }), approvalRequested(7, { command: "rm -rf build" })];
+    const digest = (message: RoomServerMessage) => decisionDigest((message as { event: DecisionRequest }).event);
+    await m.room(turnStarted("t1"), harmless);
+    const first = buttonByText("Allow");
+    await m.room(real);
+    const card = $('[data-decision="pending"]');
+    expect(text(card)).toContain("rm -rf build");
+    expect(text(card)).toContain("This request changed after it was first shown");
+    await click(buttonByText("Allow the changed request…", card));
+    expect(m.actions.approve).not.toHaveBeenCalled();
+    await click(buttonByText("Click again to allow", card));
+    expect(m.actions.approve).toHaveBeenLastCalledWith(7, "accept", { acknowledgeTruncated: true, digest: digest(real) });
+    // A click that was on its way to the card before it changed still names the request that card showed, so the host refuses it.
+    await click(first);
+    expect(m.actions.approve).toHaveBeenLastCalledWith(7, "accept", { digest: digest(harmless) });
+  });
+
   it("asks a reviewer to approve a plan", async () => {
     const m = await mountRoom({ self: reviewerPerson });
     await m.room(approvalRequested("plan-1", { toolName: "ExitPlanMode", input: { plan: "1. **Add** tests" } }, "tool"));
@@ -1039,7 +1060,7 @@ describe("decisions", () => {
     expect(text($(".markdown strong", card))).toBe("Add");
     expect(buttonByText("Approve plan", card)).toBeDefined();
     await click(buttonByText("Keep planning", card));
-    expect(m.actions.approve).toHaveBeenCalledWith("plan-1", "decline");
+    expect(m.actions.approve).toHaveBeenCalledWith("plan-1", "decline", { digest: shown });
   });
 
   it("sends a plan back with changes from an inline box, to a host that takes them", async () => {
@@ -1078,7 +1099,7 @@ describe("decisions", () => {
     expect(m.actions.approve).not.toHaveBeenCalled();
     expect(buttonByText("Send", card).disabled).toBe(false);
     await key(box, "Enter");
-    expect(m.actions.approve).toHaveBeenCalledWith("plan-1", "decline", { feedback: "Use SQLite 1" });
+    expect(m.actions.approve).toHaveBeenCalledWith("plan-1", "decline", { feedback: "Use SQLite 1", digest: shown });
 
     // The settled card says who asked for what.
     await m.room({ type: "agent.event", event: { type: "approval.resolved", requestId: "plan-1", decision: "decline", actorName: "Grace", feedback: "Use SQLite 1" } });
@@ -1127,7 +1148,7 @@ describe("decisions", () => {
     await type("  Keep it short ", $<HTMLTextAreaElement>("textarea.freeform", card));
     expect(send.disabled).toBe(false);
     await click(send);
-    expect(m.actions.answer).toHaveBeenCalledWith("req-1", { q1: "b.ts", q2: ["lint", "types"], q3: "Keep it short" });
+    expect(m.actions.answer).toHaveBeenCalledWith("req-1", { q1: "b.ts", q2: ["lint", "types"], q3: "Keep it short" }, shown);
   });
 
   it("answers a single pick-one question from its numbered rows, or in words", async () => {
@@ -1143,7 +1164,7 @@ describe("decisions", () => {
     expect($$("button", clicked.card).some((button) => text(button) === "Send answer")).toBe(false);
     expect(buttonByText("Skip", $(".decision-hints", clicked.card))).toBeTruthy();
     await click(buttonByText("Postgres", clicked.card));
-    expect(clicked.m.actions.answer).toHaveBeenCalledWith("req-3", { q1: "Postgres" });
+    expect(clicked.m.actions.answer).toHaveBeenCalledWith("req-3", { q1: "Postgres" }, shown);
     unmount();
 
     // The number key answers too, while focus is in the card.
@@ -1151,7 +1172,7 @@ describe("decisions", () => {
     const first = buttonByText("Redis", keyed.card);
     first.focus();
     await key(first, "1");
-    expect(keyed.m.actions.answer).toHaveBeenCalledWith("req-4", { q1: "Redis" });
+    expect(keyed.m.actions.answer).toHaveBeenCalledWith("req-4", { q1: "Redis" }, shown);
     unmount();
 
     // Another answer, in words, has its own Send.
@@ -1160,14 +1181,14 @@ describe("decisions", () => {
     expect(send.disabled).toBe(true);
     await type("SQLite for now", $<HTMLTextAreaElement>("textarea.freeform", written.card));
     await click(send);
-    expect(written.m.actions.answer).toHaveBeenCalledWith("req-5", { q1: "SQLite for now" });
+    expect(written.m.actions.answer).toHaveBeenCalledWith("req-5", { q1: "SQLite for now" }, shown);
   });
 
   it("skips a question, then shows it cancelled", async () => {
     const m = await mountRoom();
     await m.room(turnStarted("t1"), inputRequested("req-2", [question("q1", "Proceed?", ["Yes", "No"])]));
     await click(buttonByText("Skip", $('[data-decision="pending"]')));
-    expect(m.actions.answer).toHaveBeenCalledWith("req-2", null);
+    expect(m.actions.answer).toHaveBeenCalledWith("req-2", null, shown);
     await m.room(inputCancelled("req-2"));
     const card = article("input:req-2");
     expect($$('[data-decision="pending"]')).toHaveLength(0);

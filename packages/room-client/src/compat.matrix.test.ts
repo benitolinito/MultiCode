@@ -148,7 +148,8 @@ describe.each(Object.entries(oldHosts))("old host (%s hello schema) + this RoomC
       const requests = approvals(replay);
       if (who !== "Carol") expect(requests.length).toBeGreaterThan(0);
       for (const request of requests) {
-        expect(client.send({ type: "approval.resolve", requestId: request.requestId, decision: "accept" })).toBe(true);
+        expect(() => client.send({ type: "approval.resolve", requestId: request.requestId, decision: "accept" })).toThrow("doesn't say which request");
+        expect(client.send({ type: "approval.resolve", requestId: request.requestId, decision: "accept", digest: decisionDigest(request) })).toBe(true);
         await vi.waitFor(() => expect(host.received.at(-1)).toMatchObject({ type: "approval.resolve", requestId: request.requestId }));
         // The digest of the request as recorded: what a 0.5 host would check against.
         expect((host.received.at(-1) as { digest?: string }).digest).toBe(decisionDigest(request));

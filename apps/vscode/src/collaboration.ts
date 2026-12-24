@@ -279,17 +279,18 @@ export class CollaborationBridge implements vscode.Disposable {
    * `acknowledgeTruncated`: the user confirmed allowing a request that arrived cut; the host refuses that accept without it.
    * `scope: "session"`: allow the command for the session too, when the request offered it; older hosts do a plain accept.
    * `feedback`: a declined plan sent back with changes; offered only when the host lists `hostFeature.planFeedback`.
+   * `digest`: the request the person was shown (`decisionDigest`); an answer without one isn't sent.
    */
-  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true; scope?: ApprovalScope; feedback?: string } = {}): boolean {
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: { acknowledgeTruncated?: true; scope?: ApprovalScope; feedback?: string; digest?: string } = {}): boolean {
     const acknowledged = decision === "accept" && options.acknowledgeTruncated === true, session = decision === "accept" && options.scope === "session";
     const feedback = decision === "decline" ? options.feedback?.trim() : undefined;
-    if (!this.send({ type: "approval.resolve", requestId, decision, ...(acknowledged ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}), ...(feedback ? { feedback } : {}) })) return false;
+    if (!this.send({ type: "approval.resolve", requestId, decision, ...(acknowledged ? { acknowledgeTruncated: true as const } : {}), ...(session ? { scope: "session" as const } : {}), ...(feedback ? { feedback } : {}), ...(options.digest ? { digest: options.digest } : {}) })) return false;
     this.diagnostic("approval.response_sent", { requestId, decision });
     return true;
   }
 
-  resolveInput(requestId: string, answers: AgentInputAnswers | null): boolean {
-    if (!this.welcomed || !this.send({ type: "input.resolve", requestId, answers })) return false;
+  resolveInput(requestId: string, answers: AgentInputAnswers | null, digest?: string): boolean {
+    if (!this.welcomed || !this.send({ type: "input.resolve", requestId, answers, ...(digest ? { digest } : {}) })) return false;
     this.diagnostic("input.response_sent", { requestId, cancelled: answers === null, answerFields: answers ? Object.keys(answers).length : 0 });
     return true;
   }
