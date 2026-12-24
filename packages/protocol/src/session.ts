@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivate
 import { z } from "zod";
 import { canonicalRoomCode, roomJoinUrl } from "./pipe.js";
 import { baselineClientFeatures, featurePattern, type ProtocolCapability } from "./features.js";
+import { HostProofError, type HostDelegation, type HostIdentity, type HostVerifier } from "./host-identity.js";
 import type { RoomClientMessage, RoomServerMessage } from "./index.js";
 
 /**
@@ -22,9 +23,18 @@ import type { RoomClientMessage, RoomServerMessage } from "./index.js";
  * sealed `session.hello`; only then does the host admit it to the room.
  *
  * Everyone invited shares that key, so a fellow invitee who can see the
- * traffic (one who runs the relay, say) could forge frames on another
- * person's channel. That is why a reviewer, who can approve commands, gets a
- * channel of their own: a reviewer invite carries a third segment, and the
+ * traffic (one who runs the relay, say) could seal frames too. Two things
+ * keep them from passing for someone else.
+ *
+ * The host signs every frame it sends (`x`, `d:` and `b:`) with a key whose
+ * public half is in the invite, as an `s` beside `ch`, `n` and `m`, over
+ * their exact bytes. A client whose invite carries that key refuses a host
+ * frame without a good signature; clients and invites from before host
+ * signing ignore it. See host-identity.ts.
+ *
+ * A participant's own frames are not signed, so that invitee could still
+ * forge an ordinary participant's `p:` frames. That is why a reviewer, who
+ * can approve commands, gets a channel of their own: a reviewer invite carries a third segment, and the
  * reviewer's `p:` and `d:` frames are sealed with a key only its holder and
  * the host can derive. In a v1 invite that segment is a secret the host also
  * keeps (`reviewerChannelKey`). In a v2 invite it is a seed the host never
@@ -42,9 +52,17 @@ export interface SessionFrame {
   m: unknown;
 }
 
-/** `reviewerDh`: the host's X25519 key for this connection, sent only by hosts holding v2 reviewer keys. Older clients ignore it. */
-export interface SessionChallenge { type: "session.challenge"; challenge: string; version: 3; reviewerDh?: string }
-export interface SessionAccepted { type: "session.accepted"; broadcastChannel: string; broadcastAfter: number }
+/**
+ * `reviewerDh`: the host's X25519 key for this connection, sent only by hosts holding v2 reviewer keys.
+ * `hostDelegations`: the handoffs from the host the invite names to this one, sent only once there was one.
+ * Older clients ignore both.
+ */
+export interface SessionChallenge { type: "session.challenge"; challenge: string; version: 3; reviewerDh?: string; hostDelegations?: HostDelegation[] }
+/**
+ * `hello`: the digest of the hello this answers (`frameDigest`), so a participant whose invite carries the host's key
+ * knows that the host admitted them, and not a hello someone changed on the way. Older clients ignore it.
+ */
+export interface SessionAccepted { type: "session.accepted"; broadcastChannel: string; broadcastAfter: number; hello?: string }
 
 /**
  * Display names are printed in other people's terminals and written into the
@@ -181,29 +199,41 @@ export function openContent(key: Buffer, sealed: SealedContent): Uint8Array {
   return new Uint8Array(Buffer.concat([decipher.update(Buffer.from(sealed.ciphertext, "base64url")), decipher.final()]));
 }
 
-export function sealFrame(key: Buffer, frame: SessionFrame): Uint8Array {
+/** `host`: sign the frame as the room's host. The proof goes last, so what it signs is the text before it, brace and all. */
+export function sealFrame(key: Buffer, frame: SessionFrame, host?: HostIdentity): Uint8Array {
+  const body = JSON.stringify(frame);
+  const plaintext = host ? `${body.slice(0, -1)},"s":"${host.signFrame(Buffer.from(body, "utf8"))}"}` : body;
   const nonce = randomBytes(nonceBytes);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
   cipher.setAAD(frameAad);
-  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(frame), "utf8"), cipher.final()]);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   return new Uint8Array(Buffer.concat([nonce, ciphertext, cipher.getAuthTag()]));
 }
 
-export function openFrame(key: Buffer, bytes: Uint8Array): SessionFrame {
+export function openFrame(key: Buffer, bytes: Uint8Array): SessionFrame { return openSignedFrame(key, bytes).frame; }
+
+/** The end of a signed frame's text: see `sealFrame`. */
+const frameProofPattern = /^,"s":"([A-Za-z0-9_-]{86})"\}$/;
+const frameProofBytes = 94;
+
+/** A frame, and for a signed one the bytes its host signed and the signature. */
+function openSignedFrame(key: Buffer, bytes: Uint8Array): { frame: SessionFrame; body: Uint8Array; proof?: string } {
   if (bytes.byteLength <= nonceBytes + tagBytes) throw new SessionKeyError();
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let plaintext: string;
+  let plaintext: Buffer;
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, buffer.subarray(0, nonceBytes));
     decipher.setAAD(frameAad);
     decipher.setAuthTag(buffer.subarray(buffer.byteLength - tagBytes));
-    plaintext = Buffer.concat([decipher.update(buffer.subarray(nonceBytes, buffer.byteLength - tagBytes)), decipher.final()]).toString("utf8");
+    plaintext = Buffer.concat([decipher.update(buffer.subarray(nonceBytes, buffer.byteLength - tagBytes)), decipher.final()]);
   } catch {
     throw new SessionKeyError();
   }
-  const value = JSON.parse(plaintext) as Partial<SessionFrame>;
+  const value = JSON.parse(plaintext.toString("utf8")) as Partial<SessionFrame>;
   if (typeof value.ch !== "string" || typeof value.n !== "number" || !Number.isSafeInteger(value.n) || !("m" in value)) throw new Error("Malformed room frame");
-  return { ch: value.ch, n: value.n, m: value.m };
+  const frame = { ch: value.ch, n: value.n, m: value.m };
+  const proof = frameProofPattern.exec(plaintext.subarray(-frameProofBytes).toString("latin1"))?.[1];
+  return proof ? { frame, body: Buffer.concat([plaintext.subarray(0, -frameProofBytes), Buffer.from("}")]), proof } : { frame, body: plaintext };
 }
 
 /** Accepts each channel's counter only if it is higher than any seen before. */
@@ -218,21 +248,23 @@ export class ReplayGuard {
   startAfter(channel: string, n: number): void { this.last.set(channel, n); }
 }
 
+const frameDigest = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("base64url");
+
 function randomId(bytes: number): string { return randomBytes(bytes).toString("base64url"); }
 
-/** The host's half of the session: challenges new connections and seals broadcasts. */
+/** The host's half of the session: challenges new connections and seals broadcasts. `identity` signs them; a room from before host signing has none. */
 export class HostSession {
   readonly broadcastChannel = `b:${randomId(12)}`;
   private broadcastCount = 0;
 
-  constructor(private readonly key: Buffer) {}
+  constructor(private readonly key: Buffer, private readonly identity?: HostIdentity) {}
 
   /** A new challenge. `reviewerExchange`: also offer v2 reviewers this connection's X25519 key; pass the returned `exchange` to `acceptHello`. */
   challenge(reviewerExchange = false): { challenge: string; frame: Uint8Array; exchange?: ReviewerExchange } {
     const challenge = randomId(24);
     const exchange = reviewerExchange ? newReviewerExchange() : undefined;
-    const message: SessionChallenge = { type: "session.challenge", challenge, version: 3, ...(exchange ? { reviewerDh: exchange.publicKey } : {}) };
-    return { challenge, frame: sealFrame(this.key, { ch: "x", n: 0, m: message }), ...(exchange ? { exchange } : {}) };
+    const message: SessionChallenge = { type: "session.challenge", challenge, version: 3, ...(exchange ? { reviewerDh: exchange.publicKey } : {}), ...(this.identity?.delegations.length ? { hostDelegations: [...this.identity.delegations] } : {}) };
+    return { challenge, frame: sealFrame(this.key, { ch: "x", n: 0, m: message }, this.identity), ...(exchange ? { exchange } : {}) };
   }
 
   /**
@@ -252,7 +284,7 @@ export class HostSession {
     if (frame.ch !== `p:${hello.sid}`) throw new Error("The room handshake used the wrong channel");
     const reviewerKey = hello.reviewer && reviewer ? reviewerChannelFor(hello, reviewer, exchange) : undefined;
     const status = hello.reviewer ? (reviewerKey ? "verified" : "refused") : undefined;
-    const channel = new HostChannel(reviewerKey ?? this.key, hello.sid);
+    const channel = new HostChannel(reviewerKey ?? this.key, hello.sid, this.identity, frameDigest(bytes));
     channel.markReceived(frame.n);
     return { hello, channel, ...(status ? { reviewer: status } : {}) };
   }
@@ -260,28 +292,28 @@ export class HostSession {
   /** Seal a message for every admitted participant. */
   broadcast(message: RoomServerMessage): Uint8Array {
     this.broadcastCount += 1;
-    return sealFrame(this.key, { ch: this.broadcastChannel, n: this.broadcastCount, m: message });
+    return sealFrame(this.key, { ch: this.broadcastChannel, n: this.broadcastCount, m: message }, this.identity);
   }
 
   /** Tell a newly admitted participant which broadcasts are theirs. */
   accepted(channel: HostChannel): Uint8Array {
-    const message: SessionAccepted = { type: "session.accepted", broadcastChannel: this.broadcastChannel, broadcastAfter: this.broadcastCount };
+    const message: SessionAccepted = { type: "session.accepted", broadcastChannel: this.broadcastChannel, broadcastAfter: this.broadcastCount, ...(channel.hello ? { hello: channel.hello } : {}) };
     return channel.seal(message);
   }
 }
 
-/** One admitted participant's channel, as the host sees it. */
+/** One admitted participant's channel, as the host sees it. `hello`: the digest of the hello that opened it. */
 export class HostChannel {
   private sent = 0;
   private received = 0;
 
-  constructor(private readonly key: Buffer, readonly sid: string) {}
+  constructor(private readonly key: Buffer, readonly sid: string, private readonly identity?: HostIdentity, readonly hello?: string) {}
 
   markReceived(n: number): void { this.received = Math.max(this.received, n); }
 
   seal(message: RoomServerMessage | SessionAccepted): Uint8Array {
     this.sent += 1;
-    return sealFrame(this.key, { ch: `d:${this.sid}`, n: this.sent, m: message });
+    return sealFrame(this.key, { ch: `d:${this.sid}`, n: this.sent, m: message }, this.identity);
   }
 
   /** Decrypt a frame from this participant. Throws on the wrong key, channel, or a replayed counter. */
@@ -508,7 +540,12 @@ export class ParticipantSession {
   /** Whether the host admitted this connection on the reviewer channel. Room-key frames on `d:` are then refused. */
   private onReviewerChannel = false;
 
-  constructor(private readonly key: Buffer, private readonly hello: ParticipantHelloFields) {}
+  /** The host that sent the challenge, when the invite says who may. */
+  private host: { index: number; key: string } | undefined;
+  private helloDigest: string | undefined;
+
+  /** `verifier`: checks that the host's frames are the host's, for an invite that carries its key. One is kept across reconnects. */
+  constructor(private readonly key: Buffer, private readonly hello: ParticipantHelloFields, private readonly verifier?: HostVerifier) {}
 
   /** True once the host has admitted this participant. */
   get accepted(): boolean { return this.broadcastChannel !== undefined; }
@@ -524,24 +561,33 @@ export class ParticipantSession {
   }
 
   /** Open a frame with the room key, or failing that the reviewer channel's key. */
-  private open(bytes: Uint8Array): { frame: SessionFrame; reviewerChannel: boolean } {
+  private open(bytes: Uint8Array): ReturnType<typeof openSignedFrame> & { reviewerChannel: boolean } {
     try {
-      return { frame: openFrame(this.key, bytes), reviewerChannel: false };
+      return { ...openSignedFrame(this.key, bytes), reviewerChannel: false };
     } catch (error) {
       if (!(error instanceof SessionKeyError) || !this.channelKey) throw error;
-      return { frame: openFrame(this.channelKey, bytes), reviewerChannel: true };
+      return { ...openSignedFrame(this.channelKey, bytes), reviewerChannel: true };
     }
   }
 
-  /** Throws `SessionKeyError` when the frame was sealed with a different key. */
+  /** Throws `HostProofError` for a frame that isn't the host's, when the invite can tell. */
+  private checkHost(body: Uint8Array, proof: string | undefined): void {
+    if (!this.verifier) return;
+    if (!this.host) throw new HostProofError();
+    this.verifier.check(this.host, body, proof);
+  }
+
+  /** Throws `SessionKeyError` when the frame was sealed with a different key, and `HostProofError` when it should be the host's and isn't. */
   receive(bytes: Uint8Array): { reply?: Uint8Array; messages: RoomServerMessage[] } {
-    const { frame, reviewerChannel } = this.open(bytes);
+    const { frame, body, proof, reviewerChannel } = this.open(bytes);
     if (reviewerChannel && frame.ch !== `d:${this.sid}`) return { messages: [] };
     // Once on the reviewer channel, a room-key frame claiming to be ours is a fellow invitee's forgery.
     if (!reviewerChannel && this.onReviewerChannel && frame.ch === `d:${this.sid}`) return { messages: [] };
     if (frame.ch === "x") {
       const challenge = (frame.m && typeof frame.m === "object" ? frame.m : {}) as Partial<SessionChallenge>;
       if (this.answered || challenge.type !== "session.challenge" || typeof challenge.challenge !== "string") return { messages: [] };
+      this.host = this.verifier?.candidate(challenge.hostDelegations);
+      this.checkHost(body, proof);
       this.answered = true;
       // The host trims the name before checking the reviewer proof, so prove the name it will see.
       const name = this.hello.name.trim();
@@ -563,15 +609,22 @@ export class ParticipantSession {
         ...(this.hello.history ? { history: { ...this.hello.history } } : {}),
         ...(reviewer ? { reviewer } : {}),
       };
-      return { reply: this.sealRaw(hello), messages: [] };
+      const reply = this.sealRaw(hello);
+      this.helloDigest = frameDigest(reply);
+      return { reply, messages: [] };
     }
     if (frame.ch === `d:${this.sid}`) {
+      this.checkHost(body, proof);
       if (!this.guard.accept(frame.ch, frame.n)) return { messages: [] };
       // A non-object `m` is passed on for RoomClient's message check to drop.
       const message = frame.m as { type?: unknown } | null;
       if (message && typeof message === "object" && message.type === "session.accepted") {
         if (this.accepted) return { messages: [] };
         const accepted = frame.m as SessionAccepted;
+        if (this.verifier && this.host) {
+          if (accepted.hello !== this.helloDigest) throw new HostProofError();
+          this.verifier.meet(this.host);
+        }
         this.onReviewerChannel = reviewerChannel;
         this.broadcastChannel = accepted.broadcastChannel;
         this.guard.startAfter(accepted.broadcastChannel, accepted.broadcastAfter);
@@ -580,9 +633,11 @@ export class ParticipantSession {
       return { messages: [frame.m as RoomServerMessage] };
     }
     // Broadcasts sealed before this participant was admitted are not its to read.
-    if (frame.ch === this.broadcastChannel && this.guard.accept(frame.ch, frame.n)) {
+    if (frame.ch === this.broadcastChannel) {
+      this.checkHost(body, proof);
+      if (!this.guard.accept(frame.ch, frame.n)) return { messages: [] };
       // A room handoff is only ever sent to its one participant, on that participant's own channel. On the broadcast
-      // channel, sealed with the room key alone, it could come from any invitee who also carries the traffic.
+      // channel of a room without a host key, it could come from any invitee who also carries the traffic.
       if (isTransferMessage(frame.m)) return { messages: [] };
       return { messages: [frame.m as RoomServerMessage] };
     }

@@ -13,18 +13,22 @@
  * writes as fixtures. The texts below are part of the fixtures' contract: the
  * L3 tests (session-model, ChatModel) look for the replies they produce.
  */
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ParticipantSession,
   decisionDigest,
   decisionKey,
+  delegatedHostIdentity,
   generateRoomCode,
+  HostIdentity,
   kickControl,
   kickDisposition,
   newRejoinIdentity,
+  newHostIdentity,
   newReviewerSecret,
+  rejoinPublicKey,
   sessionKey,
   type AgentConfig,
   type AgentEvent,
@@ -417,7 +421,11 @@ export const inProcessFeatures: WireFeature[] = ["reviewer-invite", "digest"];
  */
 export async function runInProcessScenario(): Promise<ScenarioResult> {
   const code = generateRoomCode();
-  const room: CaptureRoom = { code, secret: randomBytes(32).toString("base64url"), reviewerSecret: newReviewerSecret() };
+  const { secret, saved } = newHostIdentity();
+  // A room that was handed over once, so its challenges carry the handoff.
+  const heir = newRejoinIdentity();
+  const identity = new HostIdentity(code, secret, delegatedHostIdentity(code, secret, new HostIdentity(code, secret, saved).delegate(rejoinPublicKey(heir)), heir));
+  const room: CaptureRoom = { code, secret, reviewerSecret: newReviewerSecret() };
   const key = sessionKey(room.secret, code);
   const transport = new InMemoryTransport();
   const base = { threadId: "thread-1", turnId: "turn-1" };
@@ -427,6 +435,7 @@ export async function runInProcessScenario(): Promise<ScenarioResult> {
     roomId: code,
     hostName: "Hana",
     key,
+    identity,
     transport,
     reviewer: { secret: room.reviewerSecret as string, code },
     onPrompt: async () => undefined,

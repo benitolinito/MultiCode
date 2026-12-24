@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   HostChannel,
   HostSession,
+  type HostIdentity,
   agentStatus,
   describeSpend,
   formatCost,
@@ -100,6 +101,8 @@ export interface RoomHostOptions {
   roomId: string;
   hostName: string;
   key: Buffer;
+  /** Signs what the host sends, so clients can tell it from another invitee's. A room from before host signing has none. */
+  identity?: HostIdentity;
   transport: RoomTransport;
   maxParticipants?: number;
   handshakeTimeoutMs?: number;
@@ -290,7 +293,7 @@ export class RoomHost {
     // Frames in flight when the transport drops may be lost; the receivers reset and ask again.
     options.transport.onOutage?.((affects) => this.checkpointSender.cancelAll(affects));
     this.ready = !options.restore && !options.holdDispatch;
-    this.session = new HostSession(options.key);
+    this.session = new HostSession(options.key, options.identity);
     this.reviewer = options.reviewer;
     const restore = options.restore;
     this.epoch = restore?.epoch ?? randomBytes(12).toString("base64url");
@@ -383,6 +386,8 @@ export class RoomHost {
     if (match.participant.id !== query && new Set(named.map((connection) => connection.participant.id)).size > 1) throw new Error(`Several participants are named ${query}; use the id from /participants`);
     const { participant, rejoinKey, features } = match;
     if (!features.has(clientFeature.hostTransfer)) throw new Error(`${participant.name}'s MultiCode can't take a room over. They need to be in the room as a participant, not a viewer, with multicode join 0.7.0 or newer, or with a MultiCode VS Code extension that has MultiCode: Accept Room Handoff.`);
+    // Its people's invites name this host's key, and only a client that knows about it can carry that on.
+    if (this.options.identity && !features.has(clientFeature.hostIdentity)) throw new Error(`${participant.name}'s MultiCode is too old to take this room over. Ask them to update MultiCode and rejoin, then try again.`);
     if (!rejoinKey) throw new Error(`${participant.name}'s client didn't prove who it is, so the room can't be handed to it`);
     return { participantId: participant.id, name: participant.name, rejoinKey };
   }

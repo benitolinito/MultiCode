@@ -742,6 +742,7 @@ export * from "./reasoning.js";
 export * from "./room-commands.js";
 export * from "./server-messages.js";
 export * from "./session.js";
+export * from "./host-identity.js";
 export * from "./session-status.js";
 export * from "./transfer.js";
 export * from "./usage.js";

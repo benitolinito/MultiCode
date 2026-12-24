@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
-import { LocalIpcServer, endpointAt, roomSecret, writeSessionToken } from "@multicode/session-core";
-import { agentStatus, canonicalRoomCode, generateRoomCode, hostUiEnv, isRoomGoneClose, sessionStatusFdEnv, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, parseSpendLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
+import { LocalIpcServer, endpointAt, writeSessionToken } from "@multicode/session-core";
+import { agentStatus, canonicalRoomCode, generateRoomCode, HostIdentity, hostUiEnv, invitedHostKey, isRoomGoneClose, sessionStatusFdEnv, newHostIdentity, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, parseSpendLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
 import { workspaceActionText } from "@multicode/protocol/room-reducer";
 import type { WorkspaceActionAppliedEvent, AgentAdapter, AgentInputAnswers, ConversationRewind, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, createHandoffBundle, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
@@ -119,6 +119,8 @@ export class HostedRoom implements HostEngine {
   private saver: RoomSaver | undefined;
   private release: (keep: boolean) => Promise<void> = async () => undefined;
   private secret!: string;
+  /** Signs what this host sends, and the handoff that gives the room away. Undefined for a room from before host signing. */
+  private identity: HostIdentity | undefined;
   private browserShare: BrowserShare | undefined;
   /** The reviewer invites the room accepts: a v1 secret (saved by an older host, or --legacy-reviewer-invite) and v2 public keys. Saved. */
   private reviewer: { secret?: string; keys: ReviewerPublicKey[] } = { keys: [] };
@@ -196,7 +198,10 @@ export class HostedRoom implements HostEngine {
     // Mentions and file actions follow the agents' file policy, so a symlink cannot reach outside the workspace.
     const filePolicy = agentPolicyOptions(workspacePath).then((policy) => AgentPolicy.create({ workspace: workspacePath, ...policy }));
     filePolicy.catch(() => undefined);
-    const secret = this.secret = saved?.secret ?? roomSecret();
+    const minted = saved ? undefined : newHostIdentity();
+    const secret = this.secret = saved?.secret ?? (minted as NonNullable<typeof minted>).secret;
+    const identity = this.identity = HostIdentity.restore(code, secret, saved ? saved.hostIdentity : minted?.saved);
+    if (!identity && invitedHostKey(secret)) reporter.warn("This room's host key is gone (an older MultiCode ran the room, or its saved state was damaged), so people on a current MultiCode can't join it. Start a new room to invite them again.");
     // A resumed room keeps its invites: a v1 secret until the first `--new`, v2 keys whose seeds died with the old process.
     this.reviewer = { ...(saved?.reviewerSecret ? { secret: saved.reviewerSecret } : {}), keys: [...(saved?.reviewerKeys ?? [])] };
     if (!saved) this.mintReviewerInvite(true);
@@ -225,6 +230,7 @@ export class HostedRoom implements HostEngine {
       roomId,
       hostName: options.name,
       key: sessionKey(secret, code),
+      ...(identity ? { identity } : {}),
       transport: this.composite ?? this.transport,
       promptLimit: parsePromptLimit(options.promptLimit),
       spendLimitUsd: parseSpendLimit(options.spendLimit),
@@ -577,7 +583,7 @@ export class HostedRoom implements HostEngine {
           workspace: { baseCommit, changedFiles: bundle.changed.length, withheld: bundle.withheld, held: bundle.held },
         },
         package: packed.plaintext,
-        commit: () => this.handoffCommit(bundle.commit),
+        commit: () => this.handoffCommit(bundle.commit, peer.rejoinKey),
         // Only on the participant's own channel: their client takes a handoff from nowhere else (see ParticipantSession).
         send: (message) => room.sendToParticipant(peer.participantId, message),
       });
@@ -599,7 +605,7 @@ export class HostedRoom implements HostEngine {
   }
 
   /** The commit's plaintext: what changed since the package, and the room itself. */
-  private async handoffCommit(previous: string): Promise<Buffer> {
+  private async handoffCommit(previous: string, targetKey: string): Promise<Buffer> {
     const { workspacePath, baseCommit } = this.hosted as DirectHostedWorkspace;
     const safety = this.safety as HostGitSafety;
     const relay = this.relay as RelayTransport;
@@ -616,6 +622,7 @@ export class HostedRoom implements HostEngine {
         secret: this.secret,
         ...(this.reviewer.secret ? { reviewerSecret: this.reviewer.secret } : {}),
         ...(this.reviewer.keys.length ? { reviewerKeys: this.reviewer.keys.map((key) => ({ ...key })) } : {}),
+        ...(this.identity ? { hostDelegations: this.identity.delegate(targetKey) } : {}),
         relay: { url: this.relayUrl, resumeToken },
       },
       agent: { provider, ...this.room.agentSettings(), ...savedAgentModeFields(provider, this.adapter.configuration().permissionMode), ...savedClaudeSandbox(provider, launchedClaudeSandbox(this.adapter, this.options)) },
@@ -729,6 +736,7 @@ export class HostedRoom implements HostEngine {
       ...(this.reviewer.secret ? { reviewerSecret: this.reviewer.secret } : {}),
       // Only public keys: the seeds are never saved (see `reviewerSegment`).
       ...(this.reviewer.keys.length ? { reviewerKeys: this.reviewer.keys.map((key) => ({ ...key })) } : {}),
+      ...(this.identity ? { hostIdentity: this.identity.saved } : {}),
       // Until the relay takes the room back, keep the saved token, so a failed reopen leaves the room resumable.
       transport: relay
         ? { kind: "relay", url: this.relayUrl, resumeToken: relay.credentials.resumeToken || (saved?.transport.kind === "relay" ? saved.transport.resumeToken : "") }

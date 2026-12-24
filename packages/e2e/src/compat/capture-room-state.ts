@@ -21,7 +21,6 @@
  * questions).
  */
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -30,9 +29,13 @@ import { promisify } from "node:util";
 import {
   ParticipantSession,
   decisionDigest,
+  delegatedHostIdentity,
   generateRoomCode,
+  HostIdentity,
   newRejoinIdentity,
+  newHostIdentity,
   newReviewerSecret,
+  rejoinPublicKey,
   parseInvite,
   roomJoinUrl,
   sessionKey,
@@ -338,7 +341,10 @@ async function maximal(): Promise<Captured> {
   turns.turnStarted("turn-3");
   await writeFile(path.join(workspace, "notes.md"), "# Notes\n\nIn progress.\n");
 
-  const secret = randomBytes(32).toString("base64url");
+  const { secret, saved: firstIdentity } = newHostIdentity();
+  // Handed over once, so the saved identity holds a handoff.
+  const heir = newRejoinIdentity();
+  const hostIdentity = delegatedHostIdentity(code, secret, new HostIdentity(code, secret, firstIdentity).delegate(rejoinPublicKey(heir)), heir);
   const reviewerSecret = newReviewerSecret();
   const key = sessionKey(secret, code);
   const transport = new MemoryTransport();
@@ -346,6 +352,7 @@ async function maximal(): Promise<Captured> {
     roomId,
     hostName: "Hana",
     key,
+    identity: new HostIdentity(code, secret, hostIdentity),
     transport,
     reviewer: { secret: reviewerSecret, code },
     onPrompt: async () => undefined,
@@ -397,6 +404,7 @@ async function maximal(): Promise<Captured> {
     code,
     secret,
     reviewerSecret,
+    hostIdentity,
     transport: { kind: "relay", url: "wss://relay.fixtures.invalid", resumeToken: newReviewerSecret() },
     workspace,
     baseCommit: hosted.baseCommit,

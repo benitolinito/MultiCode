@@ -59,10 +59,14 @@ export function isProtocolCapability(value: string): value is ProtocolCapability
  * (`hiddenCharacters`); the host warns when a client without it becomes a reviewer. `hostTransfer`: the client can take
  * the room over as its host (see transfer.ts); a host offers a handoff only to a client that lists it, and only that
  * client is ever sent the `room.transfer.*` messages. Not in the baseline: only an app that can host sends it.
+ * `hostIdentity`: with `hostTransfer`, the client can also carry on a room whose host signs its frames (see
+ * host-identity.ts); such a room is offered only to a client that lists it.
  */
-export const clientFeature = { decisionDigest: "decision-digest-v1", approvalViewV2: "approval-view-v2", hostTransfer: "host-transfer-v1" } as const;
+export const clientFeature = { decisionDigest: "decision-digest-v1", approvalViewV2: "approval-view-v2", hostTransfer: "host-transfer-v1", hostIdentity: "host-identity-v1" } as const;
 /** Features every RoomClient supports. Per-app features stay with each app. */
 export const baselineClientFeatures: readonly string[] = [clientFeature.decisionDigest, clientFeature.approvalViewV2];
+/** What an app that can host a room adds to them. */
+export const hostingClientFeatures: readonly string[] = [clientFeature.hostTransfer, clientFeature.hostIdentity];
 
 /**
  * Features a host advertises in `welcome.host.features`. `promptImages`: the host takes `images` on `prompt.submit` and

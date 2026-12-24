@@ -10,7 +10,7 @@
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { exportClaudeTranscript, installClaudeTranscript, type ClaudeTranscript, type ClaudeTranscriptInstall } from "@multicode/agent-adapters";
-import { canonicalRoomCode, decodeTransferPackage, encodeTransferPackage, type TransferOffer, type TranscriptEntry } from "@multicode/protocol";
+import { canonicalRoomCode, decodeTransferPackage, delegatedHostIdentity, encodeTransferPackage, hostDelegationsSchema, type RejoinIdentity, type TransferOffer, type TranscriptEntry } from "@multicode/protocol";
 import { adoptDirectHostedWorkspace, inspectAdoptableCheckout, receiveHandoffBundle } from "@multicode/workspace";
 import { z } from "zod";
 import type { RoomHostSnapshot } from "./room-host.js";
@@ -43,6 +43,8 @@ const commitHeaderSchema = z.object({
     secret: z.string(),
     reviewerSecret: z.string().optional(),
     reviewerKeys: z.array(z.unknown()).optional(),
+    /** For a room whose host signs its frames: the handoffs that led to this one, the last naming the target's rejoin key. */
+    hostDelegations: hostDelegationsSchema.optional(),
     relay: z.object({ url: z.string(), resumeToken: z.string().min(1) }),
   }),
   agent: z.looseObject({ provider: z.enum(["claude", "codex"]) }),
@@ -180,6 +182,8 @@ export class HandoffTarget {
   constructor(private readonly options: {
     /** The room's code, from the invite this client joined with. */
     code: string;
+    /** The key pair the host admitted this client under, which becomes its key as the room's host. */
+    identity: RejoinIdentity;
     cwd: string;
     /** The new host's display name. */
     name: string;
@@ -232,6 +236,8 @@ export class HandoffTarget {
     const header = parsed.data as unknown as CommitHeader;
     const roomId = this.roomId;
     if (canonicalRoomCode(header.room.code)?.replace("-", "") !== roomId) throw new Error("The room's state is for another room");
+    // Without the old host's signature for this machine's key, the people in the room would refuse it as their host.
+    const hostIdentity = header.room.hostDelegations ? delegatedHostIdentity(header.room.code, header.room.secret, header.room.hostDelegations, this.options.identity) : undefined;
     // The person accepted the agent the offer described; one that runs differently is refused, not adopted.
     const mismatch = agentMismatch(offer.agent, header.agent);
     if (mismatch) throw new Error(`The room's agent doesn't match the offer (${mismatch})`);
@@ -257,6 +263,7 @@ export class HandoffTarget {
       secret: header.room.secret,
       ...(header.room.reviewerSecret ? { reviewerSecret: header.room.reviewerSecret } : {}),
       ...(header.room.reviewerKeys?.length ? { reviewerKeys: header.room.reviewerKeys } : {}),
+      ...(hostIdentity ? { hostIdentity } : {}),
       transport: { kind: "relay", url: header.room.relay.url, resumeToken: header.room.relay.resumeToken },
       workspace,
       baseCommit: offer.workspace.baseCommit,

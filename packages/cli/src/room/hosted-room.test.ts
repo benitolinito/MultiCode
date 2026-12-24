@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { clientFeature, closeCode, hostUiEnv, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type QueuedPrompt, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
+import { clientFeature, closeCode, decodeTransferPackage, delegatedHostIdentity, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent } from "@multicode/protocol";
 import { createAgentAdapter, readProjectCommands } from "@multicode/agent-adapters";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
@@ -652,7 +652,7 @@ describe("HostedRoom", () => {
   }
 
   /** Bob joins able to take the room over, and answers its offer as `answer` says. */
-  async function handoffTo(room: HostedRoom, answer: (receiver: TransferReceiver) => void, applyCommit: () => Promise<undefined>): Promise<void> {
+  async function handoffTo(room: HostedRoom, answer: (receiver: TransferReceiver) => void, applyCommit: (plaintext: Buffer) => Promise<undefined>, features: readonly string[] = hostingClientFeatures): Promise<{ identity: RejoinIdentity }> {
     const invite = parseInvite(readies[0]?.token as string, relayUrl);
     const identity = newRejoinIdentity();
     const welcomed: RoomServerMessage[] = [];
@@ -662,12 +662,12 @@ describe("HostedRoom", () => {
       send: (message) => bob.send(message),
       onOffer: () => { answer(receiver); },
       applyPackage: async () => undefined,
-      applyCommit,
+      applyCommit: (_offer, plaintext) => applyCommit(plaintext),
       onEnd: () => undefined,
     });
     const bob: RoomClient = new RoomClient({
       invite,
-      hello: { name: "Bob", rejoin: identity, history: {}, client: { features: [clientFeature.hostTransfer] } },
+      hello: { name: "Bob", rejoin: identity, history: {}, client: { features: [...features] } },
       reconnectDelayMs: 100,
       onMessage: (message) => { if (isTransferServerMessage(message)) receiver.receive(message); else welcomed.push(message); },
     });
@@ -675,6 +675,7 @@ describe("HostedRoom", () => {
     bob.start();
     await vi.waitFor(() => expect(welcomed.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
     await expect(room.transfer("Bob", "summary")).resolves.toMatchObject({ offered: true });
+    return { identity };
   }
   const handoffStatuses = () => statuses.flatMap((event) => event.kind === "handoff" ? [event] : []);
 
@@ -717,6 +718,51 @@ describe("HostedRoom", () => {
     expect(statuses).toContainEqual({ kind: "resume-failed", reason: "the room was handed to Bob" });
     await room.stop();
     expect(handoffStatuses()).toHaveLength(2);
+  });
+
+  it("(handoff) signs the room over to the new host's own key, and keeps its own to itself", async () => {
+    await freshRepo();
+    const room = await open(scriptedAgent());
+    await room.start();
+    await expect(handoffTo(room, (receiver) => { receiver.accept(); }, async () => undefined, [clientFeature.hostTransfer])).rejects.toThrow("Bob's MultiCode is too old");
+    clients.at(-1)?.close();
+    await vi.waitFor(() => expect(room.status().participants).toHaveLength(1), { timeout: 5_000 });
+    let commit: Buffer | undefined;
+    const { identity } = await handoffTo(room, (receiver) => { receiver.accept(); }, async (plaintext) => { commit = plaintext; return undefined; });
+    await vi.waitFor(() => expect(commit).toBeDefined(), { timeout: 5_000 });
+    const saved = await savedRoom();
+    expect(new HostIdentity(saved.code, saved.secret, saved.hostIdentity as SavedHostIdentity).delegations).toEqual([]);
+    const { header } = decodeTransferPackage(commit as Buffer);
+    const { hostDelegations } = (header as { room: { hostDelegations: HostDelegation[] } }).room;
+    expect(delegatedHostIdentity(saved.code, saved.secret, hostDelegations, identity).delegations).toEqual(hostDelegations);
+    expect(JSON.stringify(header)).not.toContain(saved.hostIdentity?.privateKey);
+    await room.stop();
+  });
+
+  it("proves itself to its invitees, refuses to pass for the host without the room's key, and says when the key is gone", async () => {
+    await freshRepo();
+    const first = await open(scriptedAgent());
+    await first.start();
+    const invite = parseInvite(readies[0]?.token as string, relayUrl);
+    expect(invitedHostKey(invite.secret)).toBeDefined();
+    const join = async (): Promise<string> => new Promise((resolve) => {
+      const client = new RoomClient({ invite, hello: { name: "Grace", history: {} }, onMessage: (message) => { if (message.type === "room.welcome") resolve("welcome"); }, onFatal: resolve });
+      clients.push(client);
+      client.start();
+    });
+    expect(await join()).toBe("welcome");
+    await first.pause();
+    const again = await open(scriptedAgent(), await savedRoom());
+    await again.start();
+    expect(await join()).toBe("welcome");
+    await again.pause();
+    // An older MultiCode that ran the room saved it without the key.
+    const { hostIdentity: _dropped, ...older } = await savedRoom();
+    const warn = vi.spyOn(reporter, "warn");
+    const lost = await open(scriptedAgent(), older);
+    await lost.start();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("This room's host key is gone"));
+    expect(await join()).toMatch(/couldn't prove that it is run by the host/);
   });
 
   it("(handoff) tells its parent the room carries on when the offer is declined", async () => {

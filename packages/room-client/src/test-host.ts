@@ -1,6 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import { HostSession, roomClientMessageSchema, sessionKey, type HostChannel, type ReviewerVerifier, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
+import { HostSession, roomClientMessageSchema, sessionKey, type HostChannel, type HostIdentity, type ReviewerVerifier, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
 
 /**
  * Test helper, not part of the package: a minimal host that admits every
@@ -22,9 +22,9 @@ export const testWelcome: Extract<RoomServerMessage, { type: "room.welcome" }> =
   collabHistory: [],
 };
 
-/** `welcome`: what each admitted connection is greeted with. `reviewer`: the reviewer invites it accepts (none: as a host before reviewer invites). */
-export async function startTestHost(secret: string, welcome: RoomServerMessage = testWelcome, reviewer?: ReviewerVerifier) {
-  const host = new HostSession(sessionKey(secret, testRoomCode));
+/** `welcome`: what each admitted connection is greeted with. `reviewer`: the reviewer invites it accepts (none: as a host before reviewer invites). `identity`: signs its frames (none: as a host before host signing). */
+export async function startTestHost(secret: string, welcome: RoomServerMessage = testWelcome, reviewer?: ReviewerVerifier, identity?: HostIdentity) {
+  const host = new HostSession(sessionKey(secret, testRoomCode), identity);
   const server = new WebSocketServer({ port: 0 });
   await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   const received: unknown[] = [];
@@ -72,6 +72,9 @@ export async function startTestHost(secret: string, welcome: RoomServerMessage =
       if (!channel || !socket) throw new Error("No admitted connection");
       socket.send(channel.seal(message as RoomServerMessage));
     },
+    /** Send any bytes to the latest connection, as whoever carries the traffic can. */
+    sendBytes(bytes: Uint8Array): void { sockets.at(-1)?.send(bytes); },
+    broadcastChannel: host.broadcastChannel,
     /** Send a plaintext relay control (any text) to the latest connection, resolving once it is written. */
     sendText(text: string): Promise<void> {
       const socket = sockets.at(-1);

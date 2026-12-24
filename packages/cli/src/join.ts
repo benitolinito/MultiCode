@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { canRun, clientFeature, newRejoinIdentity, type TransferOffer, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
+import { canRun, hostingClientFeatures, newRejoinIdentity, type TransferOffer, displayNameRule, extractInvite, hostFeature, joinInviteEnv, parseApprovalRequestId, parseInvite, productVersion, roleRefusal, roomCommands, validDisplayName, type ApprovalDecision, type PromptImage, type RoomClientMessage, type RoomCommandId } from "@multicode/protocol";
 import { canRewindConversation, createRoomView, reduceRoom, self, undoableTurnId, type RoomView } from "@multicode/protocol/room-reducer";
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
@@ -176,7 +176,7 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
       ...(options.viewer ? { requestedRole: "viewer" as const } : {}),
       protocolCapabilities: ["agent-config-v1", "generic-tools-v1", "structured-input-v1"],
       rejoin: identity,
-      ...(canHost ? { client: { features: [clientFeature.hostTransfer] } } : {}),
+      ...(canHost ? { client: { features: [...hostingClientFeatures] } } : {}),
     },
     clientVersion: productVersion,
     onMessage: (message) => {
@@ -236,7 +236,7 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
     if (!room.send(message) && !room.admitted) console.error(err.warning("Not connected; that was not sent."));
   };
 
-  const target = new HandoffTarget({ code: invite.code, cwd: process.cwd(), name: options.name, store: new RoomStateStore() });
+  const target = new HandoffTarget({ code: invite.code, identity, cwd: process.cwd(), name: options.name, store: new RoomStateStore() });
   /** A line about the handoff: a notice in the terminal UI, a warning or success line in a plain terminal. Plain text in, sanitized here. */
   const say = (text: string, good = false): void => {
     const clean = sanitizeTerminalText(text);

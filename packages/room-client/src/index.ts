@@ -5,6 +5,8 @@ import {
   decisionDigest,
   decisionKey,
   newRejoinIdentity,
+  HostProofError,
+  HostVerifier,
   SessionKeyError,
   keepAlive,
   maxPipeFrameBytes,
@@ -28,7 +30,7 @@ import WebSocket from "ws";
  * It opens the relay (or direct host) socket, runs the end-to-end encrypted
  * handshake, and hands each room message to `onMessage` in order. A dropped
  * connection is retried with a fresh session until the room is gone for good
- * (wrong secret, room ended, relay refusal), which is reported once through
+ * (wrong secret, not the host, room ended, relay refusal), which is reported once through
  * `onFatal`, after which the client stays closed.
  */
 
@@ -77,6 +79,8 @@ export class RoomClient {
   /** Keys for previews and workspace checkpoints the host sends inside the session. */
   readonly contentKeys: { content: Buffer; checkpoint: Buffer };
   private readonly key: Buffer;
+  /** Kept across reconnects, so a room that changed hosts doesn't fall for the earlier one. */
+  private readonly verifier: HostVerifier | undefined;
   private socket: WebSocket | undefined;
   private session: ParticipantSession | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -106,6 +110,7 @@ export class RoomClient {
       ...(invite.reviewerSecret ? { reviewer: { secret: invite.reviewerSecret, code: invite.code } } : {}),
     };
     this.key = sessionKey(options.invite.secret, options.invite.code);
+    this.verifier = HostVerifier.fromInvite(options.invite);
     this.contentKeys = roomContentKeys(options.invite.secret, options.invite.code);
   }
 
@@ -172,7 +177,7 @@ export class RoomClient {
     this.options.onStatus?.(status);
     const generation = ++this.generation;
     const history = this.historyEpoch ? { epoch: this.historyEpoch, after: this.historySeq } : {};
-    const session = new ParticipantSession(this.key, { ...this.hello, history });
+    const session = new ParticipantSession(this.key, { ...this.hello, history }, this.verifier);
     const socket = new WebSocket(this.options.invite.joinUrl, { maxPayload: maxPipeFrameBytes, handshakeTimeout: this.options.connectTimeoutMs ?? connectTimeoutMs });
     socket.binaryType = "nodebuffer";
     this.socket = socket;
@@ -261,6 +266,13 @@ export class RoomClient {
       if (error instanceof SessionKeyError && !wasAccepted) {
         this.diagnostic("session.key_mismatch", {});
         await this.fatal(wrongSecretMessage);
+        return;
+      }
+      // From someone else in the room. Before admission there is no telling who is answering, so don't go on;
+      // afterwards the host's own frames still arrive, so drop it.
+      if (error instanceof HostProofError) {
+        this.diagnostic("session.not_the_host", { accepted: wasAccepted });
+        if (!wasAccepted) await this.fatal(error.message);
         return;
       }
       throw error;

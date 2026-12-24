@@ -1,7 +1,7 @@
 import path from "node:path";
 import * as vscode from "vscode";
 import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
-import { clientFeature, newRejoinIdentity, openContent, parseInvite, productVersion, workspaceDiffSchema, type RejoinIdentity, type SealedContent } from "@multicode/protocol";
+import { hostingClientFeatures, newRejoinIdentity, openContent, parseInvite, productVersion, workspaceDiffSchema, type RejoinIdentity, type SealedContent } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
   ApprovalDecision,
@@ -166,7 +166,7 @@ export class CollaborationBridge implements vscode.Disposable {
         requestedRole,
         protocolCapabilities: this.protocolCapabilities(),
         rejoin: this.identity,
-        ...(hostTransfer ? { client: { features: [clientFeature.hostTransfer] } } : {}),
+        ...(hostTransfer ? { client: { features: [...hostingClientFeatures] } } : {}),
       },
       clientVersion: productVersion,
       onMessage: (message, bytes) => this.receive(message, bytes),

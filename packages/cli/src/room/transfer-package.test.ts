@@ -3,7 +3,7 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { TranscriptEntry, TransferOffer } from "@multicode/protocol";
+import { HostIdentity, newHostIdentity, newRejoinIdentity, rejoinPublicKey, type TranscriptEntry, type TransferOffer } from "@multicode/protocol";
 import { captureWorkspaceTree, createHandoffBundle, egressConsent } from "@multicode/workspace";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RoomHostSnapshot } from "./room-host.js";
@@ -78,10 +78,28 @@ async function handoff() {
 async function target(fresh: string, install: () => Promise<ClaudeTranscriptInstall>) {
   const data = await temp("multicode-transfer-data-");
   const store = new RoomStateStore(data);
-  return { store, data, handoffTarget: new HandoffTarget({ code: "abcdefghjk", cwd: fresh, name: "Grace", store, dataDirectory: data, install }) };
+  const identity = newRejoinIdentity();
+  return { store, data, identity, handoffTarget: new HandoffTarget({ code: "abcdefghjk", identity, cwd: fresh, name: "Grace", store, dataDirectory: data, install }) };
 }
 
 describe("HandoffTarget", () => {
+  it("becomes the room's host under its own key, and refuses a room it wasn't given", async () => {
+    const { fresh, base, bundle, offer, header } = await handoff();
+    const { store, identity, handoffTarget } = await target(fresh, async () => "installed" as const);
+    const { secret, saved } = newHostIdentity();
+    const old = new HostIdentity(header.room.code, secret, saved);
+    const commit = (key: string) => encodeCommit({ ...header, room: { ...header.room, secret, hostDelegations: old.delegate(key) } });
+    await handoffTarget.applyPackage(offer, (await encodePackage({ baseCommit: base, handoff: bundle, summary: "Ada: Fix it" })).plaintext);
+    await expect(handoffTarget.applyCommit(offer, commit(rejoinPublicKey(newRejoinIdentity())))).rejects.toThrow("host key doesn't match");
+    expect(await readFile(path.join(fresh, "app.ts"), "utf8")).toBe("export const answer = 1;\n");
+    await handoffTarget.applyCommit(offer, commit(rejoinPublicKey(identity)));
+    const loaded = await store.load(fresh);
+    if (loaded.status !== "ok") throw new Error(`expected a saved room, got ${loaded.status}`);
+    const resumed = HostIdentity.restore(loaded.room.code, loaded.room.secret, loaded.room.hostIdentity);
+    expect(resumed?.delegations).toEqual([expect.objectContaining({ key: rejoinPublicKey(identity) })]);
+    expect(JSON.stringify(loaded.room)).not.toContain(saved.privateKey);
+  });
+
   it("adopts the files, installs the transcript and saves the room to resume here", async () => {
     const { fresh, base, bundle, offer, header, transcript } = await handoff();
     const installed: string[] = [];

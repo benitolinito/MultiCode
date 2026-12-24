@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { helloFloorRefusal, hostFeatures, newReviewerInvite, parseInvite, roomContentKeys, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
+import { helloFloorRefusal, HostIdentity, hostFeatures, newHostIdentity, newReviewerInvite, parseInvite, roomContentKeys, sealFrame, sessionKey, type RoomServerMessage, type SessionHello } from "@multicode/protocol";
 import { closeCode, hostOutdatedMessage } from "@multicode/protocol/pipe";
 import { RoomClient, oversizedMessage, wrongSecretMessage, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "./index.js";
 import { startTestHost, testRoomCode, testWelcome } from "./test-host.js";
@@ -145,6 +145,38 @@ describe("RoomClient", () => {
   it("derives the same content keys as the host", () => {
     const { room } = client("ws://127.0.0.1:1");
     expect(room.contentKeys).toEqual(roomContentKeys(secret, testRoomCode));
+  });
+
+  it("joins only the host its invite names", async () => {
+    const mine = newHostIdentity(), other = newHostIdentity();
+    const impostors = [undefined, new HostIdentity(testRoomCode, other.secret, other.saved)];
+    for (const identity of impostors) {
+      const host = await startTestHost(mine.secret, testWelcome, undefined, identity);
+      cleanups.push(host.close);
+      const { room, fatal, messages, statuses } = client(host.url, mine.secret);
+      room.start();
+      await vi.waitFor(() => expect(fatal).toEqual([expect.stringContaining("couldn't prove that it is run by the host")]));
+      expect(messages).toEqual([]);
+      expect(statuses).toEqual(["connecting", "closed"]);
+      expect(host.hellos).toEqual([]);
+    }
+  });
+
+  it("drops a message another invitee slipped in, and stays with the host", async () => {
+    const mine = newHostIdentity();
+    const host = await startTestHost(mine.secret, testWelcome, undefined, new HostIdentity(testRoomCode, mine.secret, mine.saved));
+    cleanups.push(host.close);
+    const { room, fatal, messages, diagnostics } = client(host.url, mine.secret);
+    room.start();
+    await vi.waitFor(() => expect(messages).toHaveLength(1));
+    const forged = { type: "participant.left", participantId: "u1", name: "Forged" };
+    host.sendBytes(sealFrame(sessionKey(mine.secret, testRoomCode), { ch: host.broadcastChannel, n: 1, m: forged }));
+    host.sendToLatest({ type: "participant.left", participantId: "u1", name: "Real" });
+    await vi.waitFor(() => expect(messages).toHaveLength(2));
+    expect(messages[1]).toMatchObject({ name: "Real" });
+    expect(diagnostics).toContain("session.not_the_host");
+    expect(fatal).toEqual([]);
+    expect(room.admitted).toBe(true);
   });
 
   it("reconnects with a fresh session after the connection drops", async () => {

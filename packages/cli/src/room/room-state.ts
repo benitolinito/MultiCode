@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { isAgentPermissionMode, productVersion, type AgentAdapter, type AgentConfig, type AgentConversationTurn, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey } from "@multicode/protocol";
+import { isAgentPermissionMode, productVersion, type AgentAdapter, type AgentConfig, type AgentConversationTurn, type AgentPermissionMode, type AgentProvider, type ReviewerPublicKey, type SavedHostIdentity } from "@multicode/protocol";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { parseSandboxDomains } from "@multicode/agent-adapters";
 import { checkoutRoot, replaceFile } from "@multicode/session-core";
@@ -36,6 +36,12 @@ export interface SavedRoom {
    * ignore it (and mint a v1 invite on resume).
    */
   reviewerKeys?: ReviewerPublicKey[];
+  /**
+   * What the host signs its frames with; the public half is in `secret`. A
+   * room saved before host signing has none. Older CLIs drop it, and clients
+   * whose invite names the key then refuse the room.
+   */
+  hostIdentity?: SavedHostIdentity;
   transport:
     | { kind: "relay"; url: string; resumeToken: string }
     | { kind: "local"; listen: string; port: number; publicUrl?: string };

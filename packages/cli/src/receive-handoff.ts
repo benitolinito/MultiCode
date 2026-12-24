@@ -55,10 +55,11 @@ export async function receiveHandoff(options: {
   const lines = createInterface({ input: options.input, crlfDelay: Infinity });
 
   const start = (line: Extract<HandoffReceiveInput, { kind: "start" }>): void => {
-    const target = new HandoffTarget({ code: line.code, cwd: options.cwd, name: line.name, store: options.store ?? new RoomStateStore(), ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}), ...(options.install ? { install: options.install } : {}) });
+    const identity = identityFrom(line.identity);
+    const target = new HandoffTarget({ code: line.code, identity, cwd: options.cwd, name: line.name, store: options.store ?? new RoomStateStore(), ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}), ...(options.install ? { install: options.install } : {}) });
     const created: TransferReceiver = receiver = new TransferReceiver({
       code: line.code,
-      identity: identityFrom(line.identity),
+      identity,
       // The client sends it on its connection; one that can't says so with a `fail` line.
       send: (message) => { output({ kind: "send", message }); return true; },
       onOffer: (offer) => {

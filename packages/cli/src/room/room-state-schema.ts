@@ -28,7 +28,7 @@
  */
 import { z } from "zod";
 import { parseSandboxDomains } from "@multicode/agent-adapters";
-import { canonicalRoomCode, promptImageMediaTypes, type RoomServerMessage } from "@multicode/protocol";
+import { canonicalRoomCode, promptImageMediaTypes, savedHostIdentitySchema, type RoomServerMessage } from "@multicode/protocol";
 import type { TurnHistorySnapshot, TurnRecord } from "../workspace-actions.js";
 import type { PromptRecord, Remembered, RoomHostSnapshot } from "./room-host.js";
 import type { SavedRoom } from "./room-state.js";
@@ -215,6 +215,7 @@ function savedRoomSchema(warnings: string[]) {
     secret: z.string().regex(/^[A-Za-z0-9_-]{40,}$/),
     reviewerSecret: optional(z.string().min(1), "reviewer invite (a new one will be made)"),
     reviewerKeys: optional(z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{43}$/), x25519Pub: z.string().regex(/^[A-Za-z0-9_-]{43}$/), createdAt: z.string() })), "reviewer invites (they stop working; a new one will be made)"),
+    hostIdentity: optional(savedHostIdentitySchema, "host key"),
     baseCommit: z.string().regex(objectIdPattern),
     agent: z.object({
       provider: z.enum(["codex", "claude"]),

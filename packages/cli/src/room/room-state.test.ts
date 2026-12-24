@@ -44,6 +44,7 @@ function maximalSavedRoom(workspace: string): DeepRequired<SavedRoom> {
     secret: "s".repeat(43),
     reviewerSecret: "v".repeat(43),
     reviewerKeys: [{ id: "k".repeat(43), x25519Pub: "x".repeat(43), createdAt: "2026-12-12T00:00:00.000Z" }],
+    hostIdentity: { privateKey: "p".repeat(64), delegations: [{ key: "k".repeat(43), proof: "s".repeat(86) }] },
     transport: { kind: "local", listen: "0.0.0.0", port: 4321, publicUrl: "https://tunnel.example" },
     workspace,
     baseCommit: "a".repeat(64),
@@ -382,6 +383,7 @@ describe("RoomStateStore", () => {
     ["transcript position", "reset damaged transcript position", (raw: Record<string, any>) => { raw.room.transcript.droppedThrough = -3; }, (room: SavedRoom) => expect(room.room.transcript.droppedThrough).toBe(0)],
     ["reviewer invite", "dropped damaged reviewer invite (a new one will be made)", (raw: Record<string, any>) => { raw.reviewerSecret = 42; }, (room: SavedRoom) => expect("reviewerSecret" in room).toBe(false)],
     ["reviewer keys", "dropped damaged reviewer invites (they stop working; a new one will be made)", (raw: Record<string, any>) => { raw.reviewerKeys = [{ id: "short", x25519Pub: "x".repeat(43), createdAt: "now" }]; }, (room: SavedRoom) => expect("reviewerKeys" in room).toBe(false)],
+    ["host key", "dropped damaged host key", (raw: Record<string, any>) => { raw.hostIdentity = { privateKey: 42 }; }, (room: SavedRoom) => expect("hostIdentity" in room).toBe(false)],
     ["agent thread", "dropped damaged agent thread", (raw: Record<string, any>) => { raw.agent.threadId = { id: 1 }; }, (room: SavedRoom) => expect(room.agent).toEqual({ provider: "codex" })],
     ["capabilities", "dropped unknown capability \"admin\"", (raw: Record<string, any>) => {
       raw.room.returning = [["key", { id: "u1", capabilities: ["viewer", "admin", "reviewer"], reviewerByInvite: true }]];
