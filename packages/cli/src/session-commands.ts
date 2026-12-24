@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
-import { sessionEndpoint, unknownRoomError } from "@multicode/session-core";
+import { lstat, readFile, rm, writeFile } from "node:fs/promises";
+import { replaceFile, sessionEndpoint, unknownRoomError } from "@multicode/session-core";
 // `multicode relay serve`. The room transports also use @multicode/relay's socket helpers.
 import { RelayServer, loadViewerAssets, parseTrustProxy } from "@multicode/relay";
 import { cleanupLegacyHostedWorkspace, cleanupParticipantWorkspace, createWorkspaceCheckpoint, git, gitDiffArgs, gitRaw, listForMessage } from "@multicode/workspace";
@@ -66,6 +67,25 @@ export async function cleanupRoomWorkspace(roomId: string, options: { force?: bo
   }
 }
 
+/**
+ * Writes the patch as a new file, then renames it over `output`: an agent can leave a link to a file outside the checkout
+ * where the patch goes, and nothing may be written through it. `chosenOutside`: the checkout, when the host named
+ * `output` themselves; outside it that may be what the shell gives them, such as /dev/stdout or a pipe.
+ */
+async function writePatch(output: string, patch: string, chosenOutside?: string): Promise<void> {
+  const existing = await lstat(output).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
+  if (existing && !existing.isFile()) {
+    const inside = chosenOutside === undefined ? "" : path.relative(chosenOutside, output);
+    const outside = inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside);
+    if (!outside) throw new Error(`${output} is ${existing.isSymbolicLink() ? "a link" : "not a regular file"}, so the patch was not written. Remove it, or choose another name with --output.`);
+    await writeFile(output, patch, "latin1");
+    return;
+  }
+  const temporary = path.join(path.dirname(output), `.${path.basename(output)}.${randomBytes(6).toString("hex")}.tmp`);
+  await writeFile(temporary, patch, { encoding: "latin1", flag: "wx" });
+  try { await replaceFile(temporary, output); } catch (error) { await rm(temporary, { force: true }); throw error; }
+}
+
 export async function exportRoom(roomId: string, options: { format: "patch" | "branch" | "commit"; output?: string; branch?: string }): Promise<void> {
   const session = sessionEndpoint(roomId);
   const markerText = await readFile(path.join(session.directory, ".multicode-session.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -90,7 +110,7 @@ export async function exportRoom(roomId: string, options: { format: "patch" | "b
   }
   const patchText = await gitRaw(marker.repositoryRoot, gitDiffArgs(["--binary", marker.baseCommit, checkpoint.commit]), { maxBuffer: 32 * 1024 * 1024, encoding: "latin1" });
   const output = path.resolve(options.output ?? `multicode-${session.roomId}.patch`);
-  await writeFile(output, patchText, "latin1");
+  await writePatch(output, patchText, options.output !== undefined ? marker.repositoryRoot : undefined);
   console.log(out.success(`${out.label("Exported patch")} ${out.value(output)}`));
 }
 

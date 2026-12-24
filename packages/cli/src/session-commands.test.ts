@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -107,6 +107,29 @@ describe("exportRoom", () => {
     expect(vi.mocked(console.log).mock.calls).toEqual([[expect.stringMatching(/^[0-9a-f]{40}$/)]]);
     expect(await git(work, "cat-file", "-t", vi.mocked(console.log).mock.calls[0]?.[0] as string)).toBe("commit");
     await expect(exportRoom("K7MNP-4XQ2R", { format: "commit" })).rejects.toThrow("No room K7MNP-4XQ2R is hosted on this computer. Check the room code.");
+  });
+
+  it("replaces a patch from before, but never writes one through a link the agent left in its place", async () => {
+    const { work } = await room();
+    vi.spyOn(process, "cwd").mockReturnValue(work);
+    const target = path.join(work, "multicode-abcde23456.patch");
+    await writeFile(target, "an older patch\n");
+    await exportRoom("ABCDE-23456", { format: "patch" });
+    expect(await readFile(target, "latin1")).toMatch(/^diff --git /);
+    expect((await readdir(work)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+
+    const profile = path.join(root, "profile");
+    await writeFile(profile, "mine\n");
+    await rm(target);
+    await symlink(profile, target);
+    await expect(exportRoom("ABCDE-23456", { format: "patch" })).rejects.toThrow(/is a link, so the patch was not written/);
+    await expect(exportRoom("ABCDE-23456", { format: "patch", output: target })).rejects.toThrow(/is a link/);
+    expect(await readFile(profile, "utf8")).toBe("mine\n");
+    // Outside the checkout the host chose it: /dev/stdout is a link too.
+    const chosen = path.join(root, "chosen");
+    await symlink(profile, chosen);
+    await exportRoom("ABCDE-23456", { format: "patch", output: chosen });
+    expect(await readFile(profile, "latin1")).toMatch(/^diff --git /);
   });
 
   it("makes a branch holding the room's files on the commit it started from", async () => {
