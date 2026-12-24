@@ -99,13 +99,13 @@ Only rooms on a relay can be handed off. The host needs MultiCode 0.7.0 or newer
 
 **Who pays.** While you host, a chip by the message box says how the agent is billed: your plan (such as **Enterprise plan**), or **API key** in orange when every prompt is billed per token. Hover it for the details; the status bar tooltip says the same. When MultiCode finds an API key (an `ANTHROPIC_API_KEY` in the environment, say) and you haven't chosen one in **MultiCode: Select Claude Authentication**, it says so as the room starts and offers **Use My Claude Plan** for your next room. In the terminal UI, per-token billing shows in yellow on the status line, and `multicode host` warns about it as it starts.
 
-**Co-author credit.** When you join, your git name and email are sent to the host (and only the host, inside the encrypted session) so pull requests can credit you. Turn this off with `multicode.creditInPullRequests` or `multicode join --no-credit`.
+**Co-author credit.** When you join, your git name and email are sent to the host (and only the host, inside the encrypted session) so pull requests can credit you. Turn this off with `multicode.creditInPullRequests` or `multicode join --no-credit`. A shared folder's settings can't turn it back on.
 
 ## Workspace Trust
 
 **Workspace Trust.** MultiCode supports VS Code's Restricted Mode in a limited way:
 
-- **Joining and viewing work in Restricted Mode.** The shared workspace a participant receives is code someone else wrote, and you don't need to trust it. When VS Code asks whether you trust the authors of the mirror folder, you can say no: prompts, approvals, previews and diffs still work. In Restricted Mode MultiCode ignores the workspace's values for `multicode.claudeProjectSettings`, `multicode.claudeMode`, `multicode.codexMode`, `multicode.relayUrl`, `multicode.defaultAgent` and `multicode.promptLimit`, and uses your User settings instead.
+- **Joining and viewing work in Restricted Mode.** The shared workspace a participant receives is code someone else wrote, and you don't need to trust it. When VS Code asks whether you trust the authors of the mirror folder, you can say no: prompts, approvals, previews and diffs still work. A folder's settings can't loosen yours, trusted or not (see [Settings](#settings)); in Restricted Mode MultiCode ignores all of them except those that turn pull-request credit off.
 - **Hosting needs a trusted folder**, because the agent runs with that folder's code. In an untrusted folder, **MultiCode: Host Room** stops and offers **Manage Workspace Trust**. If you used to host from untrusted folders, trust them first.
 - **MultiCode: Check Setup in an untrusted folder** runs `multicode doctor --no-repository` from your home directory, so neither Git nor the agent runs in the folder (a folder's own `.git` config can make `git status` run its programs). The repository and Codex sandbox checks show as skipped until you trust the folder.
 - **Warnings for a trusted mirror.** If you chose to trust the mirror, MultiCode warns you whenever a checkpoint changes files that can run code or change your tools there: `.vscode/`, `.idea/`, `.cursor/`, `.windsurf/`, `.devcontainer/`, `.envrc`, `.husky/`, `.mcp.json`, `.gitattributes`, `.lfsconfig`, `.claude/`, `.codex/`, `.agents/`, or `.github/workflows/`. **Review Changes** opens them as a diff between the previous checkpoint and the new one. In an untrusted mirror these files have no effect, so the change is only noted in the status bar tooltip.
@@ -114,4 +114,12 @@ Only rooms on a relay can be handed off. The host needs MultiCode 0.7.0 or newer
 
 ## Settings
 
-Settings cover the default agent and approval modes, Claude authentication and sandbox, agent executable paths, participant display name, relay URL, prompt limit, notifications, pull-request credit, and an optional custom MultiCode executable. The executable paths (`multicode.executable`, `multicode.codexExecutable`, `multicode.claudeExecutable`), the Claude sandbox settings, `multicode.claudeMcpServers`, `multicode.codexMcpServers` and `multicode.claudeCommands` are read from User settings only, so a shared folder's `.vscode/settings.json` cannot change them. See [Run it from source](../CONTRIBUTING.md#run-it-from-source) for working on the extension.
+Settings cover the default agent and approval modes, Claude authentication and sandbox, agent executable paths, participant display name, relay URL, prompt limit, notifications, pull-request credit, and an optional custom MultiCode executable. A shared folder's `.vscode/settings.json` is written by whoever writes the repository, so it can't decide these for you:
+
+- **Read from your User settings only:** the executable paths (`multicode.executable`, `multicode.codexExecutable`, `multicode.claudeExecutable`), the Claude sandbox settings, `multicode.claudeMcpServers`, `multicode.codexMcpServers`, `multicode.claudeCommands`, `multicode.claudeAuthentication`, `multicode.relayUrl`, `multicode.displayName` and `multicode.notifications`. In a remote window (SSH, WSL, a container) the remote machine's settings count as yours too.
+- **A folder can only be stricter:** `multicode.claudeMode` and `multicode.codexMode` (a folder can choose Plan only, or Ask before changes in place of Auto-edit), `multicode.promptLimit` and `multicode.spendLimitUsd` (the lower value counts), and `multicode.creditInPullRequests` and `multicode.mentionMultiCodeInPullRequests` (a folder can turn them off).
+- **A folder can ask:** when its settings turn on `multicode.claudeProjectSettings`, MultiCode asks you once, for that folder, before a room loads the repository's Claude settings.
+- **A trusted folder can choose** `multicode.defaultAgent`, which only decides the agent the Host picker lists first.
+
+MultiCode tells you once when a folder's settings hold a value it ignores.
+See [Run it from source](../CONTRIBUTING.md#run-it-from-source) for working on the extension.

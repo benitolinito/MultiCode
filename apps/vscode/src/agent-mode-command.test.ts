@@ -39,8 +39,7 @@ vi.mock("vscode", () => {
       workspaceFolders: [{ uri: uri("/repo") }],
       registerTextDocumentContentProvider: () => disposable,
       getConfiguration: () => ({
-        get: (key: string, fallback?: unknown) => settings.has(key) ? settings.get(key) : fallback,
-        inspect: () => undefined,
+        inspect: (key: string) => ({ globalValue: settings.get(key) }),
         update: (key: string, value: unknown) => { updates.push([key, value]); return Promise.resolve(); },
       }),
       fs: { readFile: () => Promise.reject(new Error("ENOENT")) },

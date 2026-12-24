@@ -66,7 +66,10 @@
         "multicode.relayUrl",
         "multicode.defaultAgent",
         "multicode.promptLimit",
-        "multicode.spendLimitUsd"
+        "multicode.spendLimitUsd",
+        "multicode.claudeAuthentication",
+        "multicode.displayName",
+        "multicode.notifications"
       ]
     },
     "virtualWorkspaces": false
@@ -467,7 +470,7 @@
             "Always use the Claude.ai plan (Pro, Max, Team, or Enterprise) signed in through the Claude CLI. Teammates' prompts count against its usage limits, and Anthropic doesn't allow third-party tools to use Claude.ai sign-in without its approval."
           ],
           "default": "auto",
-          "description": "How the local Claude host is billed. Credentials never leave this machine: they are not sent to the relay or to other participants."
+          "description": "How the local Claude host is billed. Credentials never leave this machine: they are not sent to the relay or to other participants. Read from your User settings only."
         },
         "multicode.claudeMode": {
           "type": "string",
@@ -482,7 +485,7 @@
             "Claude stays read-only until a reviewer approves its plan."
           ],
           "default": "ask",
-          "description": "Approval mode for new Claude rooms. The host can change it during a room from the chat composer."
+          "description": "Approval mode for new Claude rooms. The host can change it during a room from the chat composer. A folder's settings can make this stricter, not looser."
         },
         "multicode.codexMode": {
           "type": "string",
@@ -499,12 +502,12 @@
             "Codex stays read-only and plans; file changes and commands are declined."
           ],
           "default": "sandboxed",
-          "markdownDescription": "Approval mode for new Codex rooms. The host can change it during a room from the chat composer. In every mode, read-only commands Codex knows are safe (`ls`, `cat`, `git status`…) run without asking, and Codex's sandbox limits writes, not reads: commands can read files outside the workspace."
+          "markdownDescription": "Approval mode for new Codex rooms. The host can change it during a room from the chat composer. In every mode, read-only commands Codex knows are safe (`ls`, `cat`, `git status`…) run without asking, and Codex's sandbox limits writes, not reads: commands can read files outside the workspace. A folder's settings can choose Plan only, or Ask in place of Auto-edit, and nothing looser."
         },
         "multicode.claudeProjectSettings": {
           "type": "boolean",
           "default": false,
-          "description": "Load the repository's .claude/settings.json in Claude rooms. Its allow rules and hooks take effect without room approval, so enable this only for repositories you trust. CLAUDE.md is always included."
+          "description": "Load the repository's .claude/settings.json in Claude rooms. Its allow rules and hooks take effect without room approval, so enable this only for repositories you trust. CLAUDE.md is always included. When a folder's settings turn this on, MultiCode asks you once before it loads them."
         },
         "multicode.claudeSandbox": {
           "type": "boolean",
@@ -572,40 +575,40 @@
         "multicode.displayName": {
           "type": "string",
           "default": "",
-          "description": "Name shown to other room participants. Leave blank to use your operating-system username."
+          "description": "Name shown to other room participants. Leave blank to use your operating-system username. Read from your User settings only."
         },
         "multicode.relayUrl": {
           "type": "string",
           "default": "wss://multicode-relay.blin97198.workers.dev",
-          "description": "WebSocket relay used when hosting or joining rooms."
+          "description": "WebSocket relay used when hosting or joining rooms. Read from your User settings only."
         },
         "multicode.promptLimit": {
           "type": "integer",
           "default": 0,
           "minimum": 0,
-          "description": "Prompts each participant may run in rooms you host. 0 means no limit. You and reviewers are exempt; change it during a room with MultiCode: Limit Prompts per Participant."
+          "description": "Prompts each participant may run in rooms you host. 0 means no limit. You and reviewers are exempt; change it during a room with MultiCode: Limit Prompts per Participant. A folder's settings can lower the limit, not raise it."
         },
         "multicode.spendLimitUsd": {
           "type": "number",
           "default": 0,
           "minimum": 0,
           "maximum": 100000,
-          "description": "In rooms you host, pause the queue once the agent's cost estimate for the whole room reaches this many US dollars. 0 means no cap. On a plan the estimate is the API-equivalent price. Change it during a room with MultiCode: Set Spending Cap."
+          "description": "In rooms you host, pause the queue once the agent's cost estimate for the whole room reaches this many US dollars. 0 means no cap. On a plan the estimate is the API-equivalent price. Change it during a room with MultiCode: Set Spending Cap. A folder's settings can lower the cap, not raise it."
         },
         "multicode.notifications": {
           "type": "boolean",
           "default": true,
-          "description": "Notify you when an approval or question is waiting, your queued prompt starts or finishes, or someone mentions you with @name, while VS Code or the MultiCode sidebar is not in view."
+          "description": "Notify you when an approval or question is waiting, your queued prompt starts or finishes, or someone mentions you with @name, while VS Code or the MultiCode sidebar is not in view. Read from your User settings only."
         },
         "multicode.creditInPullRequests": {
           "type": "boolean",
           "default": true,
-          "description": "When you join a room, send your git name and email to the host (only) so pull requests opened from the room credit you as a co-author."
+          "description": "When you join a room, send your git name and email to the host (only) so pull requests opened from the room credit you as a co-author. A folder's settings can turn this off, not on."
         },
         "multicode.mentionMultiCodeInPullRequests": {
           "type": "boolean",
           "default": true,
-          "description": "End pull requests you open from your room with \"Created with MultiCode\" and a link to multicode.party. The preview shows it before anything is pushed. Turn this off to leave it out."
+          "description": "End pull requests you open from your room with \"Created with MultiCode\" and a link to multicode.party. The preview shows it before anything is pushed. Turn this off to leave it out. A folder's settings can turn this off, not on."
         }
       }
     }

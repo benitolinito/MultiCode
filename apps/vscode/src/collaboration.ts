@@ -15,7 +15,8 @@ import type {
   WorkspaceDiff,
 } from "@multicode/protocol";
 import { gitDiffArgs, gitRaw, MirrorReceiver, readMirrorState, type MirroredWorkspaceState } from "@multicode/workspace";
-import { plainNotice, unreachableMessage } from "./notice.js";
+import { unreachableMessage } from "./notice.js";
+import { errorText, notify } from "./notify.js";
 import { manageTrustAction, MirrorChangeWarnings, nullSeparatedPaths, reviewChangesAction } from "./workspace-trust.js";
 
 /** What the host sends about a room handoff (see transfer.ts): only to a client that said it can take a room over. */
@@ -340,7 +341,7 @@ export class CollaborationBridge implements vscode.Disposable {
     console.error(`MultiCode could not apply a room event: ${error.message}`);
     if (/workspace checkpoint|workspace mirror|shared workspace/i.test(error.message)) {
       this.resetCheckpointTransfer();
-      void vscode.window.showErrorMessage(`MultiCode could not synchronize the shared workspace: ${plainNotice(error.message)}`);
+      void notify.error(`MultiCode could not synchronize the shared workspace: ${error.message}`);
     }
   }
 
@@ -377,7 +378,7 @@ export class CollaborationBridge implements vscode.Disposable {
         try {
           await this.applyReadOnlyEvent(event, false);
         } catch (error) {
-          this.diagnostic("room.history_event_skipped", { kind: event.kind, error: error instanceof Error ? error.message : String(error) });
+          this.diagnostic("room.history_event_skipped", { kind: event.kind, error: errorText(error) });
         }
       }
       if (message.latestCheckpoint && this.mirrorWorkspace) await this.mirror?.announced(message.latestCheckpoint);
@@ -427,14 +428,14 @@ export class CollaborationBridge implements vscode.Disposable {
         if (warning?.kind === "note") controlFilesNote = warning.note;
         if (warning?.kind === "warning") {
           this.diagnostic("workspace.control_files_changed", { sequence: workspace.sequence, files: warning.files.length });
-          void vscode.window.showWarningMessage(plainNotice(warning.message), reviewChangesAction, manageTrustAction).then((choice) => {
+          void notify.warn(warning.message, reviewChangesAction, manageTrustAction).then((choice) => {
             if (choice === reviewChangesAction) return this.reviewMirrorChanges(workspace.root, previous, workspace.commit, warning.files);
             if (choice === manageTrustAction) return vscode.commands.executeCommand("workbench.trust.manage");
             return undefined;
-          }).then(undefined, (error: unknown) => this.diagnostic("workspace.control_files_review_failed", { message: error instanceof Error ? error.message : String(error) }));
+          }).then(undefined, (error: unknown) => this.diagnostic("workspace.control_files_review_failed", { message: errorText(error) }));
         }
       } catch (error) {
-        this.diagnostic("workspace.control_files_check_failed", { message: error instanceof Error ? error.message : String(error) });
+        this.diagnostic("workspace.control_files_check_failed", { message: errorText(error) });
       }
     }
     await this.onWorkspaceSynchronized?.(controlFilesNote ? { ...workspace, controlFilesNote } : workspace);
@@ -454,13 +455,13 @@ export class CollaborationBridge implements vscode.Disposable {
     if (!this.inviteToken) return;
     this.notifyRoomMessage({ type: "room.error", message, fatal: true });
     this.disconnect();
-    if (info?.outdated) void this.offerUpdate(message).catch((error: unknown) => this.diagnostic("room.update_failed", { message: error instanceof Error ? error.message : String(error) }));
+    if (info?.outdated) void this.offerUpdate(message).catch((error: unknown) => this.diagnostic("room.update_failed", { message: errorText(error) }));
     await this.onFatalRoomError?.(message, info);
   }
 
   private async offerUpdate(message: string): Promise<void> {
     const update = "Update MultiCode";
-    if (await vscode.window.showErrorMessage(plainNotice(message), update) === update) await vscode.commands.executeCommand("workbench.extensions.action.checkForUpdates");
+    if (await notify.error(message, update) === update) await vscode.commands.executeCommand("workbench.extensions.action.checkForUpdates");
   }
 
   private diagnostic(event: string, details: Record<string, unknown>): void {

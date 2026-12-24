@@ -4,6 +4,8 @@ import path from "node:path";
 import * as vscode from "vscode";
 import { hostControlPathsVariable, type AgentProvider } from "@multicode/protocol";
 import { type ProgramLookup, programPath, resolveWindowsCommand, skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
+import { notify } from "./notify.js";
+import { setting } from "./settings.js";
 
 /** How to start the MultiCode CLI: the bundled copy, a development build, or `multicode.executable`. */
 export interface CliCommand {
@@ -30,13 +32,9 @@ export interface AgentCredentials {
 export const executableSettings = ["executable", "codexExecutable", "claudeExecutable"] as const;
 export type ExecutableSetting = (typeof executableSettings)[number];
 
-/**
- * An executable setting's User (or remote machine) value, else its default.
- * Workspace values are skipped here too, not only by VS Code's scope check.
- */
+/** An executable setting's value, never the workspace's (see `setting`). */
 export function executableSetting(key: ExecutableSetting): string {
-  const values = vscode.workspace.getConfiguration("multicode").inspect<string>(key);
-  return (values?.globalValue ?? values?.defaultValue ?? "").trim();
+  return setting(key, "").trim();
 }
 
 /** `multicode.codexExecutable` or `multicode.claudeExecutable`; empty means detect it. */
@@ -57,7 +55,7 @@ export async function noticeWorkspaceExecutables(state: vscode.Memento): Promise
   if (!ignored.length) return false;
   await state.update(workspaceExecutableNoticeKey, true);
   const names = ignored.map((key) => `multicode.${key}`).join(", ");
-  void vscode.window.showWarningMessage(
+  void notify.warn(
     `MultiCode now ignores executable paths in workspace settings (${names}). Set them in your User settings instead.`,
     "Open User Settings",
   ).then((choice) => {

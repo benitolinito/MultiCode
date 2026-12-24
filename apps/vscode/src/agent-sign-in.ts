@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import { type AgentLoginReport, type AgentProvider, type ClaudeAuthMode, type ClaudeStatusFacts, claudeStatusFacts, parseAgentLoginReport } from "@multicode/protocol";
 import { type AgentCredentials, CliTimeoutError, type MultiCodeCli } from "./cli.js";
+import { errorText, notify } from "./notify.js";
+import { saveSetting, setting } from "./settings.js";
 
 /**
  * How the host's agent is signed in, and so who pays for every teammate's
@@ -126,7 +128,7 @@ export class AgentSignIn {
       ? `${name} isn't installed, or VS Code can't find it. Install it and restart VS Code, or set ${setting} to its full path.`
       : error.message;
     const install = `Install ${name}`, openSettings = "Open Settings";
-    void vscode.window.showErrorMessage(message, install, openSettings).then((choice) => {
+    void notify.error(message, install, openSettings).then((choice) => {
       if (choice === install) void vscode.env.openExternal(vscode.Uri.parse(installGuides[provider]));
       if (choice === openSettings) void vscode.commands.executeCommand("workbench.action.openSettings", setting);
     });
@@ -156,8 +158,8 @@ export class AgentSignIn {
     });
     if (!value?.trim()) return false;
     await this.context.secrets.store(claudeApiKeySecret, value.trim());
-    await vscode.workspace.getConfiguration("multicode").update("claudeAuthentication", "apiKey", vscode.ConfigurationTarget.Global);
-    void vscode.window.showInformationMessage("Claude API key stored securely for local MultiCode hosting.");
+    await saveSetting("claudeAuthentication", "apiKey");
+    void notify.info("Claude API key stored securely for local MultiCode hosting.");
     return true;
   }
 
@@ -172,12 +174,12 @@ export class AgentSignIn {
     const selected = await vscode.window.showQuickPick(options, { placeHolder: "Choose how MultiCode authenticates Claude", ignoreFocusOut: true });
     if (!selected) return;
     if (selected.value === "subscription") {
-      const proceed = await vscode.window.showWarningMessage("Host Claude rooms with your Claude.ai plan?", { modal: true, detail: claudeSubscriptionWarning }, "Use My Plan");
+      const proceed = await notify.warn("Host Claude rooms with your Claude.ai plan?", { modal: true, detail: claudeSubscriptionWarning }, "Use My Plan");
       if (proceed !== "Use My Plan") return;
     }
 
-    await vscode.workspace.getConfiguration("multicode").update("claudeAuthentication", selected.value, vscode.ConfigurationTarget.Global);
-    void vscode.window.showInformationMessage(
+    await saveSetting("claudeAuthentication", selected.value);
+    void notify.info(
       selected.value === "auto" ? "MultiCode will use however the Claude CLI is signed in, and ask before using a Claude.ai plan."
         : selected.value === "subscription" ? "MultiCode will use the Claude.ai plan signed in through the Claude CLI."
         : "MultiCode will use an Anthropic API key: one stored in VS Code, ANTHROPIC_API_KEY, or the Claude CLI's Console login.",
@@ -186,11 +188,11 @@ export class AgentSignIn {
 
   async forgetClaudeApiKey(): Promise<void> {
     await this.context.secrets.delete(claudeApiKeySecret);
-    void vscode.window.showInformationMessage("MultiCode's stored Anthropic API key was removed.");
+    void notify.info("MultiCode's stored Anthropic API key was removed.");
   }
 
   private configuredAuthentication(): ClaudeAuthentication {
-    return vscode.workspace.getConfiguration("multicode").get<ClaudeAuthentication>("claudeAuthentication", "auto");
+    return setting<ClaudeAuthentication>("claudeAuthentication", "auto");
   }
 
   private storedClaudeApiKey(): Thenable<string | undefined> {
@@ -275,13 +277,13 @@ export class AgentSignIn {
       login = await this.agentLogin("claude", configuredExecutable);
     } catch (error) {
       if (error instanceof AgentNotRunError) throw error;
-      void vscode.window.showErrorMessage(`Could not check how Claude is signed in: ${error instanceof Error ? error.message : String(error)}`);
+      void notify.error(`Could not check how Claude is signed in: ${errorText(error)}`);
       return undefined;
     }
     this.output.appendLine(`Claude sign-in: ${login.label}`);
 
     if (login.kind === "signed-out") {
-      const choice = await vscode.window.showWarningMessage(
+      const choice = await notify.warn(
         "Claude isn't signed in on this machine.",
         { modal: true, detail: "Sign the Claude CLI in, start VS Code with ANTHROPIC_API_KEY set, or enter a key for MultiCode to keep in VS Code SecretStorage." },
         "Sign In to Claude CLI",
@@ -292,7 +294,7 @@ export class AgentSignIn {
     }
 
     if (login.kind === "plan" && !login.consented) {
-      const choice = await vscode.window.showWarningMessage(
+      const choice = await notify.warn(
         login.consent?.title ?? `Host with your ${login.label}?`,
         { modal: true, detail: `${login.consent?.detail ?? claudeSubscriptionWarning}\n\nMultiCode remembers your answer.` },
         "Host with My Plan",
@@ -318,13 +320,13 @@ export class AgentSignIn {
    * key in the setting is not asked.
    */
   private offerPlanInstead(billing: HostBilling): void {
-    void vscode.window.showWarningMessage(`This room bills your ${billing.label} per token, not a Claude.ai plan.`, "Use My Claude Plan", "Keep Using It").then(async (choice) => {
-      if (choice === "Keep Using It") await vscode.workspace.getConfiguration("multicode").update("claudeAuthentication", "apiKey", vscode.ConfigurationTarget.Global);
+    void notify.warn(`This room bills your ${billing.label} per token, not a Claude.ai plan.`, "Use My Claude Plan", "Keep Using It").then(async (choice) => {
+      if (choice === "Keep Using It") await saveSetting("claudeAuthentication", "apiKey");
       if (choice !== "Use My Claude Plan") return;
-      const proceed = await vscode.window.showWarningMessage("Host Claude rooms with your Claude.ai plan?", { modal: true, detail: `${claudeSubscriptionWarning}\n\nThis applies from your next room; end this one and host again to switch now.` }, "Use My Plan");
+      const proceed = await notify.warn("Host Claude rooms with your Claude.ai plan?", { modal: true, detail: `${claudeSubscriptionWarning}\n\nThis applies from your next room; end this one and host again to switch now.` }, "Use My Plan");
       if (proceed !== "Use My Plan") return;
-      await vscode.workspace.getConfiguration("multicode").update("claudeAuthentication", "subscription", vscode.ConfigurationTarget.Global);
-      void vscode.window.showInformationMessage("MultiCode will host Claude rooms with your Claude.ai plan from the next room on.");
+      await saveSetting("claudeAuthentication", "subscription");
+      void notify.info("MultiCode will host Claude rooms with your Claude.ai plan from the next room on.");
     });
   }
 
@@ -335,14 +337,14 @@ export class AgentSignIn {
       login = await this.agentLogin("codex", configuredExecutable);
     } catch (error) {
       if (error instanceof AgentNotRunError) throw error;
-      this.output.appendLine(`Could not check how Codex is signed in: ${error instanceof Error ? error.message : String(error)}`);
+      this.output.appendLine(`Could not check how Codex is signed in: ${errorText(error)}`);
       return { credentials: {} };
     }
     const billing = loginBilling(login);
     const launch: HostLaunch = { credentials: {}, ...(billing ? { billing } : {}) };
     this.output.appendLine(`Codex sign-in: ${login.label}`);
     if (login.kind === "signed-out") {
-      const choice = await vscode.window.showWarningMessage(
+      const choice = await notify.warn(
         "Codex isn't signed in on this machine.",
         { modal: true, detail: "Sign in with `codex login`, or host anyway if Codex is set up with another model provider." },
         "Sign In to Codex",
@@ -355,7 +357,7 @@ export class AgentSignIn {
       return choice === "Host Anyway" ? launch : undefined;
     }
     if (login.kind === "plan" && !login.consented) {
-      const choice = await vscode.window.showWarningMessage(
+      const choice = await notify.warn(
         login.consent?.title ?? `Host with your ${login.label}?`,
         { modal: true, detail: `${login.consent?.detail ?? "Teammates' prompts will count against your plan's usage limits."}\n\nMultiCode remembers your answer.` },
         "Host with My Plan",
@@ -380,7 +382,7 @@ export class AgentSignIn {
       return undefined;
     });
     if (claudeHasConsoleLogin(status)) return {};
-    const choice = await vscode.window.showWarningMessage(
+    const choice = await notify.warn(
       "MultiCode needs an Anthropic API key to host Claude.",
       { modal: true, detail: "Sign the Claude CLI in with an Anthropic Console account, start VS Code with ANTHROPIC_API_KEY set, or enter a key for MultiCode to keep in VS Code SecretStorage." },
       "Sign In to Claude CLI",
@@ -399,8 +401,8 @@ export class AgentSignIn {
       ({ status, plan = "" } = await this.readClaudeLogin(configuredExecutable));
     } catch (error) {
       if (error instanceof AgentNotRunError) throw error;
-      const selection = await vscode.window.showWarningMessage(
-        `MultiCode could not verify the local Claude login: ${error instanceof Error ? error.message : String(error)}`,
+      const selection = await notify.warn(
+        `MultiCode could not verify the local Claude login: ${errorText(error)}`,
         { modal: true, detail: "You can continue and let the Agent SDK validate the login, or open a terminal to sign in first." },
         "Continue",
         "Open Sign-In Terminal",
@@ -411,18 +413,18 @@ export class AgentSignIn {
 
     const problem = claudeSubscriptionProblem(status);
     if (problem === "signed-out") {
-      const selection = await vscode.window.showErrorMessage("Claude is not signed in on this machine. Sign in before hosting with your subscription.", "Open Sign-In Terminal");
+      const selection = await notify.error("Claude is not signed in on this machine. Sign in before hosting with your subscription.", "Open Sign-In Terminal");
       if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
       return undefined;
     }
     if (problem === "api-key") {
-      const selection = await vscode.window.showErrorMessage("Claude resolved an API key instead of a subscription login. Sign in with your Claude account, or select API-key authentication explicitly.", "Open Sign-In Terminal", "Select Authentication");
+      const selection = await notify.error("Claude resolved an API key instead of a subscription login. Sign in with your Claude account, or select API-key authentication explicitly.", "Open Sign-In Terminal", "Select Authentication");
       if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
       if (selection === "Select Authentication") await this.selectClaudeAuthentication();
       return undefined;
     }
 
-    const accepted = await vscode.window.showWarningMessage(
+    const accepted = await notify.warn(
       "This room will use your locally signed-in Claude account. Prompts submitted by allowed collaborators will count against that account's limits.",
       { modal: true, detail: "Room prompts and shared workspace content are sent to Anthropic under the host account's data settings. Claude tool actions still require the configured approvals." },
       "Host Room",

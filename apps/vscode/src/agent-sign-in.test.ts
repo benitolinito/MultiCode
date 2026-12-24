@@ -30,8 +30,7 @@ vi.mock("vscode", () => ({
   },
   workspace: {
     getConfiguration: () => ({
-      get: (key: string, fallback?: unknown) => settings.has(key) ? settings.get(key) : fallback,
-      inspect: () => undefined,
+      inspect: (key: string) => ({ globalValue: settings.get(key) }),
       update: () => Promise.resolve(),
     }),
   },

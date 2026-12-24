@@ -12,7 +12,7 @@ vi.mock("vscode", () => ({
   env: { clipboard: { writeText }, openExternal: vi.fn() },
   commands: { executeCommand: vi.fn() },
   Uri: { file: (fsPath: string) => ({ scheme: "file", fsPath }) },
-  workspace: { getConfiguration: () => ({ get: <T>(key: string, fallback: T) => (settings.has(key) ? settings.get(key) : fallback) as T }) },
+  workspace: { getConfiguration: () => ({ inspect: (key: string) => ({ globalValue: settings.get(key) }) }) },
   window: { showQuickPick, showSaveDialog, showOpenDialog, showInformationMessage, showInputBox: () => Promise.resolve(""), showWarningMessage, showErrorMessage: () => Promise.resolve(undefined), withProgress: (_options: unknown, task: () => Promise<unknown>) => task() },
   ProgressLocation: { Notification: 15 },
   QuickPickItemKind: { Separator: -1, Default: 0 },

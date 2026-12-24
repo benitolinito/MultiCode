@@ -17,9 +17,11 @@ import { IncomingHandoff, offerLines, type IncomingOutcome } from "./incoming-ha
 import { inviteShareText } from "./invite.js";
 import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, nodeTooOld, nodeVersion } from "./node-runtime.js";
 import { plainNotice, unreachableMessage } from "./notice.js";
+import { errorText, notify } from "./notify.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
 import { RoomProcess, type RoomProcessExit, claudeCommandArguments, claudeSandboxArguments, codexModeArguments, mcpServerArguments } from "./room-process.js";
+import { ignoredFolderSettings, loadProjectSettings, modeSetting, setting, validPromptLimit, validSpendLimit } from "./settings.js";
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { samePath, shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
@@ -64,7 +66,6 @@ const conversationKey = (provider: AgentProvider, workspace: string) => `multico
 const mirrorTrustNoticeKey = "multicode.mirrorTrustNoticeShown";
 /** How long `multicode conversations` may take before Host gives up on it. */
 const conversationsTimeoutMs = 15_000;
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export class MultiCodeController implements vscode.Disposable {
   readonly output = vscode.window.createOutputChannel("MultiCode");
@@ -96,7 +97,7 @@ export class MultiCodeController implements vscode.Disposable {
       this.clearIncomingOffer();
       const text = `The offer of the room from ${offer.from.name} ended: ${reason}.`;
       this.chat.note(text);
-      void vscode.window.showInformationMessage(plainNotice(text));
+      void notify.info(text);
     },
     onRefused: (offer, reason) => void this.handoffRefused(offer, reason),
     onProgress: (phase, received, total) => this.setStatus(`$(sync~spin) MultiCode: receiving the room ${phase === "package" ? "" : "state "}${Math.min(100, Math.round(received / Math.max(1, total) * 100))}%`),
@@ -192,18 +193,18 @@ export class MultiCodeController implements vscode.Disposable {
       const { repository, sensitivePaths } = await inspectHosting(cwd);
       const warning = hostingRepositoryWarning(repository);
       if (warning) {
-        const choice = await vscode.window.showWarningMessage(warning, { modal: true }, ...(repository.dirty ? ["Open Source Control"] : []));
+        const choice = await notify.warn(warning, { modal: true }, ...(repository.dirty ? ["Open Source Control"] : []));
         if (choice === "Open Source Control") void vscode.commands.executeCommand("workbench.view.scm");
         return;
       }
       if (sensitivePaths.length) {
         const { message, detail } = sensitiveFilesQuestion(sensitivePaths);
-        if (await vscode.window.showWarningMessage(message, { modal: true, detail }, "Share These Files") !== "Share These Files") return;
+        if (await notify.warn(message, { modal: true, detail }, "Share These Files") !== "Share These Files") return;
         includeSensitive = true;
       }
     } catch (error) {
       // Not a repository, no commits yet, or git missing: the CLI would stop on the same thing, after the agent picker.
-      void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+      void notify.error(errorText(error));
       return;
     }
     const provider = await pickHostAgent((agent) => this.cli.agentInstalled(agent));
@@ -211,7 +212,9 @@ export class MultiCodeController implements vscode.Disposable {
     this.agentProvider = provider;
     const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
     if (!launch) return;
-    const args = this.hostArguments(provider, launch.claudeAuth, cwd);
+    const projectSettings = provider === "claude" && await this.projectSettings();
+    if (projectSettings === undefined) return;
+    const args = this.hostArguments(provider, launch.claudeAuth, cwd, projectSettings);
     if (includeSensitive) args.push("--include-sensitive");
     // A CLI without `multicode conversations` (a custom multicode.executable) is only asked whether to continue the last one.
     // One that never answers would leave Host doing nothing, so it is stopped and the room is not started.
@@ -220,7 +223,7 @@ export class MultiCodeController implements vscode.Disposable {
       conversations = parseConversations(await this.cli.run(["conversations", "--agent", provider, "--json"], cwd, { echo: "stderr", timeoutMs: conversationsTimeoutMs, maxBytes: 1024 * 1024 }), provider);
     } catch (error) {
       if (error instanceof CliTimeoutError) {
-        void vscode.window.showErrorMessage(`MultiCode did not list your ${provider === "claude" ? "Claude" : "Codex"} conversations within ${conversationsTimeoutMs / 1000} seconds, so the room was not started. If multicode.executable is set, check that it runs.`);
+        void notify.error(`MultiCode did not list your ${provider === "claude" ? "Claude" : "Codex"} conversations within ${conversationsTimeoutMs / 1000} seconds, so the room was not started. If multicode.executable is set, check that it runs.`);
         return;
       }
       conversations = undefined;
@@ -245,9 +248,14 @@ export class MultiCodeController implements vscode.Disposable {
   private trustedToHost(): Promise<boolean> {
     return ensureTrustedToHost({
       isTrusted: vscode.workspace.isTrusted,
-      showWarningMessage: (message, options, ...items) => vscode.window.showWarningMessage(message, options, ...items),
+      showWarningMessage: notify.warn,
       executeCommand: (command) => vscode.commands.executeCommand(command),
     });
+  }
+
+  /** Whether the room loads the repository's Claude settings; asks when only the folder's settings say so (see loadProjectSettings). */
+  private async projectSettings(): Promise<boolean | undefined> {
+    return loadProjectSettings(this.context.workspaceState, notify.warn);
   }
 
   /**
@@ -255,38 +263,34 @@ export class MultiCodeController implements vscode.Disposable {
    * machine keeps the room's own approval mode, limits and relay, as its new host accepted them: a mode or limit flag
    * would change them, and a relay flag naming another relay would end the room instead of resuming it.
    */
-  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, workspace: string, name?: string, handedOver = false): string[] {
-    const config = vscode.workspace.getConfiguration("multicode");
+  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, workspace: string, projectSettings: boolean, name?: string, handedOver = false): string[] {
     const args = ["host", "--agent", provider, "--name", name ?? this.displayName()];
     if (provider === "claude") {
       args.push("--claude-auth", claudeAuth ?? "api-key");
-      const claudeMode = config.get<AgentPermissionMode>("claudeMode", "ask");
-      if (claudeMode !== "ask" && !handedOver) args.push("--claude-mode", claudeMode);
-      if (config.get<boolean>("claudeProjectSettings", false)) args.push("--claude-project-settings");
-      // Machine-scoped, so a workspace's settings cannot turn it off. An older CLI refuses the flag; RoomProcess explains that.
-      args.push(...claudeSandboxArguments(config.get<boolean>("claudeSandbox", false), config.get<unknown>("claudeSandboxAllowedDomains", [])));
-      // Machine-scoped too, so a workspace's settings cannot share the host's MCP servers.
-      args.push(...mcpServerArguments(config.get<unknown>("claudeMcpServers", [])));
-      // Machine-scoped as well, so a workspace's settings cannot pick its own commands for the room; each project gets
-      // the ones it has.
-      const commands = claudeCommandArguments(config.get<unknown>("claudeCommands", []), workspace);
+      const { mode } = modeSetting("claude");
+      if (mode !== "ask" && !handedOver) args.push("--claude-mode", mode);
+      if (projectSettings) args.push("--claude-project-settings");
+      // An older CLI refuses the flag; RoomProcess explains that.
+      args.push(...claudeSandboxArguments(setting("claudeSandbox", false), setting<unknown>("claudeSandboxAllowedDomains", [])));
+      args.push(...mcpServerArguments(setting<unknown>("claudeMcpServers", [])));
+      // The setting is for every project; each gets the ones it has.
+      const commands = claudeCommandArguments(setting<unknown>("claudeCommands", []), workspace);
       if (commands.missing.length) this.output.appendLine(`This workspace has no ${commands.missing.map((name) => `/${name}`).join(", ")} in .claude/commands or .claude/skills, so the room can't run ${commands.missing.length === 1 ? "it" : "them"}.`);
       args.push(...commands.args);
     }
     // Only a mode other than the default is passed, so a custom multicode.executable from before Codex had modes still starts.
-    if (provider === "codex" && !handedOver) args.push(...codexModeArguments(config.get<string>("codexMode"), config.inspect<string>("codexMode")?.defaultValue));
-    // Machine-scoped, as claudeMcpServers. An older CLI refuses --mcp-server for Codex and says so.
-    if (provider === "codex") args.push(...mcpServerArguments(config.get<unknown>("codexMcpServers", [])));
+    if (provider === "codex" && !handedOver) { const { mode, defaultMode } = modeSetting("codex"); args.push(...codexModeArguments(mode, defaultMode)); }
+    // An older CLI refuses --mcp-server for Codex and says so.
+    if (provider === "codex") args.push(...mcpServerArguments(setting<unknown>("codexMcpServers", [])));
     const providerExecutable = agentExecutable(provider);
     if (providerExecutable) args.push("--agent-executable", providerExecutable);
     if (handedOver) return args;
-    const relay = config.get<string>("relayUrl")?.trim();
+    const relay = setting("relayUrl", "").trim();
     if (relay) args.push("--relay", relay);
-    const promptLimit = config.get<number>("promptLimit", 0);
-    if (Number.isInteger(promptLimit) && promptLimit > 0) args.push("--prompt-limit", String(promptLimit));
-    const spendLimit = config.get<number>("spendLimitUsd", 0);
-    // In whole cents, as the host reads it.
-    if (Number.isFinite(spendLimit) && spendLimit >= 0.01 && spendLimit <= 100_000) args.push("--spend-limit", spendLimit.toFixed(2));
+    const promptLimit = setting("promptLimit", 0);
+    if (validPromptLimit(promptLimit)) args.push("--prompt-limit", String(promptLimit));
+    const spendLimit = setting("spendLimitUsd", 0);
+    if (validSpendLimit(spendLimit)) args.push("--spend-limit", spendLimit.toFixed(2));
     return args;
   }
 
@@ -302,12 +306,12 @@ export class MultiCodeController implements vscode.Disposable {
     const plan = hostedResume(handoff, Date.now());
     if (plan.action === "forget") {
       await this.handoffs.forget(workspace);
-      if (plan.text) void vscode.window.showWarningMessage(plainNotice(plan.text));
+      if (plan.text) void notify.warn(plan.text);
       return;
     }
     if (!await this.trustedToHost()) return;
     if (plan.action === "ask") {
-      const choice = await (handoff.handedOver ? vscode.window.showWarningMessage : vscode.window.showInformationMessage)(plainNotice(plan.text), plan.resume, plan.other);
+      const choice = await (handoff.handedOver ? notify.warn : notify.info)(plan.text, plan.resume, plan.other);
       if (choice === "Leave It") { await this.handoffs.forget(workspace); return; }
       if (choice === "End Room") {
         await this.handoffs.forget(workspace);
@@ -318,9 +322,11 @@ export class MultiCodeController implements vscode.Disposable {
     }
     const provider = handoff.provider ?? "codex";
     const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
-    if (!launch || this.process.running) return;
+    if (!launch) return;
+    const projectSettings = provider === "claude" && await this.projectSettings();
+    if (projectSettings === undefined || this.process.running) return;
     this.agentProvider = provider;
-    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, workspace, handoff.name, handoff.handedOver !== undefined), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
+    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, workspace, projectSettings, handoff.name, handoff.handedOver !== undefined), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
   }
 
   async restoreWorkspaceSession(): Promise<void> {
@@ -348,7 +354,7 @@ export class MultiCodeController implements vscode.Disposable {
     if (!this.ensureIdle()) return;
     const name = this.displayName();
     if (!validDisplayName(name)) {
-      void vscode.window.showErrorMessage("multicode.displayName cannot contain control characters, line breaks or text-direction characters. Change it to join a room.", "Open Settings").then((selection) => {
+      void notify.error("multicode.displayName cannot contain control characters, line breaks or text-direction characters. Change it to join a room.", "Open Settings").then((selection) => {
         if (selection === "Open Settings") void vscode.commands.executeCommand("workbench.action.openSettings", "multicode.displayName");
       });
       return;
@@ -358,8 +364,8 @@ export class MultiCodeController implements vscode.Disposable {
     if (!pasted?.trim()) return;
     // Only the token or link goes to the CLI, which may be an older one that reads nothing else.
     const found = roomInvite(pasted);
-    if ("error" in found) { void vscode.window.showErrorMessage(`Could not join: ${found.error}`); return; }
-    const relay = vscode.workspace.getConfiguration("multicode").get<string>("relayUrl")?.trim();
+    if ("error" in found) { void notify.error(`Could not join: ${found.error}`); return; }
+    const relay = setting("relayUrl", "").trim();
     const invite = found.invite;
     const parsed = parseInvite(invite, relay || publicRelayUrl);
     // This window joins itself, as it already does after a reload: no CLI (and so no Node.js) is needed to join.
@@ -405,7 +411,7 @@ export class MultiCodeController implements vscode.Disposable {
     this.chat.setHandoff(show === "pending" ? { handoffTo: event.participant.name } : {});
     void vscode.commands.executeCommand("setContext", "multicode.handoffPending", show === "pending");
     // A host that stops next says how the room ended as it exits (see handoffExit).
-    if (show === "carried-on" && text) void vscode.window.showWarningMessage(plainNotice(text));
+    if (show === "carried-on" && text) void notify.warn(text);
   }
 
   /** The host stopped after a handoff: someone else hosts the room now, or it paused here because the handoff didn't finish. */
@@ -414,14 +420,14 @@ export class MultiCodeController implements vscode.Disposable {
       void this.forgetHandoff();
       this.clearRoom();
       this.chat.stopped(after.text);
-      void vscode.window.showInformationMessage(plainNotice(after.text));
+      void notify.info(after.text);
       return;
     }
     // The room is saved here, paused, and so is this window's record of it: the new host may hold it, or may not.
     if (state.workspace) void this.handoffs.touch(state.workspace);
     this.clearRoom();
     this.chat.stopped(after.text);
-    void vscode.window.showWarningMessage(plainNotice(after.text), "Resume Room").then((choice) => { if (choice) void this.restoreWorkspaceSession(); });
+    void notify.warn(after.text, "Resume Room").then((choice) => { if (choice) void this.restoreWorkspaceSession(); });
   }
 
   /** An offer to hand this window the room: in the chat, the / menu and a notification, until it is answered or withdrawn. */
@@ -430,7 +436,7 @@ export class MultiCodeController implements vscode.Disposable {
     this.chat.setHandoff({ handoffOffer: { from: offer.from.name } });
     this.chat.note(`${lines.join(" ")} Accept or decline it from the / menu.`, true);
     void vscode.commands.executeCommand("setContext", "multicode.handoffOffered", true);
-    void vscode.window.showInformationMessage(plainNotice(lines[0] ?? ""), "Accept…", "Decline", "Details").then((choice) => {
+    void notify.info(lines[0] ?? "", "Accept…", "Decline", "Details").then((choice) => {
       if (this.incoming.offer !== offer) return;
       if (choice === "Accept…") void this.acceptHandoff();
       else if (choice === "Decline") this.declineHandoff();
@@ -450,28 +456,28 @@ export class MultiCodeController implements vscode.Disposable {
    */
   async acceptHandoff(): Promise<void> {
     const offer = this.incoming.offer;
-    if (!offer || this.incoming.receiving) { void vscode.window.showInformationMessage(this.incoming.receiving ? "The room is already on its way to you." : "No one has offered you the room."); return; }
+    if (!offer || this.incoming.receiving) { void notify.info(this.incoming.receiving ? "The room is already on its way to you." : "No one has offered you the room."); return; }
     const from = plainNotice(offer.from.name);
     const checkout = await pickHandoffCheckout(this.handoffCheckouts(), from);
     if (!checkout) return;
     // Withdrawn or expired while the picker was open: its notification may have gone unseen behind the picker.
     const gone = `The offer of the room from ${from} ended while you were choosing a folder, so nothing was taken over.`;
-    if (this.incoming.offer !== offer) { void vscode.window.showInformationMessage(gone); return; }
-    if (this.inMultiCodeStorage(checkout)) { void vscode.window.showWarningMessage("That folder is MultiCode's copy of the room. Choose your own clean checkout of the repository."); return; }
+    if (this.incoming.offer !== offer) { void notify.info(gone); return; }
+    if (this.inMultiCodeStorage(checkout)) { void notify.warn("That folder is MultiCode's copy of the room. Choose your own clean checkout of the repository."); return; }
     const take = "Take Over Room";
     const detail = [...offerLines(offer), `It moves into ${checkout}, and this window then hosts the room from there.`].map(plainNotice).join("\n\n");
-    if (await vscode.window.showWarningMessage(`Take over the room from ${from}?`, { modal: true, detail }, take) !== take) return;
-    if (this.incoming.offer !== offer || this.incoming.receiving) { void vscode.window.showInformationMessage(this.incoming.receiving ? "The room is already on its way to you." : gone.replace("choosing a folder", "confirming")); return; }
+    if (await notify.warn(`Take over the room from ${from}?`, { modal: true, detail }, take) !== take) return;
+    if (this.incoming.offer !== offer || this.incoming.receiving) { void notify.info(this.incoming.receiving ? "The room is already on its way to you." : gone.replace("choosing a folder", "confirming")); return; }
     const connection = this.collaboration.transferIdentity;
-    if (!connection) { void vscode.window.showWarningMessage("This window isn't connected to the room, so the handoff wasn't accepted."); return; }
+    if (!connection) { void notify.warn("This window isn't connected to the room, so the handoff wasn't accepted."); return; }
     if (!this.incoming.accept(checkout, { code: connection.code, name: this.state.active?.name ?? this.displayName(), identity: connection.identity })) return;
     this.setStatus("$(sync~spin) MultiCode: receiving the room", "Checking your checkout, then receiving the room");
     this.chat.note(`Checking ${checkout}, then receiving the room…`);
   }
 
   declineHandoff(): void {
-    if (this.incoming.receiving) { void vscode.window.showInformationMessage("The room is already on its way to you."); return; }
-    if (!this.incoming.decline()) void vscode.window.showInformationMessage("No one has offered you the room.");
+    if (this.incoming.receiving) { void notify.info("The room is already on its way to you."); return; }
+    if (!this.incoming.decline()) void notify.info("No one has offered you the room.");
   }
 
   /** This window's folders a room could move into: not the room's mirror, which MultiCode keeps in its own storage. */
@@ -489,7 +495,7 @@ export class MultiCodeController implements vscode.Disposable {
     this.showConnection();
     const text = `That folder can't take the room over: ${reason}`;
     this.chat.note(text, true);
-    const choice = await vscode.window.showErrorMessage(plainNotice(text), "Choose Another Folder", "Decline");
+    const choice = await notify.error(text, "Choose Another Folder", "Decline");
     if (this.incoming.offer !== offer || this.incoming.receiving) return;
     if (choice === "Choose Another Folder") await this.acceptHandoff();
     else if (choice === "Decline") this.declineHandoff();
@@ -503,7 +509,7 @@ export class MultiCodeController implements vscode.Disposable {
     const ended = `The handoff ${outcome.outcome === "cancelled" ? "was cancelled" : "failed"}: ${outcome.reason}`;
     if (!outcome.mayBeIn) {
       this.chat.note(ended, true);
-      void vscode.window.showWarningMessage(plainNotice(ended));
+      void notify.warn(ended);
       return;
     }
     // The room's credentials reached the checkout, so the room may be saved there, as the old host's side says too.
@@ -514,7 +520,7 @@ export class MultiCodeController implements vscode.Disposable {
     const text = `${ended}. The room may be saved, paused, in ${outcome.mayBeIn}. Resume it there only if ${from} doesn't have it: ${opensHere ? "leave the room and reload this window" : "open that folder"}, and MultiCode asks.`;
     this.chat.note(text, true);
     const open = "Open Folder";
-    const choice = await vscode.window.showWarningMessage(plainNotice(text), ...(opensHere ? [] : [open]));
+    const choice = await notify.warn(text, ...(opensHere ? [] : [open]));
     if (choice === open) await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(outcome.mayBeIn), { forceNewWindow: false });
   }
 
@@ -550,7 +556,7 @@ export class MultiCodeController implements vscode.Disposable {
     // No Back to start while the room is being taken up: going back would forget the record its resume reads. It
     // returns if the resume ends without starting the room (it starts the chat afresh when it does).
     this.chat.stopped(text, true);
-    void vscode.window.showInformationMessage(plainNotice(text));
+    void notify.info(text);
     const here = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     try {
       if (here && samePath(here, checkout)) await this.restoreWorkspaceSession();
@@ -563,22 +569,22 @@ export class MultiCodeController implements vscode.Disposable {
   /** For the chat view: a failed request rejects, so the view reports it on the action (any failure with `rejectAll`); the rest are warnings. */
   async chatAction(pending: ActionResult | Promise<ActionResult>, rejectAll = false): Promise<void> {
     const result = await pending;
-    if (result.ok) { if (result.warning) void vscode.window.showWarningMessage(plainNotice(result.warning)); return; }
+    if (result.ok) { if (result.warning) void notify.warn(result.warning); return; }
     if (rejectAll || result.reason === "error") throw new Error(result.message);
-    void vscode.window.showWarningMessage(plainNotice(result.message));
+    void notify.warn(result.message);
   }
 
   /** Shows a notification for something that needs this person, unless they are already looking at the room. */
   private notify(alert: RoomAlert): void {
-    if (!vscode.workspace.getConfiguration("multicode").get<boolean>("notifications", true)) return;
+    if (!setting("notifications", true)) return;
     if (vscode.window.state.focused && this.chat.visible) return;
-    const show = alert.kind === "approval" || alert.kind === "question" ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
-    void show(plainNotice(alert.text), "Open MultiCode").then((choice) => { if (choice) this.openChat(); });
+    const show = alert.kind === "approval" || alert.kind === "question" ? notify.warn : notify.info;
+    void show(alert.text, "Open MultiCode").then((choice) => { if (choice) this.openChat(); });
   }
 
   /** The git identity sent to the host for co-author credit, unless the person turned it off. */
   private async refreshAuthor(): Promise<void> {
-    if (!vscode.workspace.getConfiguration("multicode").get<boolean>("creditInPullRequests", true)) { this.collaboration.setAuthor(undefined); return; }
+    if (!setting("creditInPullRequests", true)) { this.collaboration.setAuthor(undefined); return; }
     const cwd = this.workspaceDirectory();
     // git from PATH only: the folder may be untrusted, or a room's mirror, and on Windows a git.exe in it would run instead.
     const read = (key: string) => new Promise<string>((resolve) => execFile(programPath("git"), ["config", key], { cwd, timeout: 5_000 }, (error, stdout) => resolve(error ? "" : String(stdout).trim()))).catch(() => "");
@@ -616,7 +622,7 @@ export class MultiCodeController implements vscode.Disposable {
     if (!target) return;
     const relative = roomRelativePath(this.roomRoot(), target.fsPath);
     if (!relative) {
-      void vscode.window.showWarningMessage("That file is outside the room workspace, so the agent can't see it.");
+      void notify.warn("That file is outside the room workspace, so the agent can't see it.");
       return;
     }
     this.openChat();
@@ -635,7 +641,7 @@ export class MultiCodeController implements vscode.Disposable {
       target = resolveChangedFile(this.roomRoot(), file, realpathSync.native, (candidate) => { try { lstatSync(candidate); return true; } catch { return false; } });
     } catch { /* A dangling link: refused below. */ }
     if (!target) {
-      void vscode.window.showWarningMessage("MultiCode refused to open a change outside the room workspace.");
+      void notify.warn("MultiCode refused to open a change outside the room workspace.");
       return;
     }
     const uri = vscode.Uri.file(target);
@@ -662,7 +668,7 @@ export class MultiCodeController implements vscode.Disposable {
       }
       const realTarget = resolveWorkspaceFile(root, file, realpathSync.native);
       if (!realTarget) {
-        void vscode.window.showWarningMessage("MultiCode refused to open a link outside the room workspace.");
+        void notify.warn("MultiCode refused to open a link outside the room workspace.");
         return;
       }
       const document = await vscode.workspace.openTextDocument(vscode.Uri.file(realTarget));
@@ -671,7 +677,7 @@ export class MultiCodeController implements vscode.Disposable {
       const position = new vscode.Position(line, column);
       await vscode.window.showTextDocument(document, { preview: true, selection: new vscode.Range(position, position) });
     } catch {
-      void vscode.window.showWarningMessage(`MultiCode could not open ${plainNotice(parsed.file)}.`);
+      void notify.warn(`MultiCode could not open ${parsed.file}.`);
     }
   }
 
@@ -732,10 +738,10 @@ export class MultiCodeController implements vscode.Disposable {
       this.setStatus(`$(broadcast) MultiCode: ${label}`, this.withBilling("Click to send a prompt"));
       if (event.resumed) {
         // Everyone already has the invite; don't overwrite the clipboard.
-        void vscode.window.showInformationMessage(`Resumed your MultiCode room ${label}.`, "End Room").then((choice) => { if (choice) void this.stop(); });
+        void notify.info(`Resumed your MultiCode room ${label}.`, "End Room").then((choice) => { if (choice) void this.stop(); });
       } else {
         void vscode.env.clipboard.writeText(inviteShareText(event.token));
-        void vscode.window.showInformationMessage("MultiCode room is ready. Shareable install and join instructions were copied to your clipboard.");
+        void notify.info("MultiCode room is ready. Shareable install and join instructions were copied to your clipboard.");
       }
       // The host's own client joins as a reviewer, on a channel nobody else in the room can forge.
       state.pending = { relay: event.relayUrl, token: event.reviewerToken ?? event.token, name: this.displayName(), role: "participant" };
@@ -784,7 +790,7 @@ export class MultiCodeController implements vscode.Disposable {
       const version = await nodeVersion(this.cli.environment());
       if (version && nodeTooOld(version)) { this.reportNodeNeeded(`Node.js ${version} is on your PATH.`); return; }
     }
-    const choice = await vscode.window.showErrorMessage(failure ? `MultiCode: ${failure}` : "The MultiCode session ended unexpectedly. See the MultiCode output for details.", "Show Output", "Check Setup");
+    const choice = await notify.error(failure ? `MultiCode: ${failure}` : "The MultiCode session ended unexpectedly. See the MultiCode output for details.", "Show Output", "Check Setup");
     if (choice === "Show Output") this.output.show(true);
     else if (choice === "Check Setup") void vscode.commands.executeCommand("multicode.doctor");
   }
@@ -794,7 +800,7 @@ export class MultiCodeController implements vscode.Disposable {
     const key = `multicode.agentVersionWarned.${event.provider}`;
     if (this.context.globalState.get<string>(key) === event.version) return;
     await this.context.globalState.update(key, event.version);
-    if (await vscode.window.showWarningMessage(event.message, "Run doctor")) await doctor(this, event.provider);
+    if (await notify.warn(event.message, "Run doctor")) await doctor(this, event.provider);
   }
 
   private connectWhenSafe(): void {
@@ -851,7 +857,7 @@ export class MultiCodeController implements vscode.Disposable {
     // VS Code may ask whether to trust the mirror as it opens; say first that it need not be.
     if (!this.context.globalState.get<boolean>(mirrorTrustNoticeKey)) {
       await this.context.globalState.update(mirrorTrustNoticeKey, true);
-      await vscode.window.showInformationMessage(mirrorTrustNotice, { modal: true, detail: "If VS Code asks whether you trust the authors of the folder it opens next, you can say no: prompts, approvals and previews still work." });
+      await notify.info(mirrorTrustNotice, { modal: true, detail: "If VS Code asks whether you trust the authors of the folder it opens next, you can say no: prompts, approvals and previews still work." });
     }
     await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(workspace.root), { forceNewWindow: false });
   }
@@ -863,7 +869,7 @@ export class MultiCodeController implements vscode.Disposable {
       await this.handoffs.persist({ workspace, folder, connection: active, token: active.token, mode, provider: this.agentProvider, roomLabel: active.token.slice(0, 11), roomId: sessionId, now: Date.now() });
     } catch (error) {
       this.output.appendLine(`\nUnable to save the room handoff: ${errorText(error)}`);
-      void vscode.window.showWarningMessage("The room is running, but MultiCode could not save its reconnect state. See the MultiCode output for details.");
+      void notify.warn("The room is running, but MultiCode could not save its reconnect state. See the MultiCode output for details.");
     }
   }
 
@@ -888,21 +894,21 @@ export class MultiCodeController implements vscode.Disposable {
   private hostFolder(): string | undefined {
     const directory = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     if (directory) return directory;
-    void vscode.window.showErrorMessage("Open a Git repository before hosting a MultiCode room.", "Open Folder").then((choice) => {
+    void notify.error("Open a Git repository before hosting a MultiCode room.", "Open Folder").then((choice) => {
       if (choice === "Open Folder") void vscode.commands.executeCommand("vscode.openFolder");
     });
     return undefined;
   }
 
   private displayName(): string {
-    const configured = vscode.workspace.getConfiguration("multicode").get<string>("displayName")?.trim();
+    const configured = setting("displayName", "").trim();
     if (configured) return configured;
     try { return userInfo().username; } catch { return "participant"; }
   }
 
   private ensureIdle(): boolean {
     if (this.idle) return true;
-    void vscode.window.showWarningMessage("A MultiCode session is already running. Stop it before starting another.");
+    void notify.warn("A MultiCode session is already running. Stop it before starting another.");
     return false;
   }
 
@@ -924,14 +930,14 @@ export class MultiCodeController implements vscode.Disposable {
     // The host ending the room is how a room normally finishes, not an error. The text is frozen in hosts and relays.
     if (guest && /^The host ended the room\b/i.test(message)) {
       const hostOwn = "Host your own room";
-      void vscode.window.showInformationMessage("The host ended the MultiCode room.", hostOwn).then((choice) => { if (choice === hostOwn) void this.host(); });
+      void notify.info("The host ended the MultiCode room.", hostOwn).then((choice) => { if (choice === hostOwn) void this.host(); });
       return;
     }
     if (neverAdmitted) {
-      void vscode.window.showErrorMessage(`Could not join the MultiCode room: ${plainNotice(message)}`, "Try Again").then((choice) => { if (choice) void this.join(); });
+      void notify.error(`Could not join the MultiCode room: ${message}`, "Try Again").then((choice) => { if (choice) void this.join(); });
       return;
     }
-    void vscode.window.showErrorMessage(`MultiCode room ended: ${plainNotice(message)}`);
+    void notify.error(`MultiCode room ended: ${message}`);
   }
 
   /** Forget the current room and return the status bar to idle. Call forgetHandoff first: it needs the room's workspace. */
@@ -958,12 +964,12 @@ export class MultiCodeController implements vscode.Disposable {
         await this.cli.run(["cleanup", managed.roomId, "--force"], original);
       } catch (error) {
         this.output.appendLine(`\nUnable to remove the legacy room worktrees: ${errorText(error)}`);
-        void vscode.window.showErrorMessage("MultiCode could not remove the legacy room worktrees. See the MultiCode output for details.");
+        void notify.error("MultiCode could not remove the legacy room worktrees. See the MultiCode output for details.");
         return undefined;
       }
-      await vscode.window.showInformationMessage("Legacy room worktrees were removed. Reopen Host or Join after this window switches to the original checkout.");
+      await notify.info("Legacy room worktrees were removed. Reopen Host or Join after this window switches to the original checkout.");
     } else {
-      await vscode.window.showInformationMessage("MultiCode uses the original checkout directly. Reopen Host or Join after this window switches folders.");
+      await notify.info("MultiCode uses the original checkout directly. Reopen Host or Join after this window switches folders.");
     }
     await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(original), { forceNewWindow: false });
     return undefined;
@@ -981,7 +987,7 @@ export class MultiCodeController implements vscode.Disposable {
     const setup = fromSourceCheckout(this.context.extensionPath, this.context.extensionMode === vscode.ExtensionMode.Development)
       ? "Run npm run setup:cli or set multicode.executable in Settings."
       : "See the MultiCode output for details, or set multicode.executable in Settings.";
-    void vscode.window.showErrorMessage(`Unable to launch the MultiCode CLI. ${setup}`, "Open Settings").then((selection) => {
+    void notify.error(`Unable to launch the MultiCode CLI. ${setup}`, "Open Settings").then((selection) => {
       if (selection === "Open Settings") void vscode.commands.executeCommand("workbench.action.openSettings", "multicode.executable");
     });
   }
@@ -991,7 +997,7 @@ export class MultiCodeController implements vscode.Disposable {
     const message = `MultiCode needs Node.js ${minimumNodeVersion} or newer on your PATH.`;
     this.output.appendLine(`${message} ${detail}`);
     const download = "Download Node.js", checkSetup = "Check Setup";
-    void vscode.window.showErrorMessage(message, download, checkSetup).then((selection) => {
+    void notify.error(message, download, checkSetup).then((selection) => {
       if (selection === download) void vscode.env.openExternal(vscode.Uri.parse(nodeDownloadUrl));
       if (selection === checkSetup) void vscode.commands.executeCommand("multicode.doctor");
     });
@@ -1012,15 +1018,24 @@ export class MultiCodeController implements vscode.Disposable {
   private setIdle(): void { this.setStatus("$(broadcast) MultiCode", "Host a MultiCode room", "multicode.host"); }
 }
 
+/** Once per folder: its settings hold values that are the person's to choose, which people who set them there need to move. */
+async function noticeIgnoredFolderSettings(state: vscode.Memento): Promise<void> {
+  const ignored = await ignoredFolderSettings(state);
+  if (!ignored.length) return;
+  const choice = await notify.warn(`MultiCode ignores values in this folder's settings for ${ignored.join(", ")}: a repository can't choose these for you. If you set them, move them to your User settings.`, "Open User Settings");
+  if (choice) await vscode.commands.executeCommand("workbench.action.openGlobalSettings", { query: ignored[0] });
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   // With the benitolinito1 copy still installed, its commands and views would clash with ours; it keeps running until it is uninstalled.
   if (oldPublisherInstalled(context)) {
-    void offerOldPublisherUninstall().catch((error: unknown) => vscode.window.showErrorMessage(`MultiCode could not finish removing the old version; uninstall it from the Extensions view and reload the window. ${errorText(error)}`));
+    void offerOldPublisherUninstall().catch((error: unknown) => notify.error(`MultiCode could not finish removing the old version; uninstall it from the Extensions view and reload the window. ${errorText(error)}`));
     return;
   }
   const controller = new MultiCodeController(context);
   void noticeWorkspaceExecutables(context.globalState).catch(() => undefined);
-  void controller.restoreWorkspaceSession().catch((error: unknown) => vscode.window.showWarningMessage(`MultiCode could not restore this room connection: ${errorText(error)}`));
+  void noticeIgnoredFolderSettings(context.workspaceState).catch(() => undefined);
+  void controller.restoreWorkspaceSession().catch((error: unknown) => notify.warn(`MultiCode could not restore this room connection: ${errorText(error)}`));
   context.subscriptions.push(controller, vscode.window.registerWebviewViewProvider(MultiCodeChatView.viewType, controller.chat, { webviewOptions: { retainContextWhenHidden: true } }));
   registerCommands(context, controller);
 }

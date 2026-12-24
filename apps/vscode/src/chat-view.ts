@@ -4,7 +4,7 @@ import { agentPermissionModes, isApprovalDecision, maxPlanFeedbackChars, maxProm
 import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
 import { renderChatMarkdown } from "./markdown.js";
-import { plainNotice } from "./notice.js";
+import { errorText, notify } from "./notify.js";
 import { renderWorkspaceDiff } from "./syntax-highlight.js";
 import type { ChatSnapshot, TimelineItem } from "./chat-snapshot.js";
 import type { HostToWebview, WebviewMessage, WebviewState, WebviewTimelineItem } from "./webview-protocol.js";
@@ -172,7 +172,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       reportSend(true);
     } catch (error) {
       // Host actions run through the CLI and reject when it fails; say so rather than dropping it.
-      void vscode.window.showErrorMessage(`MultiCode: ${plainNotice(error instanceof Error ? error.message : String(error))}`);
+      void notify.error(`MultiCode: ${errorText(error)}`);
       // The webview already moved its picker to the mode that was not applied; have it show the real one.
       reportSend(false);
       if (message.type === "agentMode" || message.type === "setRole") this.post({ type: "actionFailed", action: message.type });

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { notify } from "./notify.js";
 
 /**
  * MultiCode moved from benitolinito1.multicode-vscode to benitolinito.multicode,
@@ -25,9 +26,9 @@ export function oldPublisherInstalled(context: Pick<vscode.ExtensionContext, "ex
 
 /** Shows the one warning; "Uninstall Old Version" removes the old extension and then offers a reload. */
 export async function offerOldPublisherUninstall(): Promise<void> {
-  if (await vscode.window.showWarningMessage(oldPublisherMessage, uninstallOldAction) !== uninstallOldAction) return;
+  if (await notify.warn(oldPublisherMessage, uninstallOldAction) !== uninstallOldAction) return;
   await vscode.commands.executeCommand("workbench.extensions.uninstallExtension", oldExtensionId);
-  if (await vscode.window.showInformationMessage(reloadedMessage, reloadAction) === reloadAction) {
+  if (await notify.info(reloadedMessage, reloadAction) === reloadAction) {
     await vscode.commands.executeCommand("workbench.action.reloadWindow");
   }
 }

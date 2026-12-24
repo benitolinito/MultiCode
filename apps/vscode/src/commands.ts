@@ -8,7 +8,9 @@ import { agentExecutable, type CliCommand } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
 import { inviteShareText } from "./invite.js";
 import { plainNotice } from "./notice.js";
+import { errorText, notify } from "./notify.js";
 import type { ActionResult } from "./room-actions.js";
+import { saveSetting, setting } from "./settings.js";
 
 /** Every command in package.json's `contributes.commands`, on the controller or the helpers below. */
 export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeController): void {
@@ -43,13 +45,17 @@ export function registerCommands(context: vscode.ExtensionContext, c: MultiCodeC
     "multicode.acceptHandoff": () => c.acceptHandoff(),
     "multicode.declineHandoff": () => c.declineHandoff(),
   };
-  context.subscriptions.push(...Object.entries(commands).map(([id, run]) => vscode.commands.registerCommand(id, run)));
+  // A failure is said here: VS Code would put the error in a notification of its own, with any link in its text.
+  context.subscriptions.push(...Object.entries(commands).map(([id, run]) => vscode.commands.registerCommand(id, async (uri?: vscode.Uri) => {
+    try { await run(uri); }
+    catch (error) { void notify.error(`MultiCode: ${errorText(error)}`); }
+  })));
 }
 
 /** A failed action as a notification: an error for a failed request, a warning otherwise. Undefined on failure. */
 function report<T>(result: ActionResult<T>): T | undefined {
   if (result.ok) return result.value;
-  void (result.reason === "error" ? vscode.window.showErrorMessage : vscode.window.showWarningMessage)(plainNotice(result.message));
+  void (result.reason === "error" ? notify.error : notify.warn)(result.message);
   return undefined;
 }
 
@@ -60,7 +66,7 @@ export function roomInvite(value: string): { invite: string } | { error: string 
     parseInvite(invite, publicRelayUrl);
     return { invite };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: errorText(error) };
   }
 }
 
@@ -78,14 +84,14 @@ export function askRoomToken(): Thenable<string | undefined> {
     validateInput: (value) => {
       if (!value.trim()) return undefined;
       const result = roomInvite(value);
-      return "error" in result ? result.error : undefined;
+      return "error" in result ? plainNotice(result.error) : undefined;
     },
   });
 }
 
 /** Host: which agent, with an installed one first, then the configured default. One that isn't installed says so. */
 export async function pickHostAgent(installed: (provider: AgentProvider) => boolean): Promise<AgentProvider | undefined> {
-  const configured = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex");
+  const configured = setting<AgentProvider>("defaultAgent", "codex");
   const providers = [
     { label: "Codex", description: "OpenAI Codex app-server", provider: "codex" as const },
     { label: "Claude", description: "Claude Code CLI", provider: "claude" as const },
@@ -161,7 +167,7 @@ export async function askContinueConversation(provider: AgentProvider): Promise<
 
 async function sendPrompt(c: MultiCodeController): Promise<void> {
   if (c.idle) {
-    const action = await vscode.window.showInformationMessage("Join or host a MultiCode room first.", "Host", "Join");
+    const action = await notify.info("Join or host a MultiCode room first.", "Host", "Join");
     if (action === "Host") await c.host();
     if (action === "Join") await c.join();
     return;
@@ -189,7 +195,7 @@ export async function workspaceAction(c: MultiCodeController, action: WorkspaceA
     "revert-file": { message: `Discard all changes to ${"path" in action ? action.path : "this file"}?`, detail: "The file goes back to its last committed version on the host, including any uncommitted edits that are not from the agent. This cannot be undone.", button: "Discard changes" },
   };
   const confirmation = confirmations[action.action];
-  if (confirmation && await vscode.window.showWarningMessage(confirmation.message, { modal: true, detail: confirmation.detail }, confirmation.button) !== confirmation.button) return;
+  if (confirmation && await notify.warn(confirmation.message, { modal: true, detail: confirmation.detail }, confirmation.button) !== confirmation.button) return;
   await c.chatAction(c.actions.workspace(action));
 }
 
@@ -201,7 +207,7 @@ export async function rewindToPrompt(c: MultiCodeController, promptId: string): 
   const prompt = c.chat.rewindablePrompt(promptId);
   if (!prompt) return;
   const agent = c.agentProvider === "claude" ? "Claude" : "Codex";
-  const choice = await vscode.window.showWarningMessage("Rewind to before this prompt?", {
+  const choice = await notify.warn("Rewind to before this prompt?", {
     modal: true,
     detail: `${agent} forgets this prompt and everything after it, for everyone in the room. Files ${agent} changed in this turn and in every later one go back to how they were before it; files someone edited since are left alone. The prompt goes back in your message box, to edit and send again.`,
   }, "Rewind");
@@ -223,11 +229,11 @@ export async function openPullRequest(c: MultiCodeController): Promise<void> {
   });
   if (title === undefined) return;
   // Read once, so the pull request is opened exactly as previewed.
-  const credit = vscode.workspace.getConfiguration("multicode").get<boolean>("mentionMultiCodeInPullRequests", true);
+  const credit = setting("mentionMultiCodeInPullRequests", true);
   const preview = report(await c.actions.previewPr(title.trim(), credit));
   if (!preview) return;
   const publish = "Push and Open Draft";
-  const choice = await vscode.window.showWarningMessage(
+  const choice = await notify.warn(
     `Push a new branch and open a draft against ${preview.base}?`,
     { modal: true, detail: pullRequestPreviewDetail(preview) },
     publish,
@@ -237,10 +243,10 @@ export async function openPullRequest(c: MultiCodeController): Promise<void> {
     const result = report(await c.actions.pr(title.trim(), preview.previewId, credit));
     if (!result) return;
     if (result.url) {
-      if (await vscode.window.showInformationMessage("Opened a draft pull request.", "Open Pull Request")) await vscode.env.openExternal(vscode.Uri.parse(result.url));
+      if (await notify.info("Opened a draft pull request.", "Open Pull Request")) await vscode.env.openExternal(vscode.Uri.parse(result.url));
       return;
     }
-    const choice = await vscode.window.showWarningMessage(`Pushed ${result.branch}. ${result.note ?? ""}`.trim(), ...(result.compareUrl ? ["Open on GitHub"] : []));
+    const choice = await notify.warn(`Pushed ${result.branch}. ${result.note ?? ""}`.trim(), ...(result.compareUrl ? ["Open on GitHub"] : []));
     if (choice && result.compareUrl) await vscode.env.openExternal(vscode.Uri.parse(result.compareUrl));
   });
 }
@@ -268,7 +274,7 @@ export async function setSpendLimit(c: MultiCodeController): Promise<void> {
   });
   if (value === undefined) return;
   const result = report(await c.actions.spendLimit(value.trim()));
-  if (result) void vscode.window.showInformationMessage(result.spendLimitUsd ? `Spending cap: ${describeSpend(usageTotals(result.usage).costUsd ?? 0, result.spendLimitUsd)}. The queue pauses when the room reaches it.` : "No spending cap in this room.");
+  if (result) void notify.info(result.spendLimitUsd ? `Spending cap: ${describeSpend(usageTotals(result.usage).costUsd ?? 0, result.spendLimitUsd)}. The queue pauses when the room reaches it.` : "No spending cap in this room.");
 }
 
 /** The host asks its own process; a participant reads what the welcome and `room.usage` reported. */
@@ -276,7 +282,7 @@ async function showUsage(c: MultiCodeController): Promise<void> {
   const usageReport = c.state.mode === "join" ? c.chat.usageReport() : report(await c.actions.usage());
   if (!usageReport) return;
   const { usage, promptLimit, spendLimitUsd } = usageReport;
-  if (!usage.length) { void vscode.window.showInformationMessage("No prompts have run in this room yet."); return; }
+  if (!usage.length) { void notify.info("No prompts have run in this room yet."); return; }
   const totals = usageTotals(usage);
   await vscode.window.showQuickPick([
     ...usage.map((entry) => ({ label: entry.name, description: describeUsage(entry, promptLimit ?? null) })),
@@ -306,21 +312,20 @@ const agentModeChoices: Record<AgentProvider, Array<vscode.QuickPickItem & { val
  * for the default agent, or for `provider` when given.
  */
 async function selectAgentMode(c: MultiCodeController, provider?: AgentProvider): Promise<void> {
-  const config = vscode.workspace.getConfiguration("multicode");
   const hosting = c.state.mode === "host" && Boolean(c.state.sessionId) && (!provider || provider === c.agentProvider);
-  const agent = hosting ? c.agentProvider : provider ?? config.get<AgentProvider>("defaultAgent", "codex");
+  const agent = hosting ? c.agentProvider : provider ?? setting<AgentProvider>("defaultAgent", "codex");
   const name = agent === "claude" ? "Claude" : "Codex";
   const selected = await vscode.window.showQuickPick(agentModeChoices[agent], { title: "MultiCode: Select Agent Approval Mode", placeHolder: hosting ? `${name} approval mode for this room` : `${name} approval mode for new rooms`, ignoreFocusOut: true });
   if (!selected) return;
   if (hosting) await c.chatAction(c.actions.mode(selected.value));
-  else await config.update(agent === "claude" ? "claudeMode" : "codexMode", selected.value, vscode.ConfigurationTarget.Global);
+  else await saveSetting(agent === "claude" ? "claudeMode" : "codexMode", selected.value);
 }
 
 /** One explicit choice before anything is copied or a current browser link is replaced. */
 export async function copyInvite(c: MultiCodeController): Promise<void> {
   const { roomCode, hostControl: room } = c.state;
   if (c.state.mode !== "host" || !roomCode) {
-    void vscode.window.showInformationMessage("Host a room to invite someone.");
+    void notify.info("Host a room to invite someone.");
     return;
   }
   const current = () => c.state.mode === "host" && room === c.state.hostControl && roomCode === c.state.roomCode;
@@ -346,7 +351,7 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
   if (!choice || !current()) return;
   if (choice.action === "collaborate") {
     await vscode.env.clipboard.writeText(inviteShareText(roomCode));
-    void vscode.window.showInformationMessage("Collaborator invite copied. Anyone with this invite can prompt the agent.");
+    void notify.info("Collaborator invite copied. Anyone with this invite can prompt the agent.");
     return;
   }
   if (choice.action === "reviewer") {
@@ -361,14 +366,14 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
   const result = report(await c.actions.viewerInvite(choice.action));
   if (!result || !current()) return;
   if (!result.active) {
-    void vscode.window.showInformationMessage("Browser sharing stopped.");
+    void notify.info("Browser sharing stopped.");
   } else if (result.url) {
     try {
       await vscode.env.clipboard.writeText(result.url);
       const scope = choice.action === "share-patches" ? "Browser link with code copied." : "Read-only browser link copied.";
-      void vscode.window.showInformationMessage(scope + " To revoke it, choose Invite → Stop sharing.");
+      void notify.info(scope + " To revoke it, choose Invite → Stop sharing.");
     } catch {
-      void vscode.window.showErrorMessage("Could not copy the link. Choose Invite → Stop sharing to revoke it.");
+      void notify.error("Could not copy the link. Choose Invite → Stop sharing to revoke it.");
     }
   }
 }
@@ -380,7 +385,7 @@ export async function copyInvite(c: MultiCodeController): Promise<void> {
 export async function saveTranscript(c: MultiCodeController): Promise<void> {
   const { roomCode } = c.state;
   if (c.state.mode !== "host" || !roomCode) {
-    void vscode.window.showInformationMessage("Host a room to save its transcript.");
+    void notify.info("Host a room to save its transcript.");
     return;
   }
   const choices = [
@@ -399,14 +404,14 @@ export async function saveTranscript(c: MultiCodeController): Promise<void> {
   });
   if (!target || c.state.roomCode !== roomCode) return;
   if (target.scheme !== "file") {
-    void vscode.window.showWarningMessage("Choose a file on this computer: the room's host writes the transcript.");
+    void notify.warn("Choose a file on this computer: the room's host writes the transcript.");
     return;
   }
   const file = /\.html$/i.test(target.fsPath) ? target.fsPath : `${target.fsPath}.html`;
   const result = report(await c.actions.shareExport(file, choice));
   if (!result) return;
   const missing = result.truncated ? " Earlier activity is not included: the room keeps only its most recent conversation." : "";
-  const action = await vscode.window.showInformationMessage(`Saved a read-only transcript.${missing} Anyone with the file can read it; check it before you share it.`, "Open", "Reveal");
+  const action = await notify.info(`Saved a read-only transcript.${missing} Anyone with the file can read it; check it before you share it.`, "Open", "Reveal");
   if (action === "Open") await vscode.env.openExternal(vscode.Uri.file(result.path));
   else if (action === "Reveal") await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(result.path));
 }
@@ -416,18 +421,18 @@ async function copyReviewerInvite(c: MultiCodeController): Promise<void> {
   const invite = report(await c.actions.reviewerInvite());
   if (!invite) return;
   await vscode.env.clipboard.writeText(inviteShareText(invite));
-  void vscode.window.showWarningMessage("Reviewer invite copied. Whoever joins with it can approve commands and undo turns, so share it only with people you trust.");
+  void notify.warn("Reviewer invite copied. Whoever joins with it can approve commands and undo turns, so share it only with people you trust.");
 }
 
 /** A new reviewer invite, after a confirmation: whoever joined with the old one stops being a reviewer when they next connect. */
 async function replaceReviewerInvite(c: MultiCodeController): Promise<void> {
   const replace = "Replace Invite";
-  const choice = await vscode.window.showWarningMessage("Replace the reviewer invite?", { modal: true, detail: "People who joined with the current reviewer invite lose their review rights, and it no longer works. The new invite is copied for you to share." }, replace);
+  const choice = await notify.warn("Replace the reviewer invite?", { modal: true, detail: "People who joined with the current reviewer invite lose their review rights, and it no longer works. The new invite is copied for you to share." }, replace);
   if (choice !== replace) return;
   const invite = report(await c.actions.reviewerInvite(true));
   if (!invite) return;
   await vscode.env.clipboard.writeText(inviteShareText(invite));
-  void vscode.window.showWarningMessage("Replaced the reviewer invite and copied the new one. Share it only with people you trust to approve commands.");
+  void notify.warn("Replaced the reviewer invite and copied the new one. Share it only with people you trust to approve commands.");
 }
 
 /** Someone the host may hand the room to: one connection, with its MultiCode version when its client says. */
@@ -484,12 +489,12 @@ export async function handOffRoom(c: MultiCodeController, participantIds?: reado
   if (!report(c.actions.host())) return;
   const pending = c.state.handoff;
   if (pending) {
-    const choice = await vscode.window.showInformationMessage(`The room is already being handed to ${plainNotice(pending.name)}.`, "Cancel Handoff");
+    const choice = await notify.info(`The room is already being handed to ${pending.name}.`, "Cancel Handoff");
     if (choice) await cancelHandoff(c);
     return;
   }
   const candidates = c.chat.handoffCandidates().filter((candidate) => !participantIds?.length || participantIds.includes(candidate.id));
-  if (!candidates.length) { void vscode.window.showInformationMessage(participantIds?.length ? "They aren't in the room anymore." : "There's no one else in the room to hand it to."); return; }
+  if (!candidates.length) { void notify.info(participantIds?.length ? "They aren't in the room anymore." : "There's no one else in the room to hand it to."); return; }
   const items = handoffTargetItems(candidates);
   const target = items.length === 1 && participantIds?.length ? items[0]?.candidate
     : (await vscode.window.showQuickPick(items, { title: "Hand Off Room", placeHolder: "Who hosts it from now on. They need to be a participant, not a viewer, on a MultiCode that can take a room over.", ignoreFocusOut: true }))?.candidate;
@@ -498,18 +503,18 @@ export async function handOffRoom(c: MultiCodeController, participantIds?: reado
   const conversation = await pickHandoffConversation(c.agentProvider, name);
   if (!conversation) return;
   const { message, detail } = handoffConfirmation(name, c.agentProvider, conversation);
-  if (await vscode.window.showWarningMessage(message, { modal: true, detail }, "Hand Off Room") !== "Hand Off Room") return;
+  if (await notify.warn(message, { modal: true, detail }, "Hand Off Room") !== "Hand Off Room") return;
   const result = report(await c.actions.transfer(target.id, conversation));
   if (!result) return;
   c.handoffOffered(result.participant);
-  const choice = await vscode.window.showInformationMessage(`Offered the room to ${plainNotice(result.participant)}. They accept or decline it; the room says how it goes.`, "Cancel Handoff");
+  const choice = await notify.info(`Offered the room to ${result.participant}. They accept or decline it; the room says how it goes.`, "Cancel Handoff");
   if (choice) await cancelHandoff(c);
 }
 
 /** Host: stop the handoff under way, until the new host has the room. The room says that it was cancelled. */
 export async function cancelHandoff(c: MultiCodeController): Promise<void> {
   const result = report(await c.actions.cancelTransfer());
-  if (result && !result.cancelled) void vscode.window.showInformationMessage("There's no handoff to cancel, or the new host may already have the room.");
+  if (result && !result.cancelled) void notify.info("There's no handoff to cancel, or the new host may already have the room.");
 }
 
 /**
@@ -524,20 +529,20 @@ export async function pickHandoffCheckout(folders: readonly string[], from: stri
   if (picked.folder) return picked.folder;
   const chosen = await vscode.window.showOpenDialog({ title: "Choose your clean checkout of the room's repository", openLabel: "Take Over Here", canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
   const folder = chosen?.[0];
-  if (folder && folder.scheme !== "file") { void vscode.window.showWarningMessage("Choose a folder on this computer: the room runs here."); return undefined; }
+  if (folder && folder.scheme !== "file") { void notify.warn("Choose a folder on this computer: the room runs here."); return undefined; }
   return folder?.fsPath;
 }
 
 /** Drop every command someone allowed "for this session", so each asks again. */
 async function revokeSessionGrants(c: MultiCodeController): Promise<void> {
   const result = report(await c.actions.revokeGrants());
-  if (result && !result.revoked) void vscode.window.showInformationMessage("No commands are allowed for this session.");
+  if (result && !result.revoked) void notify.info("No commands are allowed for this session.");
 }
 
 /** Start queued prompts again after the agent's usage limit paused the queue. */
 async function resumeQueue(c: MultiCodeController): Promise<void> {
   const result = report(await c.actions.resumeQueue());
-  if (result && !result.resumed && result.reason) void vscode.window.showInformationMessage(result.reason);
+  if (result && !result.resumed && result.reason) void notify.info(result.reason);
 }
 
 /**
@@ -545,7 +550,7 @@ async function resumeQueue(c: MultiCodeController): Promise<void> {
  * directory with --no-repository, so neither git nor the agent runs in the
  * folder: git status would run filter drivers from the folder's own .git.
  */
-export async function doctor(c: MultiCodeController, provider = vscode.workspace.getConfiguration("multicode").get<AgentProvider>("defaultAgent", "codex")): Promise<void> {
+export async function doctor(c: MultiCodeController, provider = setting<AgentProvider>("defaultAgent", "codex")): Promise<void> {
   // The output also holds a live room's log: keep it, and set this run apart instead.
   if (c.idle) c.output.clear();
   else c.output.appendLine(`\n──── MultiCode: Check Setup (${new Date().toLocaleTimeString()}) ────`);

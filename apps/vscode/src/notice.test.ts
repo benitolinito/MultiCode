@@ -11,6 +11,11 @@ describe("plainNotice", () => {
     expect(plainNotice(message)).toContain("[Reconnect] (command:");
   });
 
+  it("leaves no link once characters that show as nothing are gone", () => {
+    const message = "[Reconnect]\u202e(command:workbench.action.quit) [Quit]\u0000(command:workbench.action.quit)";
+    expect(plainNotice(message)).toBe("[Reconnect] (command:workbench.action.quit) [Quit] (command:workbench.action.quit)");
+  });
+
   it("keeps ordinary text as it is", () => {
     expect(plainNotice("Session ended (code 1) [retry later]")).toBe("Session ended (code 1) [retry later]");
   });

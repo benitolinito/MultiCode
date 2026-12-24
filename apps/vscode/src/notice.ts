@@ -1,10 +1,18 @@
 /**
- * Text that came from the room (the host, the relay or another participant) made safe for a VS Code
- * notification. Notifications turn `[label](command:...)` into a link that runs the command when
- * clicked, so the `](` that makes such a link is broken up; the text otherwise reads the same.
+ * Text that came from the room, the relay, an agent or the repository, without what could misstate it: control
+ * characters, and the ones that reorder the text around them. Lines and tabs stay, and so does right-to-left text.
+ */
+export function plainText(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, "");
+}
+
+/**
+ * The same, made safe for a VS Code notification or an input box's message. Those turn `[label](command:...)` into a
+ * link that runs the command when clicked, so the `](` that makes such a link is broken up, after anything between the
+ * two is gone; the text otherwise reads the same.
  */
 export function plainNotice(text: string): string {
-  return text.replace(/\]\(/g, "] (");
+  return plainText(text).replace(/\]\(/g, "] (");
 }
 
 /** Said in the chat while a room is being started or joined and the relay (or a direct host) at `url` doesn't answer. */
