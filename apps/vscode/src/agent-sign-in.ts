@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import * as vscode from "vscode";
 import { type AgentLoginReport, type AgentProvider, type ClaudeAuthMode, type ClaudeStatusFacts, claudeStatusFacts, parseAgentLoginReport } from "@multicode/protocol";
 import { type AgentCredentials, CliTimeoutError, type MultiCodeCli } from "./cli.js";
@@ -289,7 +290,7 @@ export class AgentSignIn {
         "Sign In to Claude CLI",
         "Enter API Key",
       );
-      if (choice === "Sign In to Claude CLI") this.openClaudeSignInTerminal(configuredExecutable);
+      if (choice === "Sign In to Claude CLI") this.openSignInTerminal("claude", configuredExecutable);
       return choice === "Enter API Key" ? this.enterApiKey() : undefined;
     }
 
@@ -350,10 +351,7 @@ export class AgentSignIn {
         "Sign In to Codex",
         "Host Anyway",
       );
-      if (choice === "Sign In to Codex") {
-        const terminal = vscode.window.createTerminal({ name: "Codex Sign In", shellPath: configuredExecutable || "codex", shellArgs: ["login"], env: this.cli.environment() });
-        terminal.show();
-      }
+      if (choice === "Sign In to Codex") this.openSignInTerminal("codex", configuredExecutable);
       return choice === "Host Anyway" ? launch : undefined;
     }
     if (login.kind === "plan" && !login.consented) {
@@ -388,7 +386,7 @@ export class AgentSignIn {
       "Sign In to Claude CLI",
       "Enter API Key",
     );
-    if (choice === "Sign In to Claude CLI") { this.openClaudeSignInTerminal(configuredExecutable); return undefined; }
+    if (choice === "Sign In to Claude CLI") { this.openSignInTerminal("claude", configuredExecutable); return undefined; }
     if (choice !== "Enter API Key" || !await this.configureClaudeApiKey()) return undefined;
     const key = await this.storedClaudeApiKey();
     return key ? { key } : undefined;
@@ -407,19 +405,19 @@ export class AgentSignIn {
         "Continue",
         "Open Sign-In Terminal",
       );
-      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
+      if (selection === "Open Sign-In Terminal") this.openSignInTerminal("claude", configuredExecutable);
       if (selection !== "Continue") return undefined;
     }
 
     const problem = claudeSubscriptionProblem(status);
     if (problem === "signed-out") {
       const selection = await notify.error("Claude is not signed in on this machine. Sign in before hosting with your subscription.", "Open Sign-In Terminal");
-      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
+      if (selection === "Open Sign-In Terminal") this.openSignInTerminal("claude", configuredExecutable);
       return undefined;
     }
     if (problem === "api-key") {
       const selection = await notify.error("Claude resolved an API key instead of a subscription login. Sign in with your Claude account, or select API-key authentication explicitly.", "Open Sign-In Terminal", "Select Authentication");
-      if (selection === "Open Sign-In Terminal") this.openClaudeSignInTerminal(configuredExecutable);
+      if (selection === "Open Sign-In Terminal") this.openSignInTerminal("claude", configuredExecutable);
       if (selection === "Select Authentication") await this.selectClaudeAuthentication();
       return undefined;
     }
@@ -433,11 +431,17 @@ export class AgentSignIn {
   }
 
   /**
-   * VS Code finds shellPath through PATH and, on Windows, PATHEXT (before the
-   * extensionless name), so npm's `claude.cmd` starts here without a shell.
+   * The agent's own sign-in, in a terminal. VS Code looks for a bare shellPath on PATH and then in the terminal's
+   * folder, which is the workspace unless another is given, so the program is found first (npm's `claude.cmd` starts
+   * here without a shell) and runs in the home folder, where nothing the repository holds is read.
    */
-  private openClaudeSignInTerminal(configuredExecutable: string | undefined): void {
-    const terminal = vscode.window.createTerminal({ name: "Claude Sign In", shellPath: configuredExecutable || "claude", shellArgs: ["auth", "login"], env: this.cli.environment() });
-    terminal.show();
+  private openSignInTerminal(provider: AgentProvider, configuredExecutable: string | undefined): void {
+    const shellPath = this.cli.agentProgram(provider, configuredExecutable);
+    if (!shellPath) {
+      this.reportNotRun(provider, new AgentNotRunError(`MultiCode could not find ${configuredExecutable}.`, true), configuredExecutable);
+      return;
+    }
+    const [name, shellArgs] = provider === "claude" ? ["Claude Sign In", ["auth", "login"]] : ["Codex Sign In", ["login"]];
+    vscode.window.createTerminal({ name, shellPath, shellArgs, cwd: homedir(), env: this.cli.environment() }).show();
   }
 }

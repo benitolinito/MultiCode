@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionContext, OutputChannel } from "vscode";
@@ -85,6 +85,8 @@ describe("agent-login failures in VS Code", () => {
 describe("fixed Claude authentication checks", () => {
   let directory: string;
   let config: string;
+  /** Where the sign-in terminal finds an agent; undefined when it isn't on PATH. */
+  const agentProgram = vi.fn((provider: string, _configured?: string): string | undefined => `/usr/bin/${provider}`);
   let environment: ReturnType<typeof vi.fn<(credentials?: AgentCredentials) => NodeJS.ProcessEnv>>;
 
   /** A stand-in MultiCode CLI: records its arguments and pid, then prints `report`, fails as the CLI does with `fail`, or never answers. */
@@ -92,7 +94,7 @@ describe("fixed Claude authentication checks", () => {
     await writeFile(config, JSON.stringify(behaviour));
     environment = vi.fn((_credentials?: AgentCredentials) => ({ ...process.env }));
     // The real run(), so the timeout and output limits under test are MultiCodeCli's own.
-    const cli = { command: () => ({ executable: process.execPath, prefixArgs: [path.join(directory, "cli.cjs"), config] }), environment, run: MultiCodeCli.prototype.run } as unknown as MultiCodeCli;
+    const cli = { command: () => ({ executable: process.execPath, prefixArgs: [path.join(directory, "cli.cjs"), config] }), environment, run: MultiCodeCli.prototype.run, agentProgram } as unknown as MultiCodeCli;
     const context = { secrets: { get: () => Promise.resolve(undefined) } } as unknown as ExtensionContext;
     const output = { appendLine: () => undefined } as unknown as OutputChannel;
     return new AgentSignIn(context, cli, output, () => directory, 1_000);
@@ -168,7 +170,7 @@ describe("fixed Claude authentication checks", () => {
       const signIn = await fakeCli({ report: report({ loggedIn: false, authMethod: "none" }) });
       await expect(signIn.prepareHost("claude", undefined)).resolves.toBeUndefined();
       expect(showErrorMessage).toHaveBeenCalledWith(expect.stringMatching(/not signed in/), "Open Sign-In Terminal");
-      expect(createTerminal).toHaveBeenCalledWith(expect.objectContaining({ shellPath: "claude", shellArgs: ["auth", "login"] }));
+      expect(createTerminal).toHaveBeenCalledWith(expect.objectContaining({ shellPath: "/usr/bin/claude", shellArgs: ["auth", "login"], cwd: homedir() }));
     });
 
     it("stops when Claude resolved an API key", async () => {
@@ -220,6 +222,20 @@ describe("fixed Claude authentication checks", () => {
       const signIn = await fakeCli(missing("/opt/codex"));
       await expect(signIn.prepareHost("codex", "/opt/codex")).resolves.toBeUndefined();
       expect(showErrorMessage).toHaveBeenCalledWith("Could not run /opt/codex (ENOENT). Install Codex, or set multicode.codexExecutable in your User settings to the full path of its executable.", "Install Codex", "Open Settings");
+    });
+
+    it.each(["claude", "codex"] as const)("opens no sign-in terminal for a %s that isn't on PATH", async (provider) => {
+      settings.delete("claudeAuthentication");
+      const signIn = await fakeCli({ report: { kind: "signed-out", label: "not signed in", consented: false } });
+      showWarningMessage.mockResolvedValueOnce(provider === "claude" ? "Sign In to Claude CLI" : "Sign In to Codex");
+      agentProgram.mockReturnValueOnce(undefined);
+      await expect(signIn.prepareHost(provider, undefined)).resolves.toBeUndefined();
+      expect(createTerminal).not.toHaveBeenCalled();
+      expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("isn't installed, or VS Code can't find it"), expect.any(String), "Open Settings");
+
+      showWarningMessage.mockResolvedValueOnce(provider === "claude" ? "Sign In to Claude CLI" : "Sign In to Codex");
+      await signIn.prepareHost(provider, undefined);
+      expect(createTerminal).toHaveBeenCalledWith(expect.objectContaining({ shellPath: `/usr/bin/${provider}`, cwd: homedir() }));
     });
 
     it("still hosts with a Codex whose sign-in couldn't be read", async () => {

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, readdirSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { hostControlPathsVariable, type AgentProvider } from "@multicode/protocol";
@@ -215,17 +215,22 @@ export class MultiCodeCli {
     return env;
   }
 
-  /**
-   * Whether the agent's program is there to host with, as the CLI would look it up: the one set in User settings or
-   * the environment, else its name on PATH. Only for what the picker says; the CLI still decides when hosting.
-   */
+  /** Whether the agent's program is there to host with. Only for what the picker says; the CLI still decides when hosting. */
   agentInstalled(provider: AgentProvider): boolean {
+    return this.agentProgram(provider) !== undefined;
+  }
+
+  /**
+   * The agent's program, as the CLI would look it up: the one set in User settings or the environment (`configured`),
+   * else its name on PATH, never in the workspace. Undefined when it isn't there.
+   */
+  agentProgram(provider: AgentProvider, configured = agentExecutable(provider)): string | undefined {
     const env = this.environment({ passThrough: true });
-    const program = agentExecutable(provider) || env[provider === "claude" ? "MULTICODE_CLAUDE_EXECUTABLE" : "MULTICODE_CODEX_EXECUTABLE"]?.trim() || provider;
-    if ((this.programLookup.platform ?? process.platform) === "win32") return resolveWindowsCommand(program, this.programLookup.environment ?? env, this.programLookup.exists) !== undefined;
-    const runs = this.programLookup.exists ?? ((candidate: string) => { try { accessSync(candidate, constants.X_OK); return true; } catch { return false; } });
-    if (program.includes("/")) return runs(program);
-    return ((this.programLookup.environment ?? env).PATH ?? "").split(":").filter(Boolean).some((directory) => runs(path.posix.join(directory, program)));
+    const program = configured || env[provider === "claude" ? "MULTICODE_CLAUDE_EXECUTABLE" : "MULTICODE_CODEX_EXECUTABLE"]?.trim() || provider;
+    if ((this.programLookup.platform ?? process.platform) === "win32") return resolveWindowsCommand(program, this.programLookup.environment ?? env, this.programLookup.exists);
+    const runs = this.programLookup.exists ?? ((candidate: string) => { try { accessSync(candidate, constants.X_OK); return statSync(candidate).isFile(); } catch { return false; } });
+    if (program.includes("/")) return runs(program) ? program : undefined;
+    return ((this.programLookup.environment ?? env).PATH ?? "").split(":").filter((directory) => path.posix.isAbsolute(directory)).map((directory) => path.posix.join(directory, program)).find(runs);
   }
 
   /** `multicode.codexExecutable`'s directory, or the Codex binary bundled with OpenAI's VS Code extension. */

@@ -175,6 +175,13 @@ describe("agentInstalled", () => {
     expect(mac.agentInstalled("claude")).toBe(false);
   });
 
+  it("gives the file to run, from PATH's own folders only", () => {
+    expect(cli("win32", { Path: ".;C:\\npm", PATHEXT: ".EXE;.CMD" }, "C:\\npm\\claude.cmd", "claude.cmd").agentProgram("claude")).toBe("C:\\npm\\claude.cmd");
+    const linux = cli("linux", { PATH: ":.:bin:/usr/bin" }, "claude", "bin/claude", "/usr/bin/codex");
+    expect(linux.agentProgram("claude")).toBeUndefined();
+    expect(linux.agentProgram("codex")).toBe("/usr/bin/codex");
+  });
+
   it("looks at the executable set in User settings instead", () => {
     set("claudeExecutable", { globalValue: "/opt/claude" });
     expect(cli("linux", { PATH: "/usr/bin" }, "/opt/claude").agentInstalled("claude")).toBe(true);
