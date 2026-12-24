@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
-import { hostingClientFeatures, newRejoinIdentity, openContent, parseInvite, productVersion, rejoinPublicKey, workspaceDiffSchema, type RejoinIdentity, type SealedContent } from "@multicode/protocol";
+import { hostingClientFeatures, invitedHostKey, newRejoinIdentity, openContent, parseInvite, productVersion, rejoinPublicKey, workspaceDiffSchema, type RejoinIdentity, type SealedContent } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
   ApprovalDecision,
@@ -61,6 +61,7 @@ export class CollaborationBridge implements vscode.Disposable {
   private identity: RejoinIdentity | undefined;
   /** The room code of the invite this client joined with, for a handoff's keys. */
   private inviteCode = "";
+  private inviteSigned = false;
   /** Sent to the host only, so it can credit this person as a co-author in pull requests. */
   private author: { name: string; email: string } | undefined;
   private welcomed = false;
@@ -150,6 +151,7 @@ export class CollaborationBridge implements vscode.Disposable {
     this.hostTransfer = hostTransfer;
     this.identity = newRejoinIdentity();
     this.inviteCode = invite.code;
+    this.inviteSigned = invitedHostKey(invite.secret) !== undefined;
     this.latestPreviewRevision = 0;
     this.latestPreviewTurn = "";
     this.welcomed = false;
@@ -185,10 +187,10 @@ export class CollaborationBridge implements vscode.Disposable {
 
   /**
    * What a handoff to this window needs from its connection: the room code it joined with and the key the host
-   * admitted it under. Undefined unless it is connected and told the host it can take the room over.
+   * admitted it under, and whether the room's host proves itself (`signed`). Undefined unless it is connected and told the host it can take the room over.
    */
-  get transferIdentity(): { code: string; identity: RejoinIdentity } | undefined {
-    return this.hostTransfer && this.identity && this.room && !this.room.closed ? { code: this.inviteCode, identity: this.identity } : undefined;
+  get transferIdentity(): { code: string; identity: RejoinIdentity; signed: boolean } | undefined {
+    return this.hostTransfer && this.identity && this.room && !this.room.closed ? { code: this.inviteCode, identity: this.identity, signed: this.inviteSigned } : undefined;
   }
 
   /** The key this window's connection proves itself with (`rejoinPublicKey`), or undefined when there is no connection. */

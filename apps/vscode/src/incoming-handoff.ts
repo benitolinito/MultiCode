@@ -40,7 +40,7 @@ export class IncomingHandoff {
     /** Sends on this window's room connection; false when it can't. */
     send: (message: RoomClientMessage) => boolean;
     /** Starts `multicode receive-handoff` in `checkout`; throws when the CLI can't be started. */
-    spawn: (checkout: string) => ReceiveProcess;
+    spawn: (checkout: string, args: readonly string[]) => ReceiveProcess;
     /** The child's stderr, for the output channel. */
     log: (text: string) => void;
     /** `offer` is safe to show with `handoffOfferText`: see `readTransferOffer`. */
@@ -99,14 +99,16 @@ export class IncomingHandoff {
 
   /**
    * Take the pending offer in `checkout`: start the child there and hand it the offer, the room code, the new host's
-   * name, the connection's key and the relay the connection goes through, which is the only one the room may stay on. It checks the checkout first and answers only if it can take the room.
+   * name, the connection's key and the relay the connection goes through, which is the only one the room may stay on. It
+   * checks the checkout first and answers only if it can take the room. `signed`: the room's invites name its host's key,
+   * so a CLI that can't sign as its host (an older one that multicode.executable names) must not take it.
    */
-  accept(checkout: string, connection: { code: string; name: string; identity: RejoinIdentity; relay: string }): boolean {
+  accept(checkout: string, connection: { code: string; name: string; identity: RejoinIdentity; relay: string; signed: boolean }): boolean {
     const offer = this.pending;
     if (!offer || this.child) return false;
     let process: ReceiveProcess;
     try {
-      process = this.options.spawn(checkout);
+      process = this.options.spawn(checkout, ["receive-handoff", ...(connection.signed ? ["--host-identity"] : [])]);
     } catch (error) {
       this.options.onRefused(offer, `MultiCode could not start its CLI: ${error instanceof Error ? error.message : String(error)}`);
       return false;
@@ -177,7 +179,7 @@ export class IncomingHandoff {
     this.child = undefined;
     if (!child.answered) {
       // A CLI from before handoffs in VS Code (a custom multicode.executable) has no receive-handoff command.
-      this.refused(child, `${reason}. See the MultiCode output; a MultiCode CLI from before VS Code handoffs can't take a room over, so update the one multicode.executable names.`);
+      this.refused(child, `${reason}. See the MultiCode output; an older MultiCode CLI can't take this room over, so update the one multicode.executable names.`);
       return;
     }
     // The host would otherwise wait for its stall timeout.

@@ -17,7 +17,7 @@ const offer = (overrides: Partial<TransferOffer> = {}): TransferOffer => ({
   ...overrides,
 });
 const identity = newRejoinIdentity();
-const connection = { code: "ABCDE-FGHJK", name: "Grace", identity, relay: "wss://relay.example" };
+const connection = { code: "ABCDE-FGHJK", name: "Grace", identity, relay: "wss://relay.example", signed: false };
 
 /** A `multicode receive-handoff` child: what the window writes to it, and a way to answer as it would. */
 function fakeChild() {
@@ -40,7 +40,7 @@ function fakeChild() {
   };
 }
 
-function incoming(options: { send?: (message: RoomClientMessage) => boolean; spawn?: (checkout: string) => ReceiveProcess; now?: () => number } = {}) {
+function incoming(options: { send?: (message: RoomClientMessage) => boolean; spawn?: (checkout: string, args: readonly string[]) => ReceiveProcess; now?: () => number } = {}) {
   const sent: RoomClientMessage[] = [];
   const events: Array<[string, unknown]> = [];
   const spawned: string[] = [];
@@ -164,7 +164,7 @@ describe("IncomingHandoff", () => {
     old.handoff.accept("/work/app", connection);
     old.child.exit(1);
     await flush();
-    expect(old.events.at(-1)).toEqual(["refused", expect.stringContaining("from before VS Code handoffs")]);
+    expect(old.events.at(-1)).toEqual(["refused", expect.stringContaining("an older MultiCode CLI can't take this room over")]);
     expect(old.handoff.offer).toBeDefined();
     expect(old.sent).toEqual([]);
 
@@ -178,6 +178,16 @@ describe("IncomingHandoff", () => {
     await flush();
     expect(crashed.sent.at(-1)).toEqual({ type: "room.transfer.failed", transferId: "t".repeat(22), reason: "The new host's MultiCode stopped partway" });
     expect(crashed.events.at(-1)).toEqual(["end", expect.objectContaining({ outcome: "failed" })]);
+  });
+
+  it("asks for a CLI that can prove itself as the host when the room's invites name its host's key", () => {
+    const ran: Array<readonly string[]> = [];
+    for (const signed of [false, true]) {
+      const { handoff } = incoming({ spawn: (_checkout, args) => { ran.push(args); return fakeChild().child; } });
+      handoff.receive({ type: "room.transfer.offer", offer: offer() });
+      expect(handoff.accept("/work/app", { ...connection, signed })).toBe(true);
+    }
+    expect(ran).toEqual([["receive-handoff"], ["receive-handoff", "--host-identity"]]);
   });
 
   it("answers the host when the CLI ends before answering, so it doesn't hold the room's prompts until the offer runs out", async () => {

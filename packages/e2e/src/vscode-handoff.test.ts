@@ -245,8 +245,8 @@ function takeoverWindow(options: { machine: Machine; relay: TestRelay; invite: s
   const incoming: IncomingHandoff = new IncomingHandoff({
     send,
     // MultiCodeController's spawn: the CLI's receive-handoff in the checkout, with the CLI's environment.
-    spawn: (checkout) => {
-      const child = spawn(process.execPath, [cliPath(), "receive-handoff"], { cwd: checkout, env: machine.env, stdio: "pipe" });
+    spawn: (checkout, args) => {
+      const child = spawn(process.execPath, [cliPath(), ...args], { cwd: checkout, env: machine.env, stdio: "pipe" });
       const closed = new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code)));
       current = { child, checkout, closed };
       runs.push(current);
@@ -286,7 +286,7 @@ function takeoverWindow(options: { machine: Machine; relay: TestRelay; invite: s
     accept(checkout: string): void {
       const connection = bridge.transferIdentity;
       if (!connection) throw new Error(`${name}'s window can't take the room over`);
-      expect(incoming.accept(checkout, { code: connection.code, name, identity: connection.identity, relay: options.relay.url })).toBe(true);
+      expect(incoming.accept(checkout, { code: connection.code, name, identity: connection.identity, relay: options.relay.url, signed: connection.signed })).toBe(true);
     },
     /** The records written as the room's state arrived. */
     async recorded(): Promise<void> { await Promise.all(records); },
