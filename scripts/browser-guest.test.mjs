@@ -127,6 +127,7 @@ it.each([
   ["````md\n```\nin\n```\n````\nout", "<pre>```\nin\n```</pre><p>out</p>"],
   ["```ts\nstill **typing", "<pre>still **typing</pre>"],
   ["> Note\n> - a\n\nend", "<blockquote><p>Note</p><ul><li><p>a</p></li></ul></blockquote><p>end</p>"],
+  ["a | b\n - | :-: \n1 | 2", "<div class=\"table\"><table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></div>"],
   ["Files:\n| File | Why |\n|---|:-:|\n| `a\\|b` | **x** |\n| c |\n\nend", "<p>Files:</p><div class=\"table\"><table><tr><th>File</th><th>Why</th></tr><tr><td><code>a|b</code></td><td><strong>x</strong></td></tr><tr><td>c</td></tr></table></div><p>end</p>"],
 ])("formats an answer: %j", (text, html) => {
   expect(answer(text).innerHTML).toBe(html);
@@ -155,6 +156,19 @@ it.each(["> ", "- ", "**a", "*a ", "_**a**", "`a``", "[a](", "[a]((b)", "~~a", "
     expect(answer(text + "\n" + part + "x")).toBeTruthy();
     expect(performance.now() - start).toBeLessThan(2000);
   });
+
+it.each([
+  ["a table divider", (a, b) => "|\n" + a + "-" + b + "x"],
+  ["a table divider with bars", (a, b) => "|\n" + a.slice(900) + "|" + b.slice(900) + "-" + a.slice(900) + "|" + b.slice(900) + "x"],
+  ["a heading", (a, b) => "# x" + a + "#" + b + "x"],
+  ["a rule", (a, b) => "*" + a + "*" + b + "*" + a + "x"],
+  ["emphasis", (a, b) => "**x" + a + "*" + b + "x"],
+])("shows %s with long runs of spaces without hanging", (_, line) => {
+  const text = line(" ".repeat(1900), " ".repeat(1900));
+  const start = performance.now();
+  expect(answer(text).textContent).toContain("x");
+  expect(performance.now() - start).toBeLessThan(2000);
+});
 
 afterEach(() => { vi.useRealTimers(); });
 

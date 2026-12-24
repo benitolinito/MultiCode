@@ -102,7 +102,7 @@ it("clears old service results when a refresh returns stale or missing checks", 
     const { document } = page;
     document.body.innerHTML = read("status/index.html").split("<body>")[1].split("</body>")[0];
     const runs = age => Response.json({
-      workflow_runs: [{ id: 123, run_started_at: new Date(Date.now() - age).toISOString() }],
+      workflow_runs: [{ id: 123, event: "schedule", head_repository: { full_name: "benitolinito/MultiCode" }, run_started_at: new Date(Date.now() - age).toISOString() }],
     });
     // GitHub's answers in turn; the relay answers, except once.
     const relay = vi.fn(async () => ({ type: "opaque" }));
@@ -141,4 +141,31 @@ it("clears old service results when a refresh returns stale or missing checks", 
     expect(results().slice(0, 3)).toEqual(["Unknown", "Unknown", "Unknown"]);
     expect(github).toHaveBeenCalledTimes(5);
   } finally { await page.happyDOM.close(); }
+});
+
+it.each([
+  ["a pull request", { event: "pull_request", head_repository: { full_name: "benitolinito/MultiCode" } }],
+  ["a fork", { event: "schedule", head_repository: { full_name: "someone/MultiCode" } }],
+  ["a deleted fork", { event: "schedule", head_repository: null }],
+])("shows no service results from a run started by %s", async (_, run) => {
+  const page = new Window({ url: "https://multicode.party/status/" });
+  try {
+    const { document } = page;
+    document.body.innerHTML = read("status/index.html").split("<body>")[1].split("</body>")[0];
+    const asked = [];
+    const fetch = async url => {
+      asked.push(url);
+      return url.includes("/jobs") ? Response.json({ jobs: ["site", "tls", "relay"].map(name => ({ name, conclusion: "success" })) })
+        : Response.json({ workflow_runs: [{ id: 123, run_started_at: new Date().toISOString(), ...run }] });
+    };
+    runInNewContext(read("assets/status.js"), { document, fetch, AbortSignal });
+    await vi.waitFor(() => expect(document.getElementById("refresh").disabled).toBe(false));
+    expect(asked.find(url => url.includes("/runs?"))).toContain("event=schedule");
+    expect(asked.some(url => url.includes("/jobs"))).toBe(false);
+    expect(["site", "tls", "relay"].map(name => document.getElementById(name).textContent)).toEqual(["Unknown", "Unknown", "Unknown"]);
+  } finally { await page.happyDOM.close(); }
+});
+
+it("tells people without the token prompt to update, not to put the token in the command", () => {
+  expect(read("join/index.html")).not.toMatch(/join &lt;token&gt;/);
 });

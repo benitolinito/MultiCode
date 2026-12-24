@@ -133,7 +133,8 @@
   const rule = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
   const quote = /^ {0,3}> ?/;
   const bullet = /^( {0,3}(?:[-*+]|(\d{1,9})[.)]))(?:( {1,4})(?=\S)|\s*$| )/;
-  const divider = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+  // Each run of spaces can match in one place only, so a long line that is no divider fails at once.
+  const divider = /^\s*(?:\|\s*)?:?-+:?\s*(?:\|\s*:?-+:?\s*)*(?:\|\s*)?$/;
   const cells = line => line.trim().replace(/\\\|/g, "\0").replace(/^\||\|$/g, "").split("|").map(cell => cell.trim().replace(/\0/g, "|"));
   const isTable = (lines, at) => lines[at].includes("|") && divider.test(lines[at + 1] ?? "") &&
     cells(lines[at]).length === cells(lines[at + 1]).length;
