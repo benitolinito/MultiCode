@@ -23,8 +23,8 @@
     },
     {
       "label": "head",
-      "appVersion": "0.7.1",
-      "gitSha": "ee6cd7da57a8aae6aab5bbf0cbb5845389ea378a",
+      "appVersion": "0.7.12",
+      "gitSha": "1b976436cb161688f4923dfbee7fad3af7cbb0c6",
       "mode": "in-process",
       "features": [
         "reviewer-invite",

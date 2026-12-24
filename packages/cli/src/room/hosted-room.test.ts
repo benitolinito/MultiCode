@@ -736,7 +736,8 @@ describe("HostedRoom", () => {
     const { hostDelegations } = (header as { room: { hostDelegations: HostDelegation[] } }).room;
     expect(delegatedHostIdentity(saved.code, saved.secret, hostDelegations, identity).delegations).toEqual(hostDelegations);
     expect(JSON.stringify(header)).not.toContain(saved.hostIdentity?.privateKey);
-    await room.stop();
+    await room.pause();
+    await new RelayTransport(relayUrl).endPausedRoom(saved.code, saved.transport.kind === "relay" ? saved.transport.resumeToken : "");
   });
 
   it("proves itself to its invitees, refuses to pass for the host without the room's key, and says when the key is gone", async () => {
@@ -763,6 +764,7 @@ describe("HostedRoom", () => {
     await lost.start();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("This room's host key is gone"));
     expect(await join()).toMatch(/couldn't prove that it is run by the host/);
+    await lost.stop();
   });
 
   it("(handoff) tells its parent the room carries on when the offer is declined", async () => {
