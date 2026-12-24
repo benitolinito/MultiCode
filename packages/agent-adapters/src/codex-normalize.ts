@@ -311,8 +311,22 @@ function completeFileSteps(state: CodexNormalizationState, base: { threadId: str
   return events;
 }
 
+/**
+ * Characters git quotes a file name for: a client that finds a patch's files by its `diff --git` lines can miss a file
+ * with one, or show its content under another's name.
+ */
+const quotedInDiffs = /["\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+/** Why the room can't count on seeing all a patch would do, or undefined: its approval is then marked as cut, which takes a second step to allow. */
+function patchNotShown(changes: readonly CodexFileChange[] | undefined): string | undefined {
+  if (!changes?.length) return "Codex didn't say which files it would change, so this can't show what allowing it does.";
+  if (changes.some((change) => change.diff === undefined)) return "Codex didn't send what it would change in some of these files, so this can't show all of it.";
+  if (changes.some((change) => quotedInDiffs.test(change.path) || quotedInDiffs.test(change.movePath ?? ""))) return "A file name here has a quotation mark or a control character, so the content of that file may not be shown, or shown under another name.";
+  return undefined;
+}
+
 /** What a file-change approval adds to Codex's params, which name no file, so the room sees what it approves. */
-function fileChangeApprovalDetails(changes: CodexFileChange[], cwd: string | undefined): JsonObject {
+export function fileChangeApprovalDetails(changes: CodexFileChange[], cwd: string | undefined): JsonObject {
   const summaries = changes.map((change) => fileChangeSummary(change, cwd));
   return {
     title: "Allow Codex to change files?",
@@ -360,7 +374,7 @@ export function codexApprovalRequest(method: string, params: JsonObject, fileCha
   if (method === "item/fileChange/requestApproval" satisfies ServerRequest["method"]) {
     const changes = fileChanges.get(string(params.itemId) ?? "");
     const grantRoot = string(params.grantRoot);
-    const why = [reason, grantRoot ? `Also asks to allow writes under ${grantRoot}` : undefined].filter(Boolean).join("\n");
+    const why = [reason, grantRoot ? `Also asks to allow writes under ${grantRoot}` : undefined, patchNotShown(changes)].filter(Boolean).join("\n");
     return {
       kind: "file-change", title: changes?.length ? "Allow Codex to change files?" : "Codex wants to change files",
       files: (changes ?? []).map((change) => ({ path: shownPath(change.path, cwd), change: "patch", operation: change.kind, diff: change.diff ?? "", ...(change.movePath ? { movePath: shownPath(change.movePath, cwd) } : {}) })),
@@ -655,7 +669,8 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
   if (request && message.id !== undefined && params && serverRequestRouteFor(request) === "approval") {
     // Codex names no file in a file-change approval; the files come from the item it belongs to.
     // The raw params stay for older parsers. An unknown item adds nothing.
-    const changes = request === "item/fileChange/requestApproval" satisfies ServerRequest["method"] ? state.fileChanges.get(string(params.itemId) ?? "") : undefined;
+    const patch = request === "item/fileChange/requestApproval" satisfies ServerRequest["method"];
+    const changes = patch ? state.fileChanges.get(string(params.itemId) ?? "") : undefined;
     const typed = codexApprovalRequest(request, params, state.fileChanges, state.cwd);
     return [{
       type: "approval.requested",
@@ -663,6 +678,7 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
       approvalKind: request,
       details: changes?.length ? { ...params, ...fileChangeApprovalDetails(changes, state.cwd) } : params,
       ...(typed ? { request: typed } : {}),
+      ...(patch && patchNotShown(changes) ? { truncated: true as const } : {}),
     }];
   }
 

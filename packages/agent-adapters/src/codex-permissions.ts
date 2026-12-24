@@ -1,6 +1,7 @@
+import { lstat, readlink } from "node:fs/promises";
 import path from "node:path";
 import { type JsonObject, object, string } from "./json.js";
-import { expandHome } from "./policy.js";
+import { expandHome, maximumSymlinkHops, resolveRealTarget } from "./policy.js";
 
 /**
  * What the paths in a Codex permission request are resolved against: the request's working directory (for relative
@@ -93,6 +94,55 @@ function resolvedFileSystem(value: unknown, context: CodexPathContext): JsonObje
   return resolved;
 }
 
+/** The folder a glob's literal prefix names, under which everything it can match lies. */
+function globFolder(pattern: string): string {
+  const wildcard = pattern.search(/[*?[{]/);
+  const literal = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
+  return /[\\/]$/.test(literal) ? literal : path.dirname(literal);
+}
+
+/** A resolved permission request with each target replaced by what `real` gives for it (see requestedPaths), as the room is shown it. */
+export function shownPermissions(permissions: JsonObject | undefined, real: ReadonlyMap<string, string>): JsonObject | undefined {
+  const fileSystem = object(permissions?.fileSystem);
+  if (!permissions || !fileSystem || !real.size) return permissions;
+  const list = (files: unknown) => Array.isArray(files) ? files.map((file) => real.get(String(file)) ?? file) : files;
+  const entries = Array.isArray(fileSystem.entries) ? fileSystem.entries.map((raw) => {
+    const entry = object(raw), target = object(entry?.path), file = string(target?.path), pattern = string(target?.pattern);
+    if (file) return { ...entry, path: { ...target, path: real.get(file) ?? file } };
+    const folder = pattern ? globFolder(pattern) : "", led = real.get(folder);
+    return led && pattern ? { ...entry, path: { ...target, pattern: path.join(led, pattern.slice(folder.length)) } } : raw;
+  }) : fileSystem.entries;
+  return { ...permissions, fileSystem: { ...fileSystem, read: list(fileSystem.read), write: list(fileSystem.write), entries } };
+}
+
+/**
+ * Where a path a request names leads: its real path, and the links on the way, each where it really is. Throws when it
+ * can't be followed, or leads to another machine than `trusted` (see resolveRealTarget).
+ */
+export async function followedTarget(file: string, trusted: string): Promise<{ real: string; links: string[] }> {
+  const real = await resolveRealTarget(file, { trusted });
+  const links: string[] = [];
+  let rest = path.resolve(file);
+  walk: while (links.length <= maximumSymlinkHops) {
+    const { root } = path.parse(rest);
+    const parts = rest.slice(root.length).split(path.sep).filter(Boolean);
+    let current = root;
+    for (const [index, part] of parts.entries()) {
+      const next = path.join(current, part);
+      const entry = await lstat(next).catch(() => undefined);
+      if (!entry) break walk;
+      if (entry.isSymbolicLink()) {
+        links.push(next);
+        rest = path.join(path.resolve(current, await readlink(next)), ...parts.slice(index + 1));
+        continue walk;
+      }
+      current = next;
+    }
+    break;
+  }
+  return { real, links };
+}
+
 /**
  * The paths a file-system overlay asks for, with the access each needs: its targets once resolved, and for a glob the
  * folder its literal prefix names, under which everything it can match lies. None when it can't be resolved (the
@@ -112,11 +162,7 @@ export function requestedPaths(fileSystem: unknown, context: CodexPathContext): 
     if (access !== "read" && access !== "write") continue;
     const file = string(target?.path), pattern = string(target?.pattern);
     if (file) paths.push({ path: file, operation: access });
-    else if (pattern) {
-      const wildcard = pattern.search(/[*?[{]/);
-      const literal = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
-      paths.push({ path: /[\\/]$/.test(literal) ? literal : path.dirname(literal), operation: access });
-    }
+    else if (pattern) paths.push({ path: globFolder(pattern), operation: access });
   }
   return paths;
 }

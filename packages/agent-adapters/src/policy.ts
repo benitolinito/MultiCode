@@ -160,7 +160,7 @@ const escapes = (relative: string): boolean =>
   relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
 
 /** As many links as the kernel follows before ELOOP. */
-const maximumSymlinkHops = 40;
+export const maximumSymlinkHops = 40;
 
 /**
  * Whether a path names another machine or a device to Windows: a UNC path (`\\\\server\\share`, with either slash) or a

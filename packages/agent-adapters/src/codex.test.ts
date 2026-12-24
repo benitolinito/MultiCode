@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion } from "@multicode/protocol";
@@ -2098,6 +2098,163 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  describe("paths that go through a link", () => {
+    const base = { threadId: "thr_p", turnId: "turn_1", environmentId: null, startedAtMs: 0, reason: null };
+
+    /** A room with a folder of the host's outside it, and what the adapter has said and answered so far. */
+    async function linked(options: Parameters<typeof startProfiled>[1] = {}) {
+      const paths = await profileFixture();
+      const elsewhere = path.join(path.dirname(paths.workspace), "elsewhere");
+      await mkdir(elsewhere);
+      await mkdir(path.join(paths.home, ".ssh"));
+      const { adapter, fake } = await startProfiled(paths, options);
+      const events: AgentEvent[] = [];
+      void (async () => { for await (const event of adapter.events()) events.push(event); })();
+      const answer = (id: number) => fake.written().find((message) => message.id === id && !message.method)?.result;
+      const asked = (id: number) => events.find((event) => event.type === "approval.requested" && event.requestId === id) as Extract<AgentEvent, { type: "approval.requested" }> | undefined;
+      /** Waits until a request was put to the room or answered. */
+      const settled = (id: number) => vi.waitFor(() => { if (!asked(id) && !answer(id)) throw new Error(`request ${id} is still open`); });
+      const patch = async (id: number, file: string) => {
+        fake.send({ method: "item/started", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "fileChange", id: `fc_${id}`, status: "inProgress", changes: [{ path: file, kind: { type: "add" }, diff: "+x" }] } } });
+        fake.send({ id, method: "item/fileChange/requestApproval", params: { ...base, itemId: `fc_${id}`, grantRoot: null } });
+        await settled(id);
+      };
+      const command = async (id: number, text: string, cwd: string, write: string[] = []) => {
+        fake.send({ id, method: "item/commandExecution/requestApproval", params: { ...base, itemId: `cmd_${id}`, command: text, cwd, ...(write.length ? { additionalPermissions: { network: null, fileSystem: { read: null, write, entries: null } } } : {}) } });
+        await settled(id);
+      };
+      const permissions = async (id: number, write: string) => {
+        fake.send({ id, method: "item/permissions/requestApproval", params: { ...base, itemId: `p_${id}`, cwd: paths.workspace, permissions: { network: null, fileSystem: { read: null, write: null, entries: [{ path: { type: "path", path: write }, access: "write" }] } } } });
+        await settled(id);
+      };
+      return { ...paths, elsewhere, adapter, fake, events, answer, asked, patch, command, permissions };
+    }
+
+    it("declines access through a link commands could point elsewhere, and says where it leads", async () => {
+      const room = await linked();
+      const out = path.join(room.workspace, "out");
+      await symlink(room.elsewhere, out);
+      await room.permissions(200, path.join(out, "sub"));
+      expect(room.asked(200)).toBeUndefined();
+      expect(room.answer(200)).toEqual({ permissions: {} });
+      expect(room.events).toContainEqual(expect.objectContaining({ type: "agent.status", kind: "warning", turnId: "turn_1", text: expect.stringContaining(`which leads to ${path.join(room.elsewhere, "sub")} through a link`) }));
+      // Named as it is, the same folder is put to the room.
+      await room.permissions(201, path.join(room.elsewhere, "sub"));
+      expect(room.asked(201)?.request).toMatchObject({ permissions: [`Write: ${path.join(room.elsewhere, "sub")}`] });
+      expect(room.asked(201)?.request).not.toHaveProperty("reason");
+      await room.adapter.stop();
+    });
+
+    it("shows where a link of the host's own leads, and grants what Codex asked for", async () => {
+      // Commands can write in the temporary folder, where this test's folders are: with none to name, the link is the host's.
+      const room = await linked({ platform: "win32", environment: {} });
+      const link = path.join(path.dirname(room.workspace), "link");
+      await symlink(room.elsewhere, link);
+      await room.permissions(210, path.join(link, "sub"));
+      expect(room.asked(210)?.request).toMatchObject({ permissions: [`Write: ${path.join(room.elsewhere, "sub")}`], reason: `Codex named ${path.join(link, "sub")}, which leads to ${path.join(room.elsewhere, "sub")} through a link.` });
+      await room.adapter.resolveApproval(210, "accept");
+      expect(room.answer(210)).toMatchObject({ permissions: { fileSystem: { entries: [{ path: { path: path.join(link, "sub") }, access: "write" }] } } });
+      // One that leads to a credential store is refused like the store itself.
+      const keys = path.join(path.dirname(room.workspace), "keys");
+      await symlink(path.join(room.home, ".ssh"), keys);
+      await room.permissions(211, keys);
+      expect(room.asked(211)).toBeUndefined();
+      expect(room.events).toContainEqual(expect.objectContaining({ type: "agent.error", message: expect.stringContaining("credential store") }));
+      await room.adapter.stop();
+    });
+
+    it("shows where a command's extra access leads, and declines it when that changes before the room answers", async () => {
+      const room = await linked();
+      const out = path.join(room.workspace, "out");
+      await symlink(room.elsewhere, out);
+      await room.command(220, "touch out/x", room.workspace, [out]);
+      expect(room.asked(220)?.request).toMatchObject({ kind: "command", command: "touch out/x", permissions: [`Write: ${room.elsewhere}`], reason: expect.stringContaining("Codex named out, which leads to") });
+      const answers = await Promise.allSettled([room.adapter.resolveApproval(220, "accept"), room.adapter.resolveApproval(220, "accept")]);
+      expect(answers.map((entry) => entry.status)).toEqual(["fulfilled", "rejected"]);
+      expect(room.answer(220)).toEqual({ decision: "accept" });
+      await room.command(221, "touch out/y", room.workspace, [out]);
+      await rm(out);
+      await symlink(room.home, out);
+      await room.adapter.resolveApproval(221, "accept");
+      expect(room.answer(221)).toEqual({ decision: "decline" });
+      await room.fake.flush();
+      expect(room.events).toContainEqual({ type: "approval.resolved", requestId: 221, decision: "decline", reason: expect.stringContaining("no longer leads where it did") });
+      await room.adapter.stop();
+    });
+
+    it("shows where a patch really lands, and declines one that lands in a credential store in every mode", async () => {
+      const room = await linked({ permissionMode: "ask" });
+      await symlink(room.elsewhere, path.join(room.workspace, "docs"));
+      await symlink(path.join(room.home, ".ssh"), path.join(room.workspace, "keys"));
+      const target = path.join(room.elsewhere, "notes.txt");
+      await room.patch(230, path.join(room.workspace, "docs", "notes.txt"));
+      expect(room.asked(230)).toMatchObject({ details: { paths: [target], summary: `Write file: ${target}` }, request: { files: [{ path: target, diff: "+x" }], reason: `Codex named docs/notes.txt, which leads to ${target} through a link.` } });
+      for (const [id, mode] of [[231, "ask"], [232, "auto-edit"], [233, "sandboxed"]] as const) {
+        await room.adapter.setPermissionMode(mode);
+        await room.patch(id, path.join(room.workspace, "keys", "authorized_keys"));
+        expect(room.asked(id)).toBeUndefined();
+        expect(room.answer(id)).toEqual({ decision: "decline" });
+      }
+      await room.adapter.stop();
+    });
+
+    it("keeps the policy's reason beside where the path leads", async () => {
+      const room = await linked({ permissionMode: "ask" });
+      await symlink(path.join(room.workspace, ".git"), path.join(room.workspace, "vcs"));
+      await room.patch(235, path.join(room.workspace, "vcs", "config"));
+      expect(room.asked(235)).toMatchObject({ details: { policy: { decision: "ask", rule: "protected-write" } }, request: { files: [{ path: ".git/config" }] } });
+      const reason = (room.asked(235)?.request as { reason?: string }).reason;
+      expect(reason).toContain("Codex named vcs/config, which leads to .git/config through a link.");
+      expect(reason).toContain("hooks and config here run code");
+      await room.adapter.stop();
+    });
+
+    it("judges a command's relative paths by the folder it runs in", async () => {
+      const room = await linked();
+      await symlink(path.join(room.home, ".ssh"), path.join(room.workspace, "keys"));
+      await room.command(240, "cat id_ed25519", path.join(room.home, ".ssh"));
+      await room.command(241, "cat .ssh/id_ed25519", room.home);
+      await room.command(242, "cat id_ed25519", path.join(room.workspace, "keys"));
+      expect([240, 241, 242].map(room.answer)).toEqual([{ decision: "decline" }, { decision: "decline" }, { decision: "decline" }]);
+      await room.command(243, "cat notes.txt", path.join(room.workspace, "src"));
+      expect(room.asked(243)).toBeDefined();
+      await room.adapter.stop();
+    });
+
+    it("says nothing of the link the host opened the workspace through", async () => {
+      const paths = await profileFixture();
+      const opened = path.join(path.dirname(paths.workspace), "opened");
+      await symlink(paths.workspace, opened);
+      const { adapter, fake } = await startProfiled({ ...paths, workspace: opened });
+      const events = adapter.events()[Symbol.asyncIterator]();
+      await events.next();
+      fake.send({ id: 250, method: "item/permissions/requestApproval", params: { ...base, itemId: "p_1", cwd: opened, permissions: { network: null, fileSystem: { read: null, write: [path.join(opened, ".vscode")], entries: null } } } });
+      const next = (await events.next()).value as Extract<AgentEvent, { type: "approval.requested" }>;
+      expect(next.request).toMatchObject({ permissions: [`Write: ${path.join(opened, ".vscode")}`], reason: expect.stringContaining("Editor settings") });
+      expect((next.request as { reason?: string }).reason).not.toContain("link");
+      await adapter.stop();
+    });
+  });
+
+  it("marks a patch the room can't be shown whole as cut, with why", async () => {
+    const change = (file: string, extra: Record<string, unknown> = { diff: "+x" }) => ({ path: file, kind: { type: "add" }, ...extra });
+    const approval = (changes: unknown[] | undefined) => {
+      const state = createCodexNormalizationState("/work");
+      if (changes) normalizeCodexMessage({ method: "item/started", params: { threadId: "t", turnId: "u", item: { type: "fileChange", id: "fc", changes } } }, state);
+      return normalizeCodexMessage({ id: 1, method: "item/fileChange/requestApproval", params: { threadId: "t", turnId: "u", itemId: "fc" } }, state)[0];
+    };
+    expect(approval([change("/work/a.ts"), change("/work/say hello.md")])).not.toHaveProperty("truncated");
+    expect(approval([change("/work/a.ts")])).not.toHaveProperty("request.reason");
+    for (const [changes, why] of [
+      [undefined, "didn't say which files"],
+      [[], "didn't say which files"],
+      [[change("/work/a.ts"), change("/work/b.ts", {})], "didn't send what it would change"],
+      [[change('/work/x"')], "a quotation mark or a control character"],
+      [[change("/work/a\nb.ts")], "a quotation mark or a control character"],
+      [[change("/work/a.ts", { diff: "", kind: { type: "update", move_path: '/work/"b"' } })], "a quotation mark or a control character"],
+    ] as const) expect(approval(changes as unknown[] | undefined)).toMatchObject({ type: "approval.requested", truncated: true, request: { reason: expect.stringContaining(why) } });
+  });
+
   it("screens a file-change approval by the patch's files", async () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths);
@@ -2328,7 +2485,7 @@ describe("CodexAppServerAdapter permission profile", () => {
       fake.send({ id: 184, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: "cmd_bare", startedAtMs: 0, environmentId: null, command: "echo x > vendor/bare/config", cwd: paths.workspace } });
       await vi.waitFor(() => expect([...adapter["pendingApprovals"].keys()].sort()).toEqual([180, 181, 183, 184]));
       await adapter.stop();
-      const requested = (await drain(adapter)).flatMap((event) => event.type === "approval.requested" ? [event] : []);
+      const requested = (await drain(adapter)).flatMap((event) => event.type === "approval.requested" ? [event] : []).sort((left, right) => Number(left.requestId) - Number(right.requestId));
       const why = expect.stringContaining("Git's own data");
       expect(requested.map((event) => [event.requestId, (event.details as { policy?: unknown }).policy])).toEqual([
         [180, expect.objectContaining({ decision: "ask", rule: "protected-write", why })],
@@ -2554,7 +2711,8 @@ describe("Codex tool items", () => {
     const unknown = { ...params, itemId: "other" };
     expect(normalizeCodexMessage({ id: 8, method: "item/fileChange/requestApproval", params: unknown }, state)).toEqual([{
       type: "approval.requested", requestId: 8, approvalKind: "item/fileChange/requestApproval", details: unknown,
-      request: { kind: "file-change", title: "Codex wants to change files", files: [], reason: "needs write" },
+      request: { kind: "file-change", title: "Codex wants to change files", files: [], reason: "needs write\nCodex didn't say which files it would change, so this can't show what allowing it does." },
+      truncated: true,
     }]);
   });
 
@@ -2647,7 +2805,7 @@ describe("Codex tool items", () => {
     // The adapter resolves a special path before the room sees it; one that reaches this anyway is spelled out whole.
     expect(codexApprovalRequest("item/permissions/requestApproval", { permissions: { fileSystem: { entries: [{ path: { type: "special", value: { kind: "project_roots", subpath: ".git" } }, access: "deny" }] } } }, cache))
       .toMatchObject({ permissions: ['Deny: {"kind":"project_roots","subpath":".git"}'] });
-    expect(codexApprovalRequest("item/fileChange/requestApproval", { itemId: "missing" }, cache)).toEqual({ kind: "file-change", title: "Codex wants to change files", files: [] });
+    expect(codexApprovalRequest("item/fileChange/requestApproval", { itemId: "missing" }, cache)).toEqual({ kind: "file-change", title: "Codex wants to change files", files: [], reason: expect.stringContaining("didn't say which files") });
     expect(codexApprovalRequest("item/future/requestApproval", {}, cache)).toBeUndefined();
   });
 

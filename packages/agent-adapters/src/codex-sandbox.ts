@@ -64,7 +64,7 @@ export const credentialSnapshotWarning = "On this system Codex's sandbox hides c
  * A workspace path a command chose, as a notice shows it: control characters escaped, so the name can't move the
  * host's cursor, start a terminal escape sequence or add a line, and a long name cut short.
  */
-const noticePath = (file: string) => {
+export const noticePath = (file: string) => {
   const capped = file.length > 200 ? `${file.slice(0, 200)}…` : file;
   return capped.replace(/[\u0000-\u001f\u007f-\u009f]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 };

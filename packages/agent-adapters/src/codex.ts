@@ -21,17 +21,17 @@ import type {
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion, readLines } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
-import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
-import { type CodexPathContext, requestedPaths, resolvedPermissions } from "./codex-permissions.js";
+import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexApprovalRequest, codexTokenUsage, createCodexNormalizationState, fileChangeApprovalDetails, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
+import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
-import { mcpDisplayName } from "./tools.js";
+import { mcpDisplayName, roomPath } from "./tools.js";
 import { type LinuxSandboxProblem, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 import { agentHome } from "./agent-home.js";
-import { AgentPolicy, type AgentPolicyOptions, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, nestedGlobbedNames } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, type CodexSandboxCause, type PolicyVerdict, agentPolicySummary, isNetworkPath, nestedGlobbedNames } from "./policy.js";
 import { scanWorkspaceSensitivePaths, type WorkspaceScanLimits } from "./workspace-scan.js";
 import { WindowsCommandLineTooLong, killProcessTree, windowsLaunch } from "./windows-spawn.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
@@ -123,7 +123,21 @@ interface PendingRequest {
 interface PendingApproval {
   kind: string;
   params: JsonObject;
+  /** The paths it opens or changes, and where each led when the room was asked. */
+  targets?: ReadonlyArray<{ path: string; real: string }>;
+  /** Being accepted: its targets are looked at once more first. */
+  claimed?: boolean;
 }
+
+type ApprovalRequested = Extract<AgentEvent, { type: "approval.requested" }>;
+
+/** An approval whose targets were followed: as the room is shown it, or why no one may allow it. `patchAllowed` when auto-edit may. */
+type CheckedApproval = { approval: ApprovalRequested; targets: NonNullable<PendingApproval["targets"]>; patchAllowed: boolean } | { refused: string };
+
+/** The requests that name files, whose targets are followed before the room is asked. */
+const targetedApprovals: ReadonlySet<string> = new Set(["item/permissions/requestApproval", "item/commandExecution/requestApproval", "item/fileChange/requestApproval"] satisfies Array<ServerRequest["method"]>);
+
+const hostControlRefusal = "MultiCode declined a Codex request that touches MultiCode's data directory or a credential store, which agents may not use.";
 
 /** A Codex question the room has yet to answer, under the request id Codex is waiting on. */
 interface PendingInput {
@@ -173,6 +187,17 @@ class CodexEarlyExit extends Error {}
 
 /** A profile probe or self-test request Codex did not answer in time. */
 class CodexProbeTimeout extends Error {}
+
+/** An approval with more lines for the reviewer after Codex's own reason. */
+function withReason(approval: ApprovalRequested, lines: readonly string[]): ApprovalRequested {
+  if (!approval.request || approval.request.kind === "plan" || !lines.length) return approval;
+  return { ...approval, request: { ...approval.request, reason: [approval.request.reason, ...lines].filter(Boolean).join("\n") } };
+}
+
+/** An approval the policy flagged: the verdict for the host's own rules, and why for the reviewer. */
+function withVerdict(approval: ApprovalRequested, verdict: PolicyVerdict): ApprovalRequested {
+  return withReason({ ...approval, details: { ...approval.details, policy: verdict } }, verdict.why ? [verdict.why] : []);
+}
 
 /** The response Codex expects for an approval request of each kind. */
 function approvalResponse(approval: PendingApproval, decision: ApprovalDecision): CodexApprovalResponse {
@@ -409,7 +434,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * running turn's, since only turn/start changes it. `key` compares policies.
    */
   private applied: CodexAdapterPolicyState = { key: "", mode: undefined, approval: "on-request", collaboration: undefined };
-  /** Auto-edit patch approvals being checked, by request id, with their turn; one withdrawn meanwhile is dropped. */
+  /** Approvals whose targets are being followed, by request id, with their turn; one withdrawn meanwhile is dropped. */
   private readonly screening = new Map<string | number, string | undefined>();
   /** The turn plan mode last told the room about, so it says so once per turn. */
   private planNoticeTurn: string | undefined;
@@ -1260,10 +1285,23 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
     const approval = this.pendingApprovals.get(requestId);
-    if (!approval) throw new Error(`Approval request ${requestId} is no longer pending`);
+    if (!approval || approval.claimed) throw new Error(`Approval request ${requestId} is no longer pending`);
     // Feedback sends a plan back to be revised: refused on anything else, leaving the request open.
     if (options?.feedback?.trim() && (decision !== "decline" || approval.kind !== codexPlanKind)) throw new Error("Only a plan that is declined can be sent back with changes");
     if (approval.kind === codexPlanKind) { await this.resolvePlan(requestId, decision, options); return; }
+    if (decision === "accept" && approval.targets?.length) {
+      // A command still running can have put a link in the way since the room was shown where the paths lead.
+      approval.claimed = true;
+      const moved = await this.movedTarget(approval.targets);
+      if (this.pendingApprovals.get(requestId) !== approval) throw new Error(`Approval request ${requestId} is no longer pending`);
+      if (moved) {
+        const reason = `${noticePath(moved)} no longer leads where it did when the room was asked, so it was declined`;
+        this.write({ id: requestId, result: approvalResponse(approval, "decline") });
+        this.pendingApprovals.delete(requestId);
+        this.eventQueue.push({ type: "approval.resolved", requestId, decision: "decline", reason });
+        return;
+      }
+    }
     this.write({ id: requestId, result: approvalResponse(approval, decision) });
     // No await since the lookup: of two concurrent calls only this one got here, so only it names its actor.
     this.pendingApprovals.delete(requestId);
@@ -1602,14 +1640,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
         return;
       }
       const verdict = this.policy ? this.screenApproval(approval.approvalKind, approval.details) : undefined;
-      if (verdict?.decision === "deny") {
-        // Never reaches the room: no one may grant this.
-        try { this.write({ id: approval.requestId, result: approvalResponse({ kind: approval.approvalKind, params: approval.details }, "decline") }); } catch { return; }
-        this.eventQueue.push({ type: "agent.error", message: "MultiCode declined a Codex request that touches MultiCode's data directory or a credential store, which agents may not use." });
-        return;
-      }
-      if (verdict?.decision === "ask") approval = { ...approval, details: { ...approval.details, policy: verdict } };
-      this.routeApproval(approval);
+      if (verdict?.decision === "deny") { this.refuseApproval(approval, hostControlRefusal); return; }
+      if (verdict?.decision === "ask") approval = withVerdict(approval, verdict);
+      if (this.policy && targetedApprovals.has(approval.approvalKind) && this.permissionMode !== "plan") this.checkTargets(this.policy, approval);
+      else this.routeApproval(approval);
       return;
     }
     for (const codexEvent of child ? events.flatMap((event) => subagentEvent(event) ?? []) : events) {
@@ -1715,23 +1749,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * `untrusted` Codex runs a command the room approves outside its sandbox
    * when the sandbox blocks it (codex.binary.test.ts), so no approval could
    * keep plan read-only. Auto-edit accepts a patch itself when its every
-   * file, after links, is an unprotected file in the workspace; `checked`
-   * once that check said no. Codex asking again to run an approved command
+   * file, after links, is an unprotected file in the workspace
+   * (`patchAllowed`). Codex asking again to run an approved command
    * outside its sandbox is accepted as the room approved it (retryOfApproved).
    * Everything else asks the room.
    */
-  private routeApproval(approval: Extract<AgentEvent, { type: "approval.requested" }>, checked = false): void {
+  private routeApproval(approval: ApprovalRequested, targets: PendingApproval["targets"] = [], patchAllowed = false): void {
     const kind = approval.approvalKind;
     if (this.permissionMode === "plan") { this.declineForPlan(approval.requestId, { kind, params: approval.details }); return; }
-    if (this.permissionMode === "auto-edit" && kind === "item/fileChange/requestApproval" && !checked && !approval.details.policy) {
-      const requestId = approval.requestId;
-      this.screening.set(requestId, string(approval.details.turnId));
-      void this.inWorkspacePatch(approval.details).then((accepted) => {
-        // Withdrawn, or its turn ended, while the files were checked.
-        if (!this.screening.delete(requestId)) return;
-        if (!accepted || this.permissionMode !== "auto-edit") { this.routeApproval(approval, true); return; }
-        try { this.write({ id: requestId, result: approvalResponse({ kind, params: approval.details }, "accept") }); } catch { /* Codex is gone; its exit tells the room. */ }
-      });
+    if (this.permissionMode === "auto-edit" && patchAllowed) {
+      try { this.write({ id: approval.requestId, result: approvalResponse({ kind, params: approval.details }, "accept") }); } catch { /* Codex is gone; its exit tells the room. */ }
       return;
     }
     if (this.retryOfApproved(kind, approval.details)) {
@@ -1741,8 +1768,121 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "sandbox-retry", sandboxRetryNotice(command), { turnId, tone: "warning" })));
       return;
     }
-    this.pendingApprovals.set(approval.requestId, { kind, params: approval.details });
+    this.pendingApprovals.set(approval.requestId, { kind, params: approval.details, targets });
     this.eventQueue.push(approval);
+  }
+
+  /** Declines a request that no one in the room may allow, so it never reaches the room, and says why. */
+  private refuseApproval(approval: ApprovalRequested, why: string): void {
+    try { this.write({ id: approval.requestId, result: approvalResponse({ kind: approval.approvalKind, params: approval.details }, "decline") }); } catch { return; }
+    this.eventQueue.push(why === hostControlRefusal ? { type: "agent.error", message: why }
+      : this.aliased(agentStatus(this.threadId ?? "", "warning", why, { turnId: string(approval.details.turnId), tone: "warning" })));
+  }
+
+  /** Follows an approval's targets (followTargets), then declines it or puts it to the room, unless it was withdrawn meanwhile. */
+  private checkTargets(policy: AgentPolicy, approval: ApprovalRequested): void {
+    const { requestId } = approval;
+    this.screening.set(requestId, string(approval.details.turnId));
+    void this.followTargets(policy, approval).catch((): CheckedApproval => ({ refused: "MultiCode couldn't check what a Codex request would open, so it was declined." })).then((checked) => {
+      if (!this.screening.delete(requestId)) return;
+      if ("refused" in checked) this.refuseApproval(approval, checked.refused);
+      else this.routeApproval(checked.approval, checked.targets, checked.patchAllowed);
+    });
+  }
+
+  /**
+   * An approval with its files as Codex will really open them. Codex follows links when it applies a grant, and again
+   * for each command under it, so a link would have the room allow one place and Codex open another. The policy
+   * screens where each path leads; the room is shown that, and the name Codex used. A folder granted through a link
+   * that sandboxed commands can change is refused: they could point it anywhere once it is allowed, and Codex grants
+   * nothing for the real path unless that is what it asked for.
+   */
+  private async followTargets(policy: AgentPolicy, approval: ApprovalRequested): Promise<CheckedApproval> {
+    const { approvalKind: kind, details: params } = approval;
+    const context = this.pathContext(params);
+    const cwd = context.cwd ?? policy.workspace;
+    const own = new Set(this.cwd ? (await followedTarget(this.cwd, this.cwd).catch(() => ({ links: [] }))).links : []);
+    const environment = this.options.environment ?? process.env;
+    const temporary = context.platform === "win32" ? [environment.TEMP, environment.TMP] : [context.tmpdir, "/tmp"];
+    const writable = [policy.workspace, ...await Promise.all(temporary.flatMap((folder) => folder && path.isAbsolute(folder) ? [followedTarget(folder, folder).then((entry) => entry.real, () => folder)] : []))];
+    const targets: Array<{ path: string; real: string }> = [];
+    /** Where the paths that go through a link lead, as the room is shown them. */
+    const real = new Map<string, string>();
+    const notes: string[] = [];
+    const verdicts: PolicyVerdict[] = [];
+    /** Follows one path; a string says why it is refused. `granted` opens it for later commands too. */
+    const follow = async (file: string, granted: boolean): Promise<string | { real: string }> => {
+      // Another machine must not be contacted to find out where a path on it leads: it is shown as it is named.
+      if (isNetworkPath(file, policy.platform) && !policy.isWithin(policy.workspace, file)) return { real: file };
+      let followed: Awaited<ReturnType<typeof followedTarget>>;
+      try {
+        followed = await followedTarget(file, policy.workspace);
+      } catch (error) {
+        return `Codex asked for ${noticePath(file)}, which MultiCode couldn't follow to a real path (${error instanceof Error ? error.message : String(error)}), so it was declined.`;
+      }
+      const links = followed.links.filter((link) => !own.has(link));
+      targets.push({ path: file, real: followed.real });
+      if (!links.length) return followed;
+      const shown = this.cwd && policy.isWithin(policy.workspace, followed.real) ? path.join(this.cwd, path.relative(policy.workspace, followed.real)) : followed.real;
+      if (granted && links.some((link) => writable.some((folder) => policy.isWithin(folder, link)))) {
+        return `Codex asked for access to ${noticePath(file)}, which leads to ${noticePath(followed.real)} through a link that its commands could change once it is allowed, so it was declined. It can ask for ${noticePath(followed.real)} itself.`;
+      }
+      real.set(file, shown);
+      notes.push(`Codex named ${roomPath(this.cwd, file)}, which leads to ${roomPath(this.cwd, shown)} through a link.`);
+      return followed;
+    };
+    const screen = async (files: ReadonlyArray<{ path: string; operation: "read" | "write" }>, granted: boolean): Promise<string | undefined> => {
+      for (const file of files) {
+        const followed = await follow(file.path, granted);
+        if (typeof followed === "string") return followed;
+        verdicts.push(policy.screenPath(followed.real, file.operation, cwd));
+      }
+      return undefined;
+    };
+    let refused: string | undefined;
+    let changes = kind === "item/fileChange/requestApproval" ? this.normalization.fileChanges.get(string(params.itemId) ?? "") : undefined;
+    let patchAllowed = false;
+    if (kind === "item/permissions/requestApproval") refused = await screen(requestedPaths(object(params.permissions)?.fileSystem, context), true);
+    if (kind === "item/commandExecution/requestApproval") {
+      refused = await screen(requestedPaths(object(params.additionalPermissions)?.fileSystem, context), false);
+      // Where the command runs decides what its relative paths name. A folder that can't be followed is judged by its name alone.
+      const folder = string(params.cwd), command = string(params.command);
+      const followed = folder ? await follow(folder, false) : undefined;
+      if (command && followed && typeof followed !== "string") verdicts.push(policy.evaluateCommand(command, followed.real));
+    }
+    if (kind === "item/fileChange/requestApproval") {
+      const root = string(params.grantRoot);
+      if (root) refused = await screen([{ path: path.resolve(cwd, root), operation: "write" }], true);
+      const files = [...new Set((changes ?? []).flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]))];
+      const judged = await Promise.all(files.map((file) => policy.evaluate({ path: file, operation: "write", cwd })));
+      patchAllowed = files.length > 0 && !root && judged.every((entry) => entry.decision === "allow");
+      for (const file of files) {
+        const followed = await follow(path.resolve(cwd, file), false);
+        if (typeof followed === "string") refused ??= followed;
+        else if (real.has(path.resolve(cwd, file))) real.set(file, real.get(path.resolve(cwd, file)) as string);
+      }
+      // Outside the workspace the room decides, as when Codex names such a file itself.
+      verdicts.push(...judged.filter((entry) => entry.rule !== "outside-workspace"));
+      changes = changes?.map((change) => ({ ...change, path: real.get(change.path) ?? change.path, ...(change.movePath ? { movePath: real.get(change.movePath) ?? change.movePath } : {}) }));
+    }
+    if (verdicts.some((entry) => entry.decision === "deny")) return { refused: hostControlRefusal };
+    if (refused) return { refused };
+    let checked = approval;
+    if (real.size) {
+      const shown = { ...params, ...(params.cwd ? { cwd: real.get(String(params.cwd)) ?? params.cwd } : {}), permissions: shownPermissions(object(params.permissions), real), additionalPermissions: shownPermissions(object(params.additionalPermissions), real), ...(params.grantRoot ? { grantRoot: real.get(path.resolve(cwd, String(params.grantRoot))) ?? params.grantRoot } : {}) };
+      const request = codexApprovalRequest(kind, shown, new Map(changes ? [[string(params.itemId) ?? "", changes]] : []), this.cwd);
+      checked = { ...approval, details: { ...params, ...(changes ? fileChangeApprovalDetails(changes, this.cwd) : {}) }, ...(request ? { request } : {}) };
+      const flagged = string(object(params.policy)?.why);
+      checked = withReason(checked, [...flagged ? [flagged] : [], ...new Set(notes)]);
+    }
+    const ask = params.policy ? undefined : verdicts.find((entry) => entry.decision === "ask");
+    return { approval: ask ? withVerdict(checked, ask) : checked, targets, patchAllowed: patchAllowed && !checked.details.policy && !ask };
+  }
+
+  /** The first target that no longer leads where it did when the room was asked. */
+  private async movedTarget(targets: NonNullable<PendingApproval["targets"]>): Promise<string | undefined> {
+    const now = await Promise.all(targets.map((target) => followedTarget(target.path, this.policy?.workspace ?? target.path).then((followed) => followed.real, () => undefined)));
+    return targets.find((target, index) => now[index] !== target.real)?.path;
   }
 
   /** Records a first command approval the room accepted, for retryOfApproved. */
@@ -1774,21 +1914,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!key || this.approvedRuns.get(itemId)?.key !== key) return false;
     this.approvedRuns.delete(itemId);
     return true;
-  }
-
-  /**
-   * Whether auto-edit may accept this patch without the room: Codex named it
-   * (so its files are known, latest after patchUpdated), it asks for no
-   * write root, and the policy allows writing every path and move target
-   * (inside the workspace once links are resolved, and not protected).
-   */
-  private async inWorkspacePatch(params: JsonObject): Promise<boolean> {
-    const policy = this.policy;
-    const changes = this.normalization.fileChanges.get(string(params.itemId) ?? "");
-    if (!policy || !changes?.length || string(params.grantRoot)) return false;
-    const paths = changes.flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]);
-    const verdicts = await Promise.all(paths.map((file) => policy.evaluate({ path: file, operation: "write" }).catch(() => undefined)));
-    return verdicts.every((verdict) => verdict?.decision === "allow");
   }
 
   /** Declines what plan mode does not allow (resolving it if the room was asked), telling the room once per turn. */
@@ -1953,7 +2078,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (kind === "item/permissions/requestApproval") screen(object(params.permissions)?.fileSystem);
     if (kind === "item/commandExecution/requestApproval") {
       const command = string(params.command);
-      if (command) verdicts.push(policy.evaluateCommand(command));
+      if (command) verdicts.push(policy.evaluateCommand(command, cwd));
       screen(object(params.additionalPermissions)?.fileSystem);
     }
     if (kind === "item/fileChange/requestApproval") {
