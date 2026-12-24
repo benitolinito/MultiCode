@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import stringWidth from "string-width";
-import { describeSpend, describeUsage, promptCount, usageTotals, type RoomParticipant } from "@multicode/protocol";
+import { describeSpend, describeUsage, promptCount, shortParticipantId, usageTotals, type RoomParticipant } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
 import { roleName } from "@multicode/protocol/room-reducer";
 import type { TranscriptItem } from "../session-model.js";
@@ -208,5 +208,5 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
 }
 
 function ParticipantLine({ participant, self }: { participant: RoomParticipant; self: boolean }): React.JSX.Element {
-  return <Text><Text color={colorFor(participant.name)} bold>{participant.name}</Text>{self ? <Text dimColor> (you)</Text> : null} <Text dimColor>{roleName(participant)}</Text></Text>;
+  return <Text><Text color={colorFor(participant.name)} bold>{participant.name}</Text>{self ? <Text dimColor> (you)</Text> : null} <Text dimColor>{roleName(participant)}{self || participant.host ? "" : ` · ${shortParticipantId(participant.id)}`}</Text></Text>;
 }

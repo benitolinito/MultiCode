@@ -72,7 +72,7 @@ describe("parseSlashCommand", () => {
     ['/approve 7 decline "a" "b"', { error: planFeedbackUsage }],
     ["/discarded is a word", { prompt: "/discarded is a word" }],
     ["/end", { command: { type: "end" } }],
-    ["/handoff Grace full", { command: { type: "transfer", participant: "Grace", conversation: "transcript" } }],
+    ["/handoff 0123abcd full", { command: { type: "transfer", participant: "0123abcd", conversation: "transcript" } }],
     ["/handoff Grace Hopper summary", { command: { type: "transfer", participant: "Grace Hopper", conversation: "summary" } }],
     ["/handoff cancel", { command: { type: "transfer-cancel" } }],
     ["/handoff Grace", { error: handoffUsage }],
@@ -229,6 +229,10 @@ describe("renderForTerminal", () => {
     expect(renderForTerminal({ type: "revoke-grants" }, { revoked: 2 })).toEqual([]);
     expect(renderForTerminal({ type: "resume-queue" }, { resumed: false, reason: "The queue isn't paused." }).join("")).toContain("isn't paused");
     expect(renderForTerminal({ type: "resume-queue" }, { resumed: true })).toEqual([]);
+    const transfer = { type: "transfer", participant: "0123abcd", conversation: "summary" } as const;
+    expect(renderForTerminal(transfer, { offered: true, participant: "Grace", participantId: "0123abcd-4567" }).join("")).toContain("Offered the room to Grace (0123abcd).");
+    // An older host names no id.
+    expect(renderForTerminal(transfer, { offered: true, participant: "Grace" }).join("")).toContain("Offered the room to Grace.");
   });
 
   it("passes on the room's warning about a role change, and prints it on the host's terminal", async () => {

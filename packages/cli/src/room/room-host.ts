@@ -11,6 +11,9 @@ import {
   decisionDigest,
   decisionKey,
   fitAgentEvent,
+  foldPolicyCase,
+  shortParticipantId,
+  shortParticipantIdLength,
   trackDecisions,
   SessionKeyError,
   DisplayNameError,
@@ -375,15 +378,21 @@ export class RoomHost {
   }
 
   /**
-   * The participant a handoff can go to, by exact id, then exact name; throws a message for the host when there is
-   * none, or they can't take the room (no verified rejoin key, or a client that can't host).
+   * The participant a handoff can go to, by id or the start of one. Never by name, which is a label anyone can choose,
+   * also that of someone who isn't here: a name throws a message for the host with the ids of who uses it. So does
+   * someone who can't take the room (no verified rejoin key, or a client that can't host).
    */
   transferPeer(query: string): TransferPeer {
     const admitted = [...this.connections.values()].filter((connection): connection is Extract<Connection, { stage: "admitted" }> => connection.stage === "admitted");
-    const named = admitted.filter((connection) => connection.participant.name === query);
-    const match = admitted.find((connection) => connection.participant.id === query) ?? named[0];
-    if (!match) throw new Error(`No one named ${query} is in the room`);
-    if (match.participant.id !== query && new Set(named.map((connection) => connection.participant.id)).size > 1) throw new Error(`Several participants are named ${query}; use the id from /participants`);
+    const picked = query.length >= shortParticipantIdLength ? admitted.filter((connection) => connection.participant.id.startsWith(query.toLowerCase())) : [];
+    const match = picked[0];
+    if (!match || new Set(picked.map((connection) => connection.participant.id)).size > 1) {
+      const people = new Map(admitted.map(({ participant }) => [participant.id, participant]));
+      const named = [...people.values()].filter((participant) => foldPolicyCase(participant.name) === foldPolicyCase(query));
+      if (!named.length) throw new Error(`No one with the id ${query} is in the room. /participants lists who is.`);
+      const line = ({ id, name, joinedAt, capabilities }: RoomParticipant) => `  ${shortParticipantId(id)}  ${name}, connected since ${new Date(joinedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, ${capabilities.includes("prompter") ? "can prompt" : "watching"}${capabilities.includes("reviewer") ? " and review" : ""}`;
+      throw new Error(`Anyone can call themselves ${query}, so say who gets the room by id. ${named.length === 1 ? "The one here now is" : "The ones here now are"}:\n${named.map(line).join("\n")}\nThen: /handoff ${shortParticipantId((named[0] as RoomParticipant).id)} full|summary`);
+    }
     const { participant, rejoinKey, features } = match;
     if (!features.has(clientFeature.hostTransfer)) throw new Error(`${participant.name}'s MultiCode can't take a room over. They need to be in the room as a participant, not a viewer, with multicode join 0.7.0 or newer, or with a MultiCode VS Code extension that has MultiCode: Accept Room Handoff.`);
     // Its people's invites name this host's key, and only a client that knows about it can carry that on.

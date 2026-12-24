@@ -1,4 +1,4 @@
-import { describeSpend, describeUsage, maxPlanFeedbackChars, parseApprovalRequestId, planFeedbackSchema, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeSpend, describeUsage, maxPlanFeedbackChars, parseApprovalRequestId, planFeedbackSchema, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, shortParticipantId, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
 import { joinInstructionText } from "./room-common.js";
@@ -115,7 +115,10 @@ export function planFeedbackArgument(json: string): { feedback: string } | { err
   return { error: typeof value === "string" && value.trim() ? `Say what to change in at most ${maxPlanFeedbackChars} characters.` : "Say what to change, or decline the plan without feedback." };
 }
 
-export const handoffUsage = `Usage: /handoff <participant> full|summary, or /handoff cancel. ${handoffConversationChoice}`;
+/** Whom the room was offered to, with the start of their id: anyone may use anyone's name. */
+export const offeredTo = ({ participant, participantId }: HostCommandResults["transfer"]): string => participantId ? `${participant} (${shortParticipantId(participantId)})` : participant;
+
+export const handoffUsage = `Usage: /handoff <id> full|summary, or /handoff cancel. /participants lists the ids; the first eight characters are enough. ${handoffConversationChoice}`;
 
 /**
  * An answer from the terminal UI, which says which request it had on screen: `/approve <id> --shown=<digest> accept`, the
@@ -256,7 +259,7 @@ export function renderForTerminal(command: HostCommand, result: unknown, view?: 
   }
   if (command.type === "share.export") return shareExportLines(result as HostCommandResults["share.export"]).map((line, index) => index ? err.warning(line) : err.info("✓", line));
   if (command.type === "reviewer-invite") return [...(command.rotate ? [err.warning("Replaced the reviewer invite. People who joined with the old one are no longer reviewers.")] : []), out.label("Reviewer invite"), ...reviewerInviteLines(result as HostCommandResults["reviewer-invite"]).map((line) => `  ${line}`)];
-  if (command.type === "transfer") return [err.info("◆", `Offered the room to ${sanitizeTerminalText((result as HostCommandResults["transfer"]).participant)}. The room says how it goes; /handoff cancel stops it until they have it.`)];
+  if (command.type === "transfer") return [err.info("◆", `Offered the room to ${sanitizeTerminalText(offeredTo(result as HostCommandResults["transfer"]))}. The room says how it goes; /handoff cancel stops it until they have it.`)];
   if (command.type === "transfer-cancel") return [err.info("◆", (result as HostCommandResults["transfer-cancel"]).cancelled ? "Handoff cancelled." : "No handoff to cancel (or the new host already has the room).")];
   // The room announces a new limit, which prints it here too.
   return [];
