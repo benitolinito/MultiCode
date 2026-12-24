@@ -1,4 +1,4 @@
-import { TokenBucket } from "./limits.js";
+import { KeyedBuckets, TokenBucket } from "./limits.js";
 import { canonicalRoomCode, type WatchFrame } from "./pipe.js";
 
 export const viewerLifetimeMs = 60 * 60_000;
@@ -27,7 +27,9 @@ export class ViewerFeed {
   // Distinguish a host revoking a link from a temporary disconnect. No
   // ciphertext survives revocation. Remember only the last ID for one poll window.
   private revoked: { id: string; until: number } | undefined;
-  private readonly reads = new TokenBucket({ capacity: 48, refillPerSecond: 24 });
+  // One network's readers can't use up the room's whole allowance and leave everyone else's page stale.
+  private readonly networkReads = new KeyedBuckets({ capacity: 48, refillPerSecond: 24 });
+  private readonly reads = new TokenBucket({ capacity: 144, refillPerSecond: 72 });
   private readonly writes = new TokenBucket({ capacity: 10, refillPerSecond: 5 });
 
   clear(): void { this.current = this.revoked = undefined; }
@@ -48,13 +50,14 @@ export class ViewerFeed {
     this.current = { id: frame.id, until: Math.min(frame.expires, now + maxAgeMs), data: frame.data };
   }
 
-  read(id: string, after: string | null): { status: number; body?: string } {
+  /** `network`: the reader's (`networkGroup`). */
+  read(id: string, after: string | null, network: string): { status: number; body?: string } {
     const now = Date.now();
     if (this.current && this.current.until <= now) this.current = undefined;
     if (this.revoked && this.revoked.until <= now) this.revoked = undefined;
     if (this.revoked?.id === id) return { status: 410 };
     if (!this.current || this.current.id !== id) return { status: 404 };
-    if (!this.reads.take().allowed) return { status: 429 };
+    if (!this.networkReads.take(network).allowed || !this.reads.take().allowed) return { status: 429 };
     // The first 12 bytes are a fresh nonce on every publication.
     if (after === this.current.data.slice(0, 16)) return { status: 204 };
     return { status: 200, body: this.current.data };

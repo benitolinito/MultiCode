@@ -62,8 +62,16 @@ export type HostControl =
    * counting it against the network asking, so a full network can still end
    * it, and refuses the connection with `closeCode.ended`. Relays that predate
    * it resume the room as usual, and the host then ends it with a 1000 close.
+   * `rotate`: answer with a new resume token, so the one it resumed with,
+   * which another machine may hold (a room handoff sends it), can be retired.
    */
-  | { t: "resume"; code: string; resumeToken: string; end?: boolean }
+  | { t: "resume"; code: string; resumeToken: string; end?: boolean; rotate?: boolean }
+  /**
+   * The host has saved the resume token its `rotate` was answered with, so every other token of the room stops
+   * working. Only sent to a relay that issued one. Until then the token it resumed with works too, so a host that
+   * stops, or loses the reply, before saving the new one can still come back.
+   */
+  | { t: "token-saved"; resumeToken: string }
   /**
    * Close one connection, for example one that never proved it holds the room
    * key. `fatal: false` asks it to reconnect instead (the host restarted, say):
@@ -78,8 +86,11 @@ type ErrorControl = { t: "error"; message: string; fatal?: boolean; code?: numbe
 
 export type RelayControl =
   | { t: "created"; code: string; resumeToken: string; watch?: 1 }
-  /** `conns` lists the connections still open, so the host can reconcile after a reconnect. */
-  | { t: "resumed"; code: string; conns: number[]; watch?: 1 }
+  /**
+   * `conns` lists the connections still open, so the host can reconcile after a reconnect. `resumeToken` only answers
+   * `rotate`: a new token to save, then confirm with `token-saved`. Relays that predate it send none.
+   */
+  | { t: "resumed"; code: string; conns: number[]; watch?: 1; resumeToken?: string }
   | { t: "open"; conn: number }
   | { t: "close"; conn: number }
   | ErrorControl;
@@ -92,9 +103,11 @@ export type ParticipantControl =
 /**
  * WebSocket close codes on every pipe hop. A host that closes its socket with
  * 1000 ends the room. Host-socket only: hostReplaced, setupTimeout, badSetup.
- * busy is mostly for hosts; the Worker relay also closes a joining
- * participant with it, and no control first, while closed connections'
- * backlogs fill the room (participants reconnect on it). Host → relay only:
+ * busy is mostly for hosts; a relay also closes a participant with it, and
+ * no control first, when the room may have a place later (participants
+ * reconnect on it): its network connects too often, connections the host has
+ * not admitted fill the room, or, on the Worker, closed connections' backlogs
+ * do. Host → relay only:
  * hostPaused. Relays and clients from before this
  * table used other codes for some of these, so `closeDisposition` decides by
  * code only where every generation agrees.

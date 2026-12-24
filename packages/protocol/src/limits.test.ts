@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { TokenBucket, networkKey, relayDefaults, relayLimits } from "./limits.js";
+import { KeyedBuckets, TokenBucket, networkGroup, networkKey, relayDefaults, relayLimits } from "./limits.js";
+import { ViewerFeed } from "./viewer.js";
 
 describe("TokenBucket", () => {
   it("allows a bounded burst and reports when another token is available", () => {
@@ -48,6 +49,37 @@ describe("TokenBucket", () => {
   it("rejects non-positive limits", () => {
     expect(() => new TokenBucket({ capacity: 0, refillPerSecond: 1 })).toThrow();
     expect(() => new TokenBucket({ capacity: 1, refillPerSecond: 0 })).toThrow();
+  });
+});
+
+describe("KeyedBuckets", () => {
+  it("keeps a bucket per key, forgetting the least recently used", () => {
+    const buckets = new KeyedBuckets({ capacity: 1, refillPerSecond: 0.001, now: () => 0 }, 2);
+    expect(["a", "b", "a", "b"].map((key) => buckets.take(key).allowed)).toEqual([true, true, false, false]);
+    // c pushes a out, so a starts afresh; b then goes for a.
+    expect(["c", "a", "c"].map((key) => buckets.take(key).allowed)).toEqual([true, true, false]);
+  });
+});
+
+describe("ViewerFeed", () => {
+  it("lets no network's readers use up the room's reads", () => {
+    const feed = new ViewerFeed();
+    const id = "v".repeat(22);
+    feed.publish({ t: "watch", id, data: "Y".repeat(80), expires: Date.now() + 60_000 });
+    const statuses = Array.from({ length: 200 }, () => feed.read(id, null, "flood").status);
+    expect(statuses).toContain(429);
+    expect(feed.read(id, null, "office").status).toBe(200);
+  });
+});
+
+describe("networkGroup", () => {
+  it("widens an IPv6 /64 to its /48 and nothing else", () => {
+    expect(networkGroup(networkKey("2001:db8:1:2::a"))).toBe("2001:db8:1::/48");
+    expect(networkGroup(networkKey("2001:db8:1:ff::a"))).toBe("2001:db8:1::/48");
+    expect(networkGroup(networkKey("2001:db8:2:2::a"))).toBe("2001:db8:2::/48");
+    for (const key of ["203.0.113.9", "unknown", "", "2001:db8::1"]) expect(networkGroup(key)).toBe(key);
+    // What it gives is its own group.
+    expect(networkGroup("2001:db8:1::/48")).toBe("2001:db8:1::/48");
   });
 });
 

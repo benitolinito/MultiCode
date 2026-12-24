@@ -143,6 +143,21 @@ export class Peer {
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 
+/**
+ * The frames that admit a participant, as every host and client exchange them: the host's challenge, its answer, and the
+ * host's acceptance. A relay sends broadcasts, and lets large frames through, only once it has seen them.
+ */
+export async function admit(host: Peer, peer: Peer, conn: number): Promise<void> {
+  const frame = (step: number) => new Uint8Array([0xad, step]);
+  const passed = (step: number) => (value: Received) => "binary" in value && value.binary.at(-1) === step && value.binary.at(-2) === 0xad;
+  host.socket.send(encodePipeData(pipeOp.direct, conn, frame(1)));
+  await peer.next(passed(1));
+  peer.socket.send(frame(2));
+  await host.next(passed(2));
+  host.socket.send(encodePipeData(pipeOp.direct, conn, frame(3)));
+  await peer.next(passed(3));
+}
+
 export function relayConformance(start: StartRelay): void {
   const peers: Peer[] = [];
   const hosts = new WeakSet<Peer>();
@@ -167,9 +182,9 @@ export function relayConformance(start: StartRelay): void {
     // closes the client starts (the host's 1000/4020) need the relay's echo within it, or `ws` reports
     // 1006 and the restart test's 4020 assertion fails. As no test waits out a close any more, the
     // Worker's rooms never hibernate here; apps/relay-worker/test/hibernation.test.ts covers that.
-    /** `from`: the client address to report, as the Node relay's default (X-Forwarded-For) and Cloudflare (CF-Connecting-IP) see it. */
+    /** `from`: the client address to report, in the header each relay under test takes it from. */
     const open = async (path: string, from?: string) => {
-      const headers = from ? { "x-forwarded-for": from, "cf-connecting-ip": from } : undefined;
+      const headers = from ? { "cf-connecting-ip": from } : undefined;
       const socket = new WebSocket(`${base}${path}`, { maxPayload: maxPipeFrameBytes, closeTimeout: 1_000, ...(headers ? { headers } : {}) } as WebSocket.ClientOptions);
       const peer = new Peer(socket);
       peers.push(peer);
@@ -212,6 +227,12 @@ export function relayConformance(start: StartRelay): void {
   }
 
   const openConn = async (host: Peer) => (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+  /** The next participant to have connected, admitted by the host; returns its connection number. */
+  const admitNext = async (host: Peer, peer: Peer) => {
+    const conn = await openConn(host);
+    await admit(host, peer, conn);
+    return conn;
+  };
   const errors = (peer: Peer) => peer.texts().filter((message) => message.t === "error");
 
   /**
@@ -283,7 +304,7 @@ export function relayConformance(start: StartRelay): void {
 
     // The room's one place is still free, and a full room still serves its viewers.
     const alice = await open(`/v3/rooms/${created.code}`);
-    const aliceConn = await openConn(host);
+    const aliceConn = await admitNext(host, alice);
     const bob = await open(`/v3/rooms/${created.code}`);
     expect((await bob.closed).code).toBe(closeCode.full);
     const response = await fetch(url, { headers: { Origin: "https://multicode.party" } });
@@ -300,9 +321,9 @@ export function relayConformance(start: StartRelay): void {
     expect(created.code).toMatch(/^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$/);
 
     const alice = await open(`/v3/rooms/${created.code.replace("-", "").toLowerCase()}`);
-    const aliceConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+    const aliceConn = await admitNext(host, alice);
     const bob = await open(`/v3/rooms/${created.code}`);
-    const bobConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+    const bobConn = await admitNext(host, bob);
     expect(aliceConn).not.toBe(bobConn);
 
     alice.socket.send(bytes(1, 2, 3));
@@ -401,7 +422,7 @@ export function relayConformance(start: StartRelay): void {
     expect((await second.closed).code).toBe(closeCode.busy);
 
     const alice = await open(`/v3/rooms/${created.code}`);
-    await host.control("open");
+    await admitNext(host, alice);
     const bob = await open(`/v3/rooms/${created.code}`);
     expect(await bob.control("error")).toMatchObject({ message: expect.stringMatching(/participant limit of 1/), fatal: true, code: closeCode.full });
     expect((await bob.closed).code).toBe(closeCode.full);
@@ -423,7 +444,7 @@ export function relayConformance(start: StartRelay): void {
     const { open, createWhenFree, resumeHost, endRoom } = await relay({ maxRoomsPerIp: 1, maxParticipantsPerRoom: 1 });
     const { host, created } = await createWhenFree();
     const alice = await open(`/v3/rooms/${created.code}`);
-    await openConn(host);
+    await admitNext(host, alice);
     // Far more than a browser link's snapshots at their fastest (60 KB twice a second), even all at once after a stall.
     const text = JSON.stringify({ t: "watch", id: "e".repeat(22), data: "Y".repeat(60_000), expires: Date.now() + 60_000 });
     for (let index = 0; index < 60; index += 1) host.socket.send(text);
@@ -437,6 +458,163 @@ export function relayConformance(start: StartRelay): void {
     const { host: resumed } = await resumeHost(created);
     expect(await alice.control("host")).toMatchObject({ status: "back" });
     await endRoom(resumed);
+  });
+
+  it("sends broadcasts only to participants the host has admitted", async () => {
+    const { open, host: createHost, resumeHost } = await relay();
+    const { host, created } = await createHost();
+    const stranger = await open(`/v3/rooms/${created.code}`);
+    const strangerConn = await openConn(host);
+    const alice = await open(`/v3/rooms/${created.code}`);
+    const aliceConn = await admitNext(host, alice);
+    // What a connection says before it is challenged is no answer.
+    stranger.socket.send(bytes(1));
+    await host.binary();
+    host.socket.send(encodePipeData(pipeOp.direct, strangerConn, bytes(2)));
+    host.socket.send(encodePipeData(pipeOp.broadcast, 0, bytes(3)));
+    host.socket.send(encodePipeData(pipeOp.direct, strangerConn, bytes(4)));
+    expect(await alice.binary()).toEqual(bytes(3));
+    expect(await stranger.binary()).toEqual(bytes(2));
+    expect(await stranger.binary()).toEqual(bytes(4));
+    // A host that lost its connection goes on with the people it had admitted.
+    host.socket.terminate();
+    await alice.control("host");
+    const { host: resumed } = await resumeHost(created);
+    resumed.socket.send(encodePipeData(pipeOp.broadcast, 0, bytes(5)));
+    resumed.socket.send(encodePipeData(pipeOp.direct, aliceConn, bytes(6)));
+    expect(await alice.binary()).toEqual(bytes(5));
+    expect(await alice.binary()).toEqual(bytes(6));
+  });
+
+  it("closes a participant that sends more than an answer before the host admits it", async () => {
+    const { open, host: createHost } = await relay();
+    const { host, created } = await createHost();
+    const stranger = await open(`/v3/rooms/${created.code}`);
+    const conn = await openConn(host);
+    host.socket.send(encodePipeData(pipeOp.direct, conn, bytes(1)));
+    await stranger.binary();
+    stranger.socket.send(new Uint8Array(20 * 1024));
+    expect((await host.binary()).byteLength).toBeGreaterThan(20 * 1024);
+    stranger.socket.send(new Uint8Array(20 * 1024));
+    expect(await stranger.closed).toEqual({ code: closeCode.rateLimited, reason: "Rate limit exceeded" });
+    expect(await host.control("close")).toEqual({ t: "close", conn });
+  });
+
+  it("gives a place that nobody was admitted to when someone else needs it, from the network with the most of them", async () => {
+    const { open, host: createHost } = await relay({ maxParticipantsPerRoom: 4 });
+    const { host, created } = await createHost();
+    const alice = await open(`/v3/rooms/${created.code}`, "203.0.113.20");
+    const aliceConn = await admitNext(host, alice);
+    // One network takes every other place and never answers the challenge.
+    const strangers: Array<{ peer: Peer; conn: number }> = [];
+    for (let index = 0; index < 3; index += 1) strangers.push({ peer: await open(`/v3/rooms/${created.code}`, "198.51.100.66"), conn: await openConn(host) });
+    // It cannot take its own places back and forth, and the refusal is one a client retries.
+    const again = await open(`/v3/rooms/${created.code}`, "198.51.100.66");
+    expect((await again.closed).code).toBe(closeCode.busy);
+    expect(errors(again)).toEqual([]);
+
+    // Bob gets in at once, and so does Alice's colleague from her network.
+    for (const [index, from] of ["203.0.113.30", "203.0.113.20"].entries()) {
+      const peer = await open(`/v3/rooms/${created.code}`, from);
+      expect(await host.control("close")).toEqual({ t: "close", conn: strangers[index]!.conn });
+      expect((await strangers[index]!.peer.closed).code).toBe(closeCode.busy);
+      await admitNext(host, peer);
+    }
+    expect(strangers[2]!.peer.socket.readyState).toBe(WebSocket.OPEN);
+    const carol = await open(`/v3/rooms/${created.code}`, "203.0.113.40");
+    await admitNext(host, carol);
+    // Everyone in the room now is admitted, so nobody gives way.
+    const late = await open(`/v3/rooms/${created.code}`, "203.0.113.50");
+    expect((await late.closed).code).toBe(closeCode.full);
+    host.socket.send(encodePipeData(pipeOp.direct, aliceConn, bytes(9)));
+    expect(await alice.binary()).toEqual(bytes(9));
+  });
+
+  it("limits how often one network connects to a room, and nobody else for it", { timeout: 60_000 }, async () => {
+    const { open, host: createHost } = await relay();
+    const { host, created } = await createHost();
+    let refusal: number | undefined;
+    for (let index = 0; index < 90 && refusal === undefined; index += 1) {
+      const peer = await open(`/v3/rooms/${created.code}`, "198.51.100.77");
+      const opened = host.control<Extract<RelayControl, { t: "open" }>>("open");
+      const outcome = await Promise.race([opened.then(({ conn }) => conn), peer.closed.then(({ code }) => ({ code }))]);
+      if (typeof outcome === "number") { host.send({ t: "kick", conn: outcome, reason: "Invalid room key" }); await host.control("close"); }
+      else refusal = outcome.code;
+    }
+    expect(refusal).toBe(closeCode.busy);
+    const alice = await open(`/v3/rooms/${created.code}`, "203.0.113.77");
+    host.socket.send(encodePipeData(pipeOp.broadcast, 0, bytes(1)));
+    expect(await Promise.race([alice.closed, host.control("open"), new Promise((resolve) => setTimeout(() => resolve("open"), 500))])).not.toHaveProperty("code");
+    expect(alice.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("gives a host that asks a new resume token, and drops the others once it says it saved it", async () => {
+    const { open, host: createHost, resume } = await relay();
+    const { host, created } = await createHost();
+    const alice = await open(`/v3/rooms/${created.code}`);
+    await openConn(host);
+    const attempt = async (resumeToken: string, rotate = false) => {
+      const peer = await resume(created.code);
+      peer.send({ t: "resume", code: created.code, resumeToken, ...(rotate ? { rotate: true } : {}) });
+      const reply = await peer.next<{ t: string; code?: number; resumeToken?: string }>((value) => "text" in value);
+      return { peer, reply };
+    };
+    const refused = { reply: { t: "error", code: closeCode.notFound } };
+
+    // Nothing a host that does not ask would notice.
+    expect((await attempt(created.resumeToken)).reply).not.toHaveProperty("resumeToken");
+    const first = await attempt(created.resumeToken, true);
+    expect(first.reply).toMatchObject({ t: "resumed", resumeToken: expect.stringMatching(/^[\w-]{43}$/) });
+    // It stopped before saving the new token, or never got it: the old one still works, and gets one of its own.
+    const second = await attempt(created.resumeToken, true);
+    expect(second.reply.t).toBe("resumed");
+    expect(new Set([created.resumeToken, first.reply.resumeToken, second.reply.resumeToken]).size).toBe(3);
+    second.peer.send({ t: "token-saved", resumeToken: "x".repeat(43) });
+    expect((await attempt(created.resumeToken)).reply.t).toBe("resumed");
+
+    // The confirmation, from whichever connection hosts the room by then, retires every other token.
+    const confirming = await attempt(created.resumeToken);
+    confirming.peer.send({ t: "token-saved", resumeToken: second.reply.resumeToken });
+    confirming.peer.socket.send(bytes(pipeOp.direct));
+    await confirming.peer.control("error");
+    expect(await attempt(created.resumeToken)).toMatchObject(refused);
+    expect(await attempt(first.reply.resumeToken as string, true)).toMatchObject(refused);
+    expect(confirming.peer.socket.readyState).toBe(WebSocket.OPEN);
+    const third = await attempt(second.reply.resumeToken as string, true);
+    expect(third.reply.t).toBe("resumed");
+
+    // Resuming with a new token shows it was saved as well as saying so does.
+    const fourth = await attempt(third.reply.resumeToken as string);
+    expect(fourth.reply.t).toBe("resumed");
+    expect(await attempt(second.reply.resumeToken as string)).toMatchObject(refused);
+    expect(alice.socket.readyState).toBe(WebSocket.OPEN);
+    const ender = await resume(created.code);
+    ender.send({ t: "resume", code: created.code, resumeToken: created.resumeToken, end: true });
+    expect(await ender.control("error")).toMatchObject({ code: closeCode.notFound });
+  });
+
+  it("counts an IPv6 network's rooms together with its neighbours', more loosely", async () => {
+    // The same options as the limits test, so the Worker suite reuses that relay instead of starting another.
+    const { open, endRoom } = await relay({ maxRoomsPerIp: 1, maxParticipantsPerRoom: 1 });
+    const create = async (from: string) => {
+      const peer = await open("/v3/host", from);
+      peer.send({ t: "create" });
+      return { peer, reply: await peer.next<{ t?: string; message?: string }>((value) => "text" in value) };
+    };
+    const made: Peer[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      const { peer, reply } = await create(`2001:db8:77:${index}::1`);
+      expect(reply.t).toBe("created");
+      made.push(peer);
+    }
+    expect((await create("2001:db8:77:0::2")).reply).toMatchObject({ t: "error", message: "This network already has 1 open rooms" });
+    expect((await create("2001:db8:77:9::1")).reply).toMatchObject({ t: "error", message: "This network already has 4 open rooms" });
+    const elsewhere = await create("2001:db8:78:9::1");
+    expect(elsewhere.reply.t).toBe("created");
+    // A room that ends frees its slot in both.
+    await endRoom(made.pop() as Peer);
+    await expect.poll(async () => (await create("2001:db8:77:9::1")).reply.t, { timeout: 3_000 }).toBe("created");
+    for (const peer of [...made, elsewhere.peer]) await endRoom(peer);
   });
 
   it("ends a paused room at once when a resumed host ends it, freeing its slot", async () => {
@@ -773,7 +951,7 @@ export function relayConformance(start: StartRelay): void {
     const { open, host: createHost } = await relay();
     const { host, created } = await createHost();
     const alice = await open(`/v3/rooms/${created.code}`);
-    const aliceConn = await openConn(host);
+    const aliceConn = await admitNext(host, alice);
     const count = 48;
     const size = 170 * 1024;
     const window = 12;
@@ -827,7 +1005,7 @@ export function relayConformance(start: StartRelay): void {
     const { open, host: createHost } = await relay();
     const { host, created } = await createHost();
     const alice = await open(`/v3/rooms/${created.code}`);
-    const aliceConn = await openConn(host);
+    const aliceConn = await admitNext(host, alice);
     let release!: () => void;
     const stalling = stall(alice, new Promise<void>((resolve) => { release = resolve; }));
     // 24 MiB: well past anything loopback socket buffers absorb, and well under the host's 96 MiB burst allowance.
@@ -851,7 +1029,7 @@ export function relayConformance(start: StartRelay): void {
     const readers: Array<{ reader: Peer; conn: number }> = [];
     for (let index = 0; index < 3; index += 1) {
       const reader = await open(`/v3/rooms/${created.code}`);
-      readers.push({ reader, conn: await openConn(host) });
+      readers.push({ reader, conn: await admitNext(host, reader) });
     }
     let release!: () => void;
     const over = new Promise<void>((resolve) => { release = resolve; });
@@ -872,12 +1050,9 @@ export function relayConformance(start: StartRelay): void {
     // The room carries on: a participant who joins now gets the next broadcast.
     expect(host.socket.readyState).toBe(WebSocket.OPEN);
     const late = await open(`/v3/rooms/${created.code}`);
-    await openConn(host);
+    await admitNext(host, late);
     host.socket.send(encodePipeData(pipeOp.broadcast, 0, bytes(3)));
-    // A busy machine's relay may still be passing on the end of the burst, which comes first.
-    let next = await late.binary();
-    while (next.byteLength === size) next = await late.binary();
-    expect(next).toEqual(bytes(3));
+    expect(await late.binary()).toEqual(bytes(3));
   });
 
   it("closes a host that falls far behind its participants, and keeps the room for it to resume", { timeout: 60_000 }, async () => {
@@ -891,7 +1066,7 @@ export function relayConformance(start: StartRelay): void {
     const participants: Array<{ participant: Peer; conn: number }> = [];
     for (let index = 0; index < 16; index += 1) {
       const participant = await open(`/v3/rooms/${created.code}`);
-      participants.push({ participant, conn: await openConn(host) });
+      participants.push({ participant, conn: await admitNext(host, participant) });
     }
     let release!: () => void;
     const stalling = stall(host, new Promise<void>((resolve) => { release = resolve; }));
@@ -947,7 +1122,7 @@ export function relayConformance(start: StartRelay): void {
         }
       };
       const alice = await open(`/v3/rooms/${created.code}`);
-      const aliceConn = await openConn(host);
+      const aliceConn = await admitNext(host, alice);
       let release!: () => void;
       const stalling = stall(alice, new Promise<void>((resolve) => { release = resolve; }));
       const size = 170 * 1024;
@@ -984,7 +1159,7 @@ export function relayConformance(start: StartRelay): void {
     const { open, host: createHost } = await relay();
     const { host, created } = await createHost();
     const alice = await open(`/v3/rooms/${created.code}`);
-    const aliceConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+    const aliceConn = await admitNext(host, alice);
 
     alice.socket.send(new Uint8Array(maxSealedPayloadBytes).fill(1));
     const largest = decodePipeData(await host.binary());

@@ -20,7 +20,8 @@ const cases: Array<[string, TrustProxy, IncomingHttpHeaders, string | undefined,
   ["legacy: garbage header is still used", legacy, { "x-forwarded-for": "evil" }, socketAddress, { ip: "evil", from: "x-forwarded-for", note: "untrusted-header" }],
   ["legacy: no socket address", legacy, {}, undefined, { ip: "unknown", from: "socket" }],
   // none
-  ["none: ignores both headers", none, { "cf-connecting-ip": "198.51.100.1", "x-forwarded-for": "203.0.113.9" }, socketAddress, { ip: socketAddress, from: "socket" }],
+  ["none: ignores both headers, and says so", none, { "cf-connecting-ip": "198.51.100.1", "x-forwarded-for": "203.0.113.9" }, socketAddress, { ip: socketAddress, from: "socket", note: "ignored-header" }],
+  ["none: no headers", none, {}, socketAddress, { ip: socketAddress, from: "socket" }],
   ["none: IPv4-mapped socket address", none, {}, "::ffff:1.2.3.4", { ip: "1.2.3.4", from: "socket" }],
   // cloudflare
   ["cloudflare: uses CF and ignores XFF", cloudflare, { "cf-connecting-ip": "198.51.100.1", "x-forwarded-for": "203.0.113.9" }, socketAddress, { ip: "198.51.100.1", from: "cf-connecting-ip" }],
@@ -55,8 +56,8 @@ describe("resolveClientIp", () => {
 
 describe("parseTrustProxy", () => {
   it.each([
-    [undefined, { kind: "legacy" }],
-    ["", { kind: "legacy" }],
+    [undefined, { kind: "none" }],
+    ["", { kind: "none" }],
     ["legacy", { kind: "legacy" }],
     [" Legacy ", { kind: "legacy" }],
     ["none", { kind: "none" }],

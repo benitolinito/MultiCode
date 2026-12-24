@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeCode, closeDisposition, encodePipeData, maxPipeFrameBytes, pipeOp, type RelayControl } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { Peer } from "../../../packages/relay/src/conformance.js";
+import { Peer, admit } from "../../../packages/relay/src/conformance.js";
 import { expectWorkersServing, startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
 
 /**
@@ -23,6 +23,7 @@ import { expectWorkersServing, startWorker, type TestWorker } from "../../../pac
  */
 const participantCount = 24;
 type Created = Extract<RelayControl, { t: "created" }>;
+type Opened = Extract<RelayControl, { t: "open" }>;
 type Resumed = Extract<RelayControl, { t: "resumed" }>;
 const clearing = "The relay is still clearing this room's old connections";
 
@@ -84,8 +85,9 @@ describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }
     const { open, host, created, tryResume } = await start(participantCount);
     const participants: Peer[] = [];
     for (let index = 0; index < participantCount; index += 1) {
-      participants.push(await open(`/v3/rooms/${created.code}`));
-      await host.control("open");
+      const participant = await open(`/v3/rooms/${created.code}`);
+      participants.push(participant);
+      await admit(host, participant, (await host.control<Opened>("open")).conn);
     }
 
     // A host whose network died while the room was full: its own old connection's backlog does not keep it out.
@@ -120,9 +122,10 @@ describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }
   it("refuses a participant as busy, which it retries, while only a closed reader's backlog fills the room", async () => {
     const { open, host, created } = await start(2);
     const alice = await open(`/v3/rooms/${created.code}`);
-    await host.control("open");
+    await admit(host, alice, (await host.control<Opened>("open")).conn);
     const reader = await open(`/v3/rooms/${created.code}`);
-    const readerConn = (await host.control<Extract<RelayControl, { t: "open" }>>("open")).conn;
+    const readerConn = (await host.control<Opened>("open")).conn;
+    await admit(host, reader, readerConn);
     const read = stall(reader);
     const size = 170 * 1024;
     for (let sent = 0; sent < 24 * 1024 * 1024; sent += size) host.socket.send(encodePipeData(pipeOp.direct, readerConn, randomBytes(size)));
@@ -141,6 +144,7 @@ describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }
     // told apart by the host's `open`, not by a wait: `ws` reports a refusal's close only once the relay ends TCP or
     // `closeTimeout` (1 s) passes, so a 1 s timer took some refusals for joins and carol then joined unrefused.
     read();
+    let last: Peer | undefined;
     await expect.poll(async () => {
       // Listen before connecting: the room tells the host while it accepts the connection.
       let onMessage: ((data: WebSocket.RawData, isBinary: boolean) => void) | undefined;
@@ -149,12 +153,13 @@ describe("Cloudflare Worker relay with stalled connections", { timeout: 90_000 }
         host.socket.on("message", onMessage);
       });
       try {
-        const peer = await open(`/v3/rooms/${created.code}`);
+        const peer = last = await open(`/v3/rooms/${created.code}`);
         return await Promise.race([peer.closed.then(() => "refused"), opened]);
       } finally {
         if (onMessage) host.socket.off("message", onMessage);
       }
     }, { timeout: 20_000, interval: 500 }).toBe("joined");
+    await admit(host, last as Peer, (await host.control<Opened>("open")).conn);
     const carol = await open(`/v3/rooms/${created.code}`);
     expect(await carol.control("error")).toMatchObject({ message: "Room participant limit of 2 reached", fatal: true, code: closeCode.full });
     expect((await carol.closed).code).toBe(closeCode.full);

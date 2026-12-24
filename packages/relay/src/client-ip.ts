@@ -2,11 +2,12 @@ import type { IncomingHttpHeaders } from "node:http";
 import { isIP } from "node:net";
 
 /**
- * How the Node relay finds a client's address for the per-IP room limit.
+ * How the Node relay finds a client's address for its per-network limits.
  *
- * - `legacy` (the default): trust a client-sent `CF-Connecting-IP`, then the leftmost
- *   `X-Forwarded-For` entry. Any client can fake these; kept so existing relays behave as before.
- * - `none`: the socket address only.
+ * - `none` (the default): the socket address only. Behind a proxy that is the proxy's, so all its
+ *   clients count as one network; the relay warns when a forwarding header shows there may be one.
+ * - `legacy` (the default up to 0.7.12): trust a client-sent `CF-Connecting-IP`, then the leftmost
+ *   `X-Forwarded-For` entry. Any client can fake these.
  * - `cloudflare`: `CF-Connecting-IP`, for a relay reachable only through Cloudflare or cloudflared.
  * - `hops`: the entry `hops` places from the right of `X-Forwarded-For`, which the trusted proxies appended.
  */
@@ -15,15 +16,15 @@ export type TrustProxy = { kind: "legacy" } | { kind: "none" } | { kind: "cloudf
 export interface ClientIp {
   ip: string;
   from: "socket" | "cf-connecting-ip" | "x-forwarded-for";
-  note?: "untrusted-header" | "missing-hop" | "invalid-header";
+  note?: "untrusted-header" | "ignored-header" | "missing-hop" | "invalid-header";
 }
 
 const maxHops = 10;
 
 export function parseTrustProxy(value: string | undefined): TrustProxy {
   const mode = (value ?? "").trim().toLowerCase();
-  if (mode === "" || mode === "legacy") return { kind: "legacy" };
-  if (mode === "none" || mode === "0") return { kind: "none" };
+  if (mode === "" || mode === "none" || mode === "0") return { kind: "none" };
+  if (mode === "legacy") return { kind: "legacy" };
   if (mode === "cloudflare") return { kind: "cloudflare" };
   if (/^\d+$/.test(mode)) {
     const hops = Number(mode);
@@ -71,7 +72,7 @@ export function resolveClientIp(headers: IncomingHttpHeaders, socketAddress: str
       return { ip, from: fromCloudflare ? "cf-connecting-ip" : "x-forwarded-for", note: "untrusted-header" };
     }
     case "none":
-      return socket();
+      return socket(cloudflare !== undefined || forwarded !== undefined ? "ignored-header" : undefined);
     case "cloudflare": {
       const value = headerValue(cloudflare);
       if (value === undefined) return socket();

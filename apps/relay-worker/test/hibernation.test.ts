@@ -1,7 +1,7 @@
 import { closeCode, decodePipeData, encodePipeData, maxPipeFrameBytes, pipeOp, type RelayControl } from "@multicode/protocol";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { Peer } from "../../../packages/relay/src/conformance.js";
+import { Peer, admit } from "../../../packages/relay/src/conformance.js";
 import { expectWorkersServing, startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
 
 /**
@@ -53,12 +53,13 @@ describe("Cloudflare Worker relay after hibernation", { timeout: 45_000 }, () =>
     const created = await host.control<Created>("created");
     const alice = await open(`/v3/rooms/${created.code}`);
     const aliceConn = await openConn(host);
+    await admit(host, alice, aliceConn);
     alice.socket.send(bytes(1));
     expect(decodePipeData(await host.binary())).toEqual({ op: pipeOp.direct, conn: aliceConn, payload: bytes(1) });
 
     await new Promise((resolve) => setTimeout(resolve, idleMs));
 
-    // The host's and the participant's roles come back from their attachments.
+    // The host's and the participant's roles come back from their attachments, and that the host admitted it.
     alice.socket.send(bytes(2));
     expect(decodePipeData(await host.binary())).toEqual({ op: pipeOp.direct, conn: aliceConn, payload: bytes(2) });
     host.socket.send(encodePipeData(pipeOp.direct, aliceConn, bytes(3)));
@@ -68,6 +69,7 @@ describe("Cloudflare Worker relay after hibernation", { timeout: 45_000 }, () =>
     const bob = await open(`/v3/rooms/${created.code}`);
     const bobConn = await openConn(host);
     expect(bobConn).toBe(aliceConn + 1);
+    await admit(host, bob, bobConn);
     host.socket.send(encodePipeData(pipeOp.broadcast, 0, bytes(4)));
     expect(await alice.binary()).toEqual(bytes(4));
     expect(await bob.binary()).toEqual(bytes(4));

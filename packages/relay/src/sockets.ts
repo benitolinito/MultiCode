@@ -19,6 +19,65 @@ export function deliver(socket: WebSocket, data: Uint8Array | string, maxBuffere
   socket.send(data);
 }
 
+/** What `BacklogBound` needs of a socket. */
+type Backlogged = Pick<WebSocket, "bufferedAmount" | "terminate" | "once">;
+
+/** Bytes queued between two sums of everything held, which is how far past its bound a relay can go. */
+const backlogCheckBytes = 1024 * 1024;
+
+/**
+ * Bounds what one relay process holds for all its connections together: each may be `relayMaxBufferedBytes` behind, so
+ * enough rooms full of readers that have stopped would otherwise use up its memory and end every room on it. Past
+ * `maxBytes` it drops the connection furthest behind on the network whose rooms hold the most, at once (a close would
+ * wait behind the backlog), and its client reconnects. Below that it does nothing.
+ */
+export class BacklogBound {
+  /** Connections with something still queued, and the network their room counts against. */
+  private readonly behind = new Map<Backlogged, string>();
+  private readonly watched = new WeakSet<Backlogged>();
+  private uncheckedBytes = 0;
+
+  constructor(private readonly maxBytes: number, private readonly onDrop: (heldBytes: number) => void = () => undefined) {}
+
+  /** Call after sending `bytes` to a connection of a room of `network`. */
+  sent(socket: Backlogged, network: string, bytes: number): void {
+    if (socket.bufferedAmount === 0) return;
+    if (!this.watched.has(socket)) {
+      this.watched.add(socket);
+      socket.once("close", () => this.behind.delete(socket));
+    }
+    this.behind.set(socket, network);
+    this.uncheckedBytes += bytes;
+    if (this.uncheckedBytes < backlogCheckBytes) return;
+    this.uncheckedBytes = 0;
+    this.enforce();
+  }
+
+  private enforce(): void {
+    let total = 0;
+    const networks = new Map<string, { bytes: number; sockets: Array<{ socket: Backlogged; bytes: number }> }>();
+    for (const [socket, network] of this.behind) {
+      const bytes = socket.bufferedAmount;
+      if (bytes === 0) { this.behind.delete(socket); continue; }
+      total += bytes;
+      const held = networks.get(network) ?? { bytes: 0, sockets: [] };
+      held.bytes += bytes;
+      held.sockets.push({ socket, bytes });
+      networks.set(network, held);
+    }
+    while (total > this.maxBytes) {
+      const most = [...networks.values()].reduce((a, b) => (b.bytes > a.bytes ? b : a));
+      const furthest = most.sockets.reduce((a, b) => (b.bytes > a.bytes ? b : a));
+      this.onDrop(total);
+      this.behind.delete(furthest.socket);
+      furthest.socket.terminate();
+      most.sockets.splice(most.sockets.indexOf(furthest), 1);
+      most.bytes -= furthest.bytes;
+      total -= furthest.bytes;
+    }
+  }
+}
+
 export function control(socket: WebSocket, message: RelayControl | ParticipantControl): void {
   deliver(socket, JSON.stringify(message));
 }

@@ -29,6 +29,21 @@ export class TokenBucket {
   }
 }
 
+/** A bucket for each key (a client's network, say), for at most `maxKeys` of them: the least recently used is forgotten first. */
+export class KeyedBuckets {
+  private readonly buckets = new Map<string, TokenBucket>();
+
+  constructor(private readonly options: TokenBucketOptions, private readonly maxKeys = 1_024) {}
+
+  take(key: string, cost = 1): TokenBucketResult {
+    const bucket = this.buckets.get(key) ?? new TokenBucket(this.options);
+    this.buckets.delete(key);
+    this.buckets.set(key, bucket);
+    if (this.buckets.size > this.maxKeys) this.buckets.delete(this.buckets.keys().next().value as string);
+    return bucket.take(cost);
+  }
+}
+
 /**
  * Per-connection budgets. Relays enforce these and clients must pace below
  * them; lowering one in a deployed relay disconnects existing clients, so
@@ -42,6 +57,12 @@ export const relayLimits: Readonly<Record<"participantFrames" | "participantByte
   // at once after a stall. Kept apart from its data, since hosts pace only that and a relay parses every text message.
   hostTextBytes: Object.freeze({ capacity: 8 * 1024 * 1024, refillPerSecond: 512 * 1024 }),
 });
+
+/**
+ * How often one network may connect to one room as a participant, kept by the room across those connections. Well above
+ * a whole room behind one address reconnecting twice at once; without it each new connection would bring new budgets.
+ */
+export const roomJoinLimit: Readonly<TokenBucketOptions> = Object.freeze({ capacity: 64, refillPerSecond: 2 });
 
 /** Defaults a relay operator may override. `maxParticipantsPerRoom` does not count the host. */
 export const relayDefaults: Readonly<Record<"maxRooms" | "maxRoomsPerIp" | "maxParticipantsPerRoom" | "hostResumeWindowMs", number>> = Object.freeze({ maxRooms: 100, maxRoomsPerIp: 5, maxParticipantsPerRoom: 32, hostResumeWindowMs: 10 * 60_000 });
@@ -89,3 +110,15 @@ export function networkKey(address: string): string {
   }
   return `${hextets.slice(0, 4).map((hextet) => hextet.toString(16)).join(":")}::/64`;
 }
+
+/**
+ * The wider network a `networkKey` belongs to: an IPv6 /64's /48, which one customer often holds whole. Anything else is
+ * its own. Many customers can share a /48 too, so it only gets limits looser than a single network's.
+ */
+export function networkGroup(network: string): string {
+  const prefix = /^([0-9a-f]+:[0-9a-f]+:[0-9a-f]+):[0-9a-f]+::\/64$/.exec(network)?.[1];
+  return prefix ? `${prefix}::/48` : network;
+}
+
+/** How many networks' worth of rooms one wider network (`networkGroup`) may have open. */
+export const networkGroupShare = 4;

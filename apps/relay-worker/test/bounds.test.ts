@@ -1,0 +1,75 @@
+import { closeCode, maxPipeFrameBytes, type RelayControl } from "@multicode/protocol";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { Peer } from "../../../packages/relay/src/conformance.js";
+import { expectWorkersServing, startWorker, type TestWorker } from "../../../packages/e2e/src/harness/worker.js";
+
+/** Bounds only the Worker needs: the Node relay ends a socket itself, and counts rooms it holds rather than claims on them. */
+type Created = Extract<RelayControl, { t: "created" }>;
+
+describe("Cloudflare Worker relay bounds", { timeout: 90_000 }, () => {
+  const workers: TestWorker[] = [];
+  const peers: Peer[] = [];
+  afterEach(async () => { await expectWorkersServing(workers); }, 30_000);
+  afterAll(async () => {
+    for (const peer of peers) peer.socket.terminate();
+    await Promise.all(workers.map((worker) => worker.stop()));
+  }, 30_000);
+
+  const open = async (worker: TestWorker, path: string, from = "192.0.2.1") => {
+    // closeTimeout: see conformance.ts; local workerd ends a closed socket's TCP connection late.
+    const socket = new WebSocket(`${worker.base}${path}`, { maxPayload: maxPipeFrameBytes, closeTimeout: 1_000, headers: { "cf-connecting-ip": from } } as WebSocket.ClientOptions);
+    const peer = new Peer(socket);
+    peers.push(peer);
+    await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+    return peer;
+  };
+
+  it("takes no more connections from a network that leaves many of its closed ones unanswered", async () => {
+    const worker = await startWorker();
+    workers.push(worker);
+    const host = await open(worker, "/v3/host");
+    host.send({ t: "create" });
+    const { code, resumeToken } = await host.control<Created>("created");
+    // Each is refused, and reads nothing, so it never answers the close: the runtime keeps it attached to the room.
+    const idle: Peer[] = [];
+    for (let index = 0; index < 128; index += 1) {
+      const peer = await open(worker, `/v3/host?room=${code}`, "198.51.100.1");
+      (peer.socket as unknown as { _socket: import("node:net").Socket })._socket.pause();
+      peer.send({ t: "resume", code, resumeToken: "wrong" });
+      idle.push(peer);
+    }
+    const busy = { code: closeCode.busy, reason: "The relay is still clearing this room's old connections" };
+    expect(await (await open(worker, `/v3/host?room=${code}`, "198.51.100.1")).closed).toEqual(busy);
+    expect(await (await open(worker, `/v3/rooms/${code}`, "198.51.100.1")).closed).toEqual(busy);
+    // Another network's are let in, and the host's own connection was never disturbed.
+    await open(worker, `/v3/rooms/${code}`, "203.0.113.1");
+    await host.control("open");
+    const back = await open(worker, `/v3/host?room=${code}`, "203.0.113.2");
+    back.send({ t: "resume", code, resumeToken });
+    expect((await back.control<Extract<RelayControl, { t: "resumed" }>>("resumed")).conns).toHaveLength(1);
+
+    for (const peer of idle) peer.socket.terminate();
+    await expect.poll(async () => {
+      const peer = await open(worker, `/v3/rooms/${code}`, "198.51.100.1");
+      return await Promise.race([peer.closed.then(() => "refused"), back.control("open").then(() => "joined")]);
+    }, { timeout: 20_000, interval: 500 }).toBe("joined");
+  });
+
+  it("goes on counting an open room against its network, however old its claim", async () => {
+    const roomClaimMs = 2_000;
+    const worker = await startWorker({ maxRoomsPerIp: 1, roomClaimMs });
+    workers.push(worker);
+    const create = async () => {
+      const peer = await open(worker, "/v3/host");
+      peer.send({ t: "create" });
+      return { peer, reply: await peer.next<{ t: string; message?: string }>((value) => "text" in value) };
+    };
+    const { peer: host, reply } = await create();
+    expect(reply.t).toBe("created");
+    await new Promise((resolve) => setTimeout(resolve, roomClaimMs * 2.5));
+    expect((await create()).reply).toMatchObject({ t: "error", message: "This network already has 1 open rooms" });
+    host.socket.close(1000, "Test finished");
+    await expect.poll(async () => (await create()).reply.t, { timeout: 10_000, interval: 250 }).toBe("created");
+  });
+});
