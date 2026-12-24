@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { lstat, readdir, realpath, rename } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open, readdir, realpath, rename } from "node:fs/promises";
 import path from "node:path";
 import type { CodexSandboxCause } from "./policy.js";
 
@@ -81,12 +82,45 @@ export const nestedQuarantinedWarning = (moves: ReadonlyArray<readonly [from: st
 /** What MultiCode adds to a name it renames: random, so a command can't make the rename fail by taking the name first. */
 const quarantineSuffix = () => `.multicode-quarantined-${randomBytes(4).toString("hex")}`;
 
+const sameEntry = (left: BigIntStats | undefined, right: BigIntStats | undefined) => left !== undefined && right !== undefined && left.dev === right.dev && left.ino === right.ino;
+
+/**
+ * Renames `name` to `to` in `folder`, a real path in the workspace, and says whether it did. A command still running
+ * can swap a folder on the way for a link to one outside the workspace at any moment, and nothing out there may be
+ * renamed. On Linux the rename goes through the opened folder, wherever its path leads by then. Elsewhere Node can only
+ * rename by path, so one that turns out to have been elsewhere is taken back; a command that swaps the folder just for
+ * the rename and back again could still have a `.git` or `HEAD` it can name renamed.
+ */
+async function renameIn(folder: string, name: string, to: string): Promise<boolean> {
+  if (process.platform === "linux") {
+    const handle = await open(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(() => undefined);
+    if (!handle) return false;
+    try {
+      const opened = `/proc/self/fd/${handle.fd}`;
+      if (await realpath(opened) !== folder) return false;
+      await rename(`${opened}/${name}`, `${opened}/${to}`);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+  }
+  const from = path.join(folder, name), renamed = path.join(folder, to);
+  const entry = (file: string) => lstat(file, { bigint: true }).catch(() => undefined);
+  const before = await entry(from);
+  if (!before || await realpath(folder).catch(() => undefined) !== folder) return false;
+  try { await rename(from, renamed); } catch { return false; }
+  if (sameEntry(before, await entry(renamed)) && await realpath(folder).catch(() => undefined) === folder) return true;
+  await rename(renamed, from).catch(() => undefined);
+  return false;
+}
+
 /**
  * Renames the `HEAD` of a folder git takes for a repository's own directory (isGitDirectory in workspace-scan.ts), the one
  * entry git can't do without, so that git, and VS Code through it, no longer take the folder for a repository and
  * what its config names never runs. Returns the workspace-relative renames (none when the HEAD is already gone), or
- * undefined when one failed or the folder is no longer where the walk saw it: a command still running could have
- * swapped a folder on the way for a symlink since, and a HEAD outside the workspace must never be renamed instead.
+ * undefined when one failed or the folder is no longer where the walk saw it (renameIn).
  */
 export async function quarantineHead(workspace: string, folder: string): Promise<Array<[from: string, to: string]> | undefined> {
   if (await realpath(folder).catch(() => undefined) !== folder) return undefined;
@@ -95,10 +129,9 @@ export async function quarantineHead(workspace: string, folder: string): Promise
   if (!heads) return undefined;
   const moves: Array<[from: string, to: string]> = [];
   for (const head of heads) {
-    const from = path.join(folder, head);
-    const to = `${from}${quarantineSuffix()}`;
-    try { await rename(from, to); } catch { return undefined; }
-    moves.push([path.relative(workspace, from), path.relative(workspace, to)]);
+    const to = `${head}${quarantineSuffix()}`;
+    if (!await renameIn(folder, head, to)) return undefined;
+    moves.push([path.relative(workspace, path.join(folder, head)), path.relative(workspace, path.join(folder, to))]);
   }
   return moves;
 }
@@ -113,15 +146,9 @@ export async function quarantineHead(workspace: string, folder: string): Promise
 export async function quarantineArrival(workspace: string, file: string): Promise<string | undefined> {
   const target = path.join(workspace, file);
   const folder = path.dirname(target);
-  // The walk follows no symlinks, but a command still running could have swapped a folder on the way for one since:
-  // rename only where the path still leads, so a `.git` outside the workspace is never renamed instead.
   if (await realpath(folder).catch(() => undefined) !== folder) return undefined;
   const renamed = `${target}${quarantineSuffix()}`;
-  try {
-    await rename(target, renamed);
-  } catch {
-    return undefined;
-  }
+  if (!await renameIn(folder, path.basename(target), path.basename(renamed))) return undefined;
   // Under its new name a `.git` folder is still a repository to git run inside it, as VS Code does in a folder it scans
   // deeper than its default, so its HEAD is renamed too. Should that fail, the next walk finds it as a repository.
   if ((await lstat(renamed).catch(() => undefined))?.isDirectory()) await quarantineHead(workspace, renamed);
