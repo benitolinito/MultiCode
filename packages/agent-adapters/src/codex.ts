@@ -1307,9 +1307,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
     });
   }
 
+  /** Whether sub-agents Codex started in this room turn are still working. One of an earlier turn, which was stopped, doesn't count. */
+  private hasSubagents(roomTurnId: string): boolean {
+    return [...this.childTurns.values()].some((child) => child.roomTurnId === roomTurnId);
+  }
+
   /** Ends the room's turn, once the sub-agents Codex started in it are done too. */
   private endRoomTurn(completion: TurnCompleted): void {
-    if (!this.childTurns.size || completion.status === "process-exited" || this.stoppedTurnId === completion.turnId) {
+    if (!this.hasSubagents(completion.turnId) || completion.status === "process-exited" || this.stoppedTurnId === completion.turnId) {
       this.eventQueue.push(completion);
       return;
     }
@@ -1741,7 +1746,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.childTurns.delete(id);
       void this.checkNestedArrivals(roomTurnId);
     }
-    if (this.finishing && !this.childTurns.size) {
+    if (this.finishing && !this.hasSubagents(this.finishing.turnId)) {
       const completion = this.finishing;
       this.finishing = undefined;
       this.eventQueue.push(completion);

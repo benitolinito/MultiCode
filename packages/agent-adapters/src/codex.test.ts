@@ -3521,6 +3521,23 @@ describe("Codex turns that overlap", () => {
     await second.adapter.stop();
   });
 
+  it("doesn't hold a turn open for a sub-agent of an earlier one that was stopped and never reported its end", async () => {
+    const { fake, adapter, events, turn } = await running();
+    const stopping = adapter.interrupt();
+    await reply(fake);
+    await stopping;
+    turn("turn/completed", "thr_1", "turn_1", "interrupted");
+    await fake.flush();
+    const sending = adapter.sendPrompt({ promptId: "prompt_2", text: "Next" });
+    await reply(fake, "turn_2");
+    await sending;
+    turn("turn/started", "thr_1", "turn_2");
+    turn("turn/completed", "thr_1", "turn_2", "completed");
+    await fake.flush();
+    expect(events.filter((event) => event.type === "turn.completed").map((event) => event.turnId)).toEqual(["turn_1", "turn_2"]);
+    await adapter.stop();
+  });
+
   it("gives Codex a message sent while only its sub-agents work, in the same room turn", async () => {
     const { fake, adapter, events, turn } = await running();
     turn("turn/completed", "thr_1", "turn_1", "completed");
