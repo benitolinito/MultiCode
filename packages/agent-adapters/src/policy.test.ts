@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { codexRoomProfile, nestedExceptGlobs, tomlString } from "./codex-profile.js";
-import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, credentialPathNames, maxSandboxAllowedDomains, parseSandboxDomain, parseSandboxDomains, relocatedCredentialPaths, resolveRealTarget, sandboxDomainWarnings } from "./policy.js";
+import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, credentialPathNames, maxSandboxAllowedDomains, openedTarget, parseSandboxDomain, parseSandboxDomains, relocatedCredentialPaths, resolveRealTarget, sandboxDomainWarnings } from "./policy.js";
 import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
 
@@ -1103,6 +1103,29 @@ describe("sandboxDomainWarnings", () => {
 
   it("says nothing for exact hosts or one site's subdomains", () => {
     expect(sandboxDomainWarnings(["github.io", "example.github.io", "*.example.github.io", "*.example.com", "*.cloudflare.com", "*.my-bucket.s3.amazonaws.com", "*.example.blogspot.de", "*.s3.example.com"])).toEqual([]);
+  });
+});
+
+describe("openedTarget", () => {
+  it("knows an opened file from one put in its place, or reached through a link made since", async () => {
+    const { workspace } = await fixture();
+    const folder = path.join(workspace, "docs"), file = path.join(folder, "a.md");
+    await mkdir(folder);
+    await writeFile(file, "a\n");
+    const handle = await open(file);
+    try {
+      expect(await openedTarget(handle, file)).toBe(true);
+      await rename(file, `${file}.old`);
+      await writeFile(file, "b\n");
+      expect(await openedTarget(handle, file)).toBe(false);
+      // The same file, but through a link to its folder: not where the policy judged it to be.
+      await rm(file);
+      await rename(`${file}.old`, file);
+    } finally { await handle.close(); }
+    await rename(folder, path.join(workspace, "moved"));
+    await symlink(path.join(workspace, "moved"), folder, "junction");
+    const linked = await open(file);
+    try { expect(await openedTarget(linked, file)).toBe(false); } finally { await linked.close(); }
   });
 });
 

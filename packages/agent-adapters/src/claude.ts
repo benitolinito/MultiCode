@@ -42,7 +42,7 @@ import type {
 import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
-import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, openedTarget, type PolicyVerdict } from "./policy.js";
+import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, openedTarget, type PolicyVerdict, resolveRealTarget } from "./policy.js";
 import { type LinuxSandboxProblem, executableOnPath, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
 import { mcpToolServer } from "./mcp-servers.js";
@@ -338,7 +338,7 @@ async function projectInstructions(cwd: string, policy: AgentPolicy): Promise<st
     // further than the limit, so none of them can hold the room's start or put a file the room was never asked about
     // into the room's instructions. Files in a git directory are left out as a precaution too, though the policy
     // lets Claude, and sandboxed Codex, read most of them.
-    const target = await realpath(path.join(cwd, "CLAUDE.md"));
+    const target = await resolveRealTarget(path.join(cwd, "CLAUDE.md"), { trusted: cwd });
     const relative = path.relative(cwd, target);
     if ((await policy.evaluate({ operation: "read", path: target })).decision !== "allow") return undefined;
     if (isGitMetadataPath(relative) || policy.gitDirectoryPaths().some((directory) => policy.isWithin(directory, target))) return undefined;

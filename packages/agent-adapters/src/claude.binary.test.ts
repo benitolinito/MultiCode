@@ -6,7 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { query as sdkQuery, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -561,6 +561,49 @@ async function planSentBackWithFeedback(binary: BinaryInfo): Promise<void> {
   }
 }
 
+/**
+ * Searches run unasked, so they must leave out what a read asks about whatever filter they come with, and start where a
+ * `cd` in an earlier command left Claude Code.
+ */
+async function searchesLeaveSecretsOut(binary: BinaryInfo): Promise<void> {
+  const call = (name: string, input: Record<string, unknown>) => ({ content: [{ type: "tool_use" as const, name, input }] });
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-outside-")));
+  cleanups.push(() => rm(outside, { recursive: true, force: true }));
+  await writeFile(path.join(outside, "OUTSIDE-NAME.txt"), "x\n");
+  const server = await fakeServer({ anthropic: [
+    call("Grep", { pattern: "MARKER", output_mode: "content" }),
+    call("Grep", { pattern: "MARKER", glob: "**/*", output_mode: "content" }),
+    call("Glob", { pattern: `${outside.split(path.sep).join("/")}/*` }),
+    call("Bash", { command: "cd src" }),
+    call("Grep", { pattern: "MARKER", glob: "*", output_mode: "content" }),
+    call("Grep", { pattern: "MARKER", path: "../.git", output_mode: "content" }),
+    call("Read", { file_path: "../.env" }),
+    { content: [{ type: "text", text: "done" }] },
+  ] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  await mkdir(path.join(workspace.cwd, "src"));
+  await writeFile(path.join(workspace.cwd, "src", "a.txt"), "MARKER plain\n");
+  for (const file of [".env", ".ENV.local", ".npmrc", "src/server.key", "src/.netrc"]) await writeFile(path.join(workspace.cwd, file), "MARKER-SECRET\n");
+  await appendFile(path.join(workspace.cwd, ".git", "config"), "# MARKER-SECRET\n");
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable });
+  cleanups.push(agent.cleanup);
+  await agent.adapter.start({ cwd: workspace.cwd });
+  const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+  const approval = (toolName: string) => agent.events.waitFor("approval.requested", (event) => event.request?.toolName === toolName);
+  const command = await approval("Bash");
+  await agent.adapter.resolveApproval(command.requestId, "accept");
+  for (const toolName of ["Grep", "Read"]) await agent.adapter.resolveApproval((await approval(toolName)).requestId, "decline");
+  await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+  const seen = JSON.stringify(server.anthropic.mainRequests().at(-1));
+  expect(await realpath(command.request?.cwd ?? ""), server.describeTraffic()).toBe(await realpath(workspace.cwd));
+  const calls = agent.events.all.flatMap((event) => event.type === "tool.completed" ? [[event.toolName, event.status]] : []);
+  expect(calls.filter(([name]) => name !== "Bash"), server.describeTraffic()).toEqual([["Grep", "completed"], ["Grep", "completed"], ["Glob", "failed"], ["Grep", "completed"], ["Grep", "failed"], ["Read", "failed"]]);
+  expect(seen.match(/MARKER plain/g), server.describeTraffic()).toHaveLength(3);
+  expect(seen).not.toContain("MARKER-SECRET");
+  expect(seen).not.toContain("OUTSIDE-NAME");
+}
+
 function isolationChecks(binary: () => BinaryInfo): void {
   for (const mode of ["ask", "auto-edit", "plan"] as const) {
     it(`asks the room about read-only shell commands in ${mode} mode`, () => shellCommandsAskTheRoom(binary(), mode, false), timeout);
@@ -593,6 +636,7 @@ describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?
   it("answers a plain prompt", () => plainReply(floor!), timeout);
   it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(floor!), timeout);
   it("refuses a path outside the workspace with a space before it", () => trimmedPathsStayInside(floor!), timeout);
+  it("leaves secrets out of its searches, from whatever folder it is in", () => searchesLeaveSecretsOut(floor!), timeout);
   it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(floor!), timeout);
   it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(floor!, "steer"), timeout);
   it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(floor!, "stop"), timeout);
@@ -605,6 +649,7 @@ describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.versio
   it("answers a plain prompt", () => plainReply(latest!), timeout);
   it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(latest!), timeout);
   it("refuses a path outside the workspace with a space before it", () => trimmedPathsStayInside(latest!), timeout);
+  it("leaves secrets out of its searches, from whatever folder it is in", () => searchesLeaveSecretsOut(latest!), timeout);
   it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(latest!), timeout);
   it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(latest!, "steer"), timeout);
   it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(latest!, "stop"), timeout);

@@ -29,6 +29,7 @@ I rejected extending isSensitiveWorkspacePath itself (for example to .npmrc). pr
   - `.claude/`, `.codex/`, `.agents/`, `.vscode/`, `.idea/`, `.devcontainer/`, `.husky/` and `.multicode/` at any depth
   - `.envrc` and `.mcp.json` at any depth
   - `.gitattributes` and `.lfsconfig` at any depth. Added later: an agent-written `.gitattributes` names filters, such as Git LFS's, that the host's own git runs when it restores files, and `.lfsconfig` picks the server Git LFS downloads from.
+  - `.cursor/` and `.windsurf/` at any depth, and the agents' instructions, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `AGENTS.override.md`. Added later: later sessions follow what those say. `isWorkspaceControlPath` leaves the instructions out, since they are edited often and run nothing.
   - `.github/workflows/` at the root only
 - `isProtectedWorkspacePath(rel)`.
 - `isWorkspaceControlPath(rel)`: the protected set minus .git and .multicode.
