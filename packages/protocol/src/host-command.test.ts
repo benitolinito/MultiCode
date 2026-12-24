@@ -30,7 +30,7 @@ describe("host commands", () => {
   it("covers every command type today's hosts accept", () => {
     const covered = new Set(fixture.commands.map((entry) => entry.payload.type));
     // The v1 fixture is frozen. Commands introduced later have their own parsing tests.
-    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit", "transfer", "transfer-cancel", "share.export"]) covered.add(type);
+    for (const type of ["role", "revoke-grants", "pr-preview", "viewer-invite", "resume-queue", "spend-limit", "transfer", "transfer-cancel", "share.export", "own-window"]) covered.add(type);
     const known = hostCommandSchema.options.map((option) => option.shape.type.value);
     expect([...covered].sort()).toEqual([...known].sort());
   });
@@ -40,6 +40,12 @@ describe("host commands", () => {
       expect(parseHostCommand(command)).toEqual({ ok: true, command });
     }
     expect(parseHostCommand({ type: "spend-limit", limit: true }).ok).toBe(false);
+  });
+
+  it("parses own-window with the key a connection proves itself with, and nothing shorter", () => {
+    const command = { type: "own-window", rejoinKey: "k".repeat(43) };
+    expect(parseHostCommand(command)).toEqual({ ok: true, command });
+    for (const rejoinKey of ["", "p_7f3a", "k".repeat(44), undefined]) expect(parseHostCommand({ ...command, rejoinKey }).ok).toBe(false);
   });
 
   it("parses resume-queue, which takes nothing", () => {

@@ -73,6 +73,23 @@ describe("HostControl", () => {
     expect(commands.map((command) => command.type === "role" && command.participant)).toEqual(["p_1", "ghost", "p_2"]);
   });
 
+  it("names the host's own window by its key, and by ID to an older host only when that ID came over loopback", async () => {
+    const key = "k".repeat(43);
+    const current = await room(() => ({ granted: true }));
+    await expect(new HostControl(current.id).grantOwnWindow(key, "p_1")).resolves.toBeUndefined();
+    expect(current.commands).toEqual([{ type: "own-window", rejoinKey: key }]);
+
+    const older = await room((command) => {
+      if (command.type === "own-window") throw new Error(unsupportedHostCommand);
+      return { participant: participant("p_1", "Ada", ["reviewer"]) };
+    });
+    // Over the relay the ID is whatever the other end said it is.
+    await expect(new HostControl(older.id).grantOwnWindow(key)).resolves.toBeTypeOf("string");
+    expect(older.commands).toEqual([{ type: "own-window", rejoinKey: key }]);
+    await expect(new HostControl(older.id).grantOwnWindow(key, "p_1")).resolves.toBeUndefined();
+    expect(older.commands.at(-1)).toEqual({ type: "role", participant: "p_1", capability: "reviewer", grant: true });
+  });
+
   it("passes on the host's warning about a revoke the person can undo", async () => {
     const warning = "Grace joined with the reviewer invite and can become a reviewer again by rejoining with it.";
     const { id } = await room((command) => command.type === "role" ? { participant: participant(command.participant, "Grace", ["viewer"]), warning } : { updated: true });

@@ -10,7 +10,7 @@ import type { RoomHost } from "./room/room-host.js";
  * session subcommands, VS Code) and the slash commands typed on its stdin.
  */
 export interface HostEngine {
-  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setSpendLimit" | "setParticipantCapabilities" | "resumeQueue" | "requireShown">;
+  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setSpendLimit" | "setParticipantCapabilities" | "resumeQueue" | "requireShown" | "grantOwnWindow">;
   status(): HostStatus;
   /** Announces the stop to the room while a prompt is active, then interrupts the agent. */
   interrupt(): Promise<void>;
@@ -58,6 +58,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
       const { warning } = engine.room.setParticipantCapabilities(participant.id, participant.capabilities);
       return { participant, ...(warning ? { warning } : {}) };
     }
+    case "own-window": engine.room.grantOwnWindow(command.rejoinKey); return { granted: true };
     case "usage": return engine.room.usageReport();
     case "limit": engine.room.setPromptLimit(parsePromptLimit(command.limit)); return engine.room.usageReport();
     case "spend-limit": engine.room.setSpendLimit(parseSpendLimit(command.limit)); return engine.room.usageReport();

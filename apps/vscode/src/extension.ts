@@ -869,11 +869,13 @@ export class MultiCodeController implements vscode.Disposable {
 
   private async forgetHandoff(): Promise<void> { if (this.state.workspace) await this.handoffs.forget(this.state.workspace); }
 
-  private async grantHostReviewer(participantId: string): Promise<void> {
-    const hostControl = this.state.hostControl;
-    if (this.reviewerGrantPending || !hostControl) return;
+  /** `selfId` is only the room's word for who this window is, so it counts on the loopback connection alone (see HostControl.grantOwnWindow). */
+  private async grantHostReviewer(selfId: string): Promise<void> {
+    const { hostControl, hostConnection } = this.state, rejoinKey = this.collaboration.rejoinKey;
+    if (this.reviewerGrantPending || !hostControl || !rejoinKey) return;
     this.reviewerGrantPending = true;
-    for (const failure of (await hostControl.setRole([participantId], "reviewer", true)).failures) this.output.appendLine(`\nUnable to grant the host review controls: ${failure}`);
+    const failure = await hostControl.grantOwnWindow(rejoinKey, hostConnection?.onLoopback ? selfId : undefined);
+    if (failure) this.output.appendLine(`\nUnable to grant the host review controls: ${failure}`);
     this.reviewerGrantPending = false;
   }
 

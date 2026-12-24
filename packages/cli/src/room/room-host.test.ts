@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approvalView, closeCode, decisionDigest, hostFeature, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, relayReaderInFlightBudgetBytes, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
+import { DisplayNameError, ParticipantSession, agentStatus, roleRefusal, approvalView, closeCode, decisionDigest, hostFeature, type AgentEvent, hostOutdatedMessage, isRoomGoneClose, newRejoinIdentity, newReviewerInvite, newReviewerSecret, openFrame, rejoinPublicKey, relayReaderInFlightBudgetBytes, roomJoinUrl, sealFrame, sessionKey, type AgentConfig, type HostControl, type ParticipantHelloFields, type QueuedPrompt, type RoomClientMessage, type RoomServerMessage, type WorkspaceAction } from "@multicode/protocol";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1447,6 +1447,20 @@ describe("RoomHost over the relay and a loopback listener", () => {
     expect(await grace.closed).toEqual({ code: closeCode.catchUp, reason: "The host reconnected; catching you up" });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(ui.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("gives the host's window its role by the key its connection proved, whatever ID anyone claims", async () => {
+    const { room, join } = await setUp();
+    const own = newRejoinIdentity();
+    const ui = await join("relay", "Ada", { rejoin: own });
+    // The same name, and a different key.
+    const other = await join("relay", "Ada");
+    const [{ selfId }, { selfId: otherId }] = await Promise.all([ui.welcome, other.welcome]);
+    room.grantOwnWindow(rejoinPublicKey(own));
+    const capabilities = (id: string) => room.participants().find((participant) => participant.id === id)?.capabilities;
+    expect(capabilities(selfId)).toContain("reviewer");
+    expect(capabilities(otherId)).not.toContain("reviewer");
+    expect(() => room.grantOwnWindow(rejoinPublicKey(newRejoinIdentity()))).toThrow("This window isn't connected to the room");
   });
 
   it("never lets an admitted participant hold 'host', on any origin, whatever capabilities it is given or restored with", async () => {

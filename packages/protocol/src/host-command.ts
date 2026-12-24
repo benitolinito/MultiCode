@@ -89,6 +89,12 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("capabilities"), participantId: z.string().min(1), capabilities: z.array(z.string()) }),
   /** Grant or revoke one capability, resolved on the host by exact id, then exact name. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("role"), participant: z.string().min(1), capability: grantableCapabilitySchema, grant: z.boolean() }),
+  /**
+   * Give the host's own window the reviewer role. The window names itself by the key its connection proved when it joined
+   * (`rejoinPublicKey`), which nobody else can show: its participant id is only what the room told it. Hosts before it
+   * answer `unsupportedHostCommand`.
+   */
+  z.object({ type: z.literal("own-window"), rejoinKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
   z.object({ type: z.literal("usage") }),
   z.object({ type: z.literal("limit"), limit: z.union([z.string(), z.number(), z.null()]).exactOptional() }),
   /** The room's spending cap in dollars (see parseSpendLimit); absent or null removes it. Hosts before it answer `unsupportedHostCommand`. */
@@ -175,6 +181,7 @@ export interface HostCommandResults {
   /** `warning`: what the change did not do, such as a revoke the person can undo by rejoining with the reviewer invite. Hosts before it omit it. */
   capabilities: { updated: true; warning?: string };
   role: { participant: RoomParticipant; warning?: string };
+  "own-window": { granted: true };
   usage: UsageReport;
   limit: UsageReport;
   "spend-limit": UsageReport;

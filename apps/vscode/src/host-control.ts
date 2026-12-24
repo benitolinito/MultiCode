@@ -13,6 +13,18 @@ export class HostControl {
   }
 
   /**
+   * Makes this window a reviewer in its own room; returns what went wrong. `rejoinKey` is the key its connection proved,
+   * so no one else in the room can be named in its place. A host from before `own-window` only takes a participant id, and
+   * that comes from the room: `loopbackId` gives it when the connection never left this machine, and is otherwise absent.
+   */
+  async grantOwnWindow(rejoinKey: string, loopbackId?: string): Promise<string | undefined> {
+    try { await this.client.request({ type: "own-window", rejoinKey }); return undefined; } catch (error) {
+      if (!(error instanceof Error) || error.message !== unsupportedHostCommand || loopbackId === undefined) return describeHostControlError(error, this.ready);
+      return (await this.setRole([loopbackId], "reviewer", true)).failures[0];
+    }
+  }
+
+  /**
    * One participant at a time; returns a message for each that failed, and the host's warnings about the changes that
    * went through. The client falls back to `status` plus `capabilities` on a host without `role`.
    */

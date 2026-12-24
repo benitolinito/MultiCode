@@ -1,7 +1,7 @@
 import path from "node:path";
 import * as vscode from "vscode";
 import { RoomClient, type RoomClientFatalInfo, type RoomClientNotice, type RoomClientStatus } from "@multicode/room-client";
-import { hostingClientFeatures, newRejoinIdentity, openContent, parseInvite, productVersion, workspaceDiffSchema, type RejoinIdentity, type SealedContent } from "@multicode/protocol";
+import { hostingClientFeatures, newRejoinIdentity, openContent, parseInvite, productVersion, rejoinPublicKey, workspaceDiffSchema, type RejoinIdentity, type SealedContent } from "@multicode/protocol";
 import type {
   AgentInputAnswers,
   ApprovalDecision,
@@ -190,6 +190,9 @@ export class CollaborationBridge implements vscode.Disposable {
   get transferIdentity(): { code: string; identity: RejoinIdentity } | undefined {
     return this.hostTransfer && this.identity && this.room && !this.room.closed ? { code: this.inviteCode, identity: this.identity } : undefined;
   }
+
+  /** The key this window's connection proves itself with (`rejoinPublicKey`), or undefined when there is no connection. */
+  get rejoinKey(): string | undefined { return this.identity && this.room && !this.room.closed ? rejoinPublicKey(this.identity) : undefined; }
 
   /** A handoff message for the host (`room.transfer.*`), on this connection only. False when it isn't admitted. */
   sendTransfer(message: RoomClientMessage): boolean {

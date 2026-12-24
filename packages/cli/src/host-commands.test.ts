@@ -27,6 +27,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
       usageReport: record("usageReport", usage),
       setPromptLimit: record("setPromptLimit", undefined),
       resumeQueue: record("resumeQueue", { resumed: true }),
+      grantOwnWindow: record("grantOwnWindow", undefined),
       // Not recorded as a call: it only refuses, here any answer but one to `open`.
       requireShown: ({ digest }) => { if (digest !== undefined && digest !== open) throw new Error("isn't the one"); },
     },
@@ -177,6 +178,7 @@ describe("executeHostCommand", () => {
     [{ type: "revoke-grants" }, "revokeGrants", []],
     [{ type: "input.resolve", requestId: "q1" }, "resolveInput", ["q1", null]],
     [{ type: "capabilities", participantId: "p1", capabilities: ["viewer"] }, "setParticipantCapabilities", ["p1", ["viewer"]]],
+    [{ type: "own-window", rejoinKey: open }, "grantOwnWindow", [open]],
     [{ type: "usage" }, "usageReport", []],
     [{ type: "viewer-invite", action: "stop" }, "viewerInvite", ["stop"]],
     [{ type: "reviewer-invite" }, "reviewerInvite", [false]],

@@ -684,6 +684,13 @@ export class RoomHost {
     return {};
   }
 
+  /** Make the host's own window a reviewer: the connection admitted under `rejoinKey`, which only that window holds. */
+  grantOwnWindow(rejoinKey: string): void {
+    const own = [...this.connections.values()].find((connection): connection is Extract<Connection, { stage: "admitted" }> => connection.stage === "admitted" && connection.rejoinKey === rejoinKey);
+    if (!own) throw new Error("This window isn't connected to the room");
+    if (!own.participant.capabilities.includes("reviewer")) this.setParticipantCapabilities(own.participant.id, [...own.participant.capabilities, "reviewer"]);
+  }
+
   /**
    * Tells the host when a reviewer runs a MultiCode that can't decide, or that shows some requests incompletely. The
    * host still takes that client's decisions: refusing them would leave its prompt stuck. `repeat: false` skips a
