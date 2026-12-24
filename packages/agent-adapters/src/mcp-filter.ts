@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { readLines } from "@multicode/protocol";
 import { type JsonObject, object, string } from "./json.js";
 import { windowsLaunch } from "./windows-spawn.js";
 
@@ -115,14 +115,12 @@ export function runMcpResourceFilter(command: string, args: readonly string[], i
   const write = (stream: Writable, line: string) => { if (!stream.destroyed && stream.writable) stream.write(`${line}\n`); };
   child.stdin.on("error", () => undefined);
   io.stdout.on("error", () => undefined);
-  createInterface({ input: io.stdin, crlfDelay: Infinity })
-    .on("line", (line) => {
-      const { forward, reply } = filterClientLine(line, state);
-      if (forward !== undefined) write(child.stdin, forward);
-      if (reply !== undefined) write(io.stdout, reply);
-    })
-    .on("close", () => { child.stdin.end(); });
-  createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+  readLines(io.stdin, (line) => {
+    const { forward, reply } = filterClientLine(line, state);
+    if (forward !== undefined) write(child.stdin, forward);
+    if (reply !== undefined) write(io.stdout, reply);
+  }, () => { child.stdin.end(); });
+  readLines(child.stdout, (line) => {
     const filtered = filterServerLine(line, state);
     if (filtered !== undefined) write(io.stdout, filtered);
   });

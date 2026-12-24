@@ -5,9 +5,8 @@
  * checks this checkout and puts the room in place, saved as paused, for `multicode host --resume --resume-room-only`.
  */
 import { createPrivateKey, createPublicKey } from "node:crypto";
-import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { readTransferOffer, type HandoffReceiveInput, type HandoffReceiveOutput, type RejoinIdentity } from "@multicode/protocol";
+import { readLines, readTransferOffer, type HandoffReceiveInput, type HandoffReceiveOutput, type RejoinIdentity } from "@multicode/protocol";
 import { conversationLine, HandoffTarget } from "./room/transfer-package.js";
 import { TransferReceiver, isTransferServerMessage } from "./room/transfer-receiver.js";
 import { RoomStateStore } from "./room/room-state.js";
@@ -52,7 +51,6 @@ export async function receiveHandoff(options: {
   let receiver: TransferReceiver | undefined;
   /** The folder check under way, which runs git in `cwd`: awaited before this returns, so nothing runs there after. */
   let checking: Promise<void> = Promise.resolve();
-  const lines = createInterface({ input: options.input, crlfDelay: Infinity });
 
   const start = (line: Extract<HandoffReceiveInput, { kind: "start" }>): void => {
     const read = readTransferOffer(line.offer);
@@ -89,7 +87,7 @@ export async function receiveHandoff(options: {
     if (!created.active) { output({ kind: "end", outcome: "failed", reason: "The offer had already expired by this machine's clock. Check both clocks, then ask for the room again." }); finish(); }
   };
 
-  lines.on("line", (text) => {
+  const received = (text: string) => {
     if (ended) return;
     let line: HandoffReceiveInput;
     try { line = JSON.parse(text) as HandoffReceiveInput; } catch { return; }
@@ -101,15 +99,15 @@ export async function receiveHandoff(options: {
       output({ kind: "end", outcome: "failed", reason: error instanceof Error ? error.message : String(error) });
       finish();
     }
-  });
+  };
   // The client went away: give up on the handoff, telling the host if the message can still get there. Putting the
   // room in place finishes either way (see TransferReceiver.fail), so this ends once it has.
-  lines.once("close", () => {
+  const stopReading = readLines(options.input, received, () => {
     if (ended) return;
     receiver?.fail("The window taking the room over closed");
     if (!receiver?.active) finish();
   });
   await finished;
-  lines.close();
+  stopReading();
   await checking;
 }

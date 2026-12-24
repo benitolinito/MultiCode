@@ -264,6 +264,21 @@ describe("normalizeCodexMessage", () => {
     await adapter.stop();
   });
 
+  it("reads a message whole when its text has a Unicode line separator", async () => {
+    const fake = scriptedCodex();
+    const diagnostics: AgentDiagnostic[] = [];
+    const adapter = await startScripted(fake, { onDiagnostic: (entry) => { diagnostics.push(entry); } });
+    const command = "echo a\u2028b\u2029c";
+    fake.send({ method: "item/started", params: { threadId: "thr_1", turnId: "turn_1", item: { type: "commandExecution", id: "cmd_1", command } } });
+    fake.send({ id: 91, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", turnId: "turn_1", itemId: "cmd_1", command } });
+    await fake.flush();
+    await adapter.stop();
+    const events = await drain(adapter);
+    expect(events).toContainEqual(expect.objectContaining({ type: "command.started", command }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "approval.requested", requestId: 91 }));
+    expect(diagnostics.filter((entry) => entry.text.includes("Invalid JSON"))).toEqual([]);
+  });
+
   describe("withdrawing approvals nobody answered", () => {
     const approval = (id: number, turnId = "turn_1") => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: "thr_1", turnId, command: "npm test" } });
 

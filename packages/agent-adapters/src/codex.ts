@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import type {
   AgentAdapter,
@@ -19,7 +18,7 @@ import type {
   ConversationRewind,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion } from "@multicode/protocol";
+import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion, readLines } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexTokenUsage, createCodexNormalizationState, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, unsupportedRequestReply } from "./codex-normalize.js";
@@ -710,13 +709,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Codex's stderr is for the host alone: it can hold paths, config and
     // credentials, and real failures already reach the room through JSON-RPC
     // errors, turn/completed and agent.exited.
-    const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
-    stderrLines.on("line", (line) => this.recordOutput(line));
-    const stderrClosed = new Promise<void>((resolve) => stderrLines.once("close", () => resolve()));
+    const stderrClosed = new Promise<void>((resolve) => { readLines(child.stderr, (line) => this.recordOutput(line), resolve); });
     child.onExit((exitCode, signal) => { void this.handleExit(child, exitCode, signal, stderrClosed); });
 
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on("line", (line) => { if (current()) this.handleLine(line); });
+    readLines(child.stdout, (line) => { if (current()) this.handleLine(line); });
     return child;
   }
 

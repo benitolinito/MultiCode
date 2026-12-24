@@ -1,6 +1,5 @@
-import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { parseHandoffReceiveOutput, readTransferOffer, type HandoffReceiveInput, type RejoinIdentity, type RoomClientMessage, type TransferOffer, type TransferPhase } from "@multicode/protocol";
+import { parseHandoffReceiveOutput, readLines, readTransferOffer, type HandoffReceiveInput, type RejoinIdentity, type RoomClientMessage, type TransferOffer, type TransferPhase } from "@multicode/protocol";
 import type { TransferServerMessage } from "./collaboration.js";
 
 /** The `multicode receive-handoff` child, as much of it as this uses. */
@@ -116,13 +115,12 @@ export class IncomingHandoff {
     const child = this.child = { process, checkout, offer, answered: false, committing: false, ended: false };
     process.stderr?.on("data", (data: Buffer) => this.options.log(data.toString()));
     process.stdin?.on("error", () => undefined);
-    const lines = process.stdout ? createInterface({ input: process.stdout, crlfDelay: Infinity }) : undefined;
-    lines?.on("line", (line) => this.childLine(child, line));
+    const stopReading = process.stdout ? readLines(process.stdout, (line) => this.childLine(child, line)) : undefined;
     let closed = false;
     const exited = (reason: string) => {
       if (closed) return;
       closed = true;
-      lines?.close();
+      stopReading?.();
       this.childExited(child, reason);
     };
     process.once("error", (error) => exited(`MultiCode could not start its CLI: ${error.message}`));

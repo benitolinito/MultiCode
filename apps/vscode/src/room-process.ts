@@ -1,9 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { claudeCommandsOptionalEnv, hostUiEnv, parseSessionStatusEvent, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
+import { claudeCommandsOptionalEnv, hostUiEnv, parseSessionStatusEvent, readLines, sessionStatusFdEnv, type SessionStatusEvent } from "@multicode/protocol";
 import type { AgentCredentials, CliCommand, MultiCodeCli } from "./cli.js";
 
 /** Commander's refusal of a flag this CLI predates, such as --claude-sandbox from multicode.claudeSandbox. */
@@ -123,7 +122,7 @@ export class RoomProcess {
       log(data);
       refusedOption ??= unknownOption.exec(data.toString())?.[1];
     });
-    createInterface({ input: child.stdio[3] as Readable }).on("line", (line) => {
+    readLines(child.stdio[3] as Readable, (line) => {
       const event = parseSessionStatusEvent(line);
       if (event && this.child === child) this.events.onStatus(event);
     });

@@ -714,6 +714,7 @@ export * from "./features.js";
 export * from "./fit.js";
 export * from "./handoff-receive.js";
 export * from "./host-command.js";
+export * from "./lines.js";
 export * from "./pipe.js";
 export * from "./relay-rules.js";
 export * from "./reasoning.js";

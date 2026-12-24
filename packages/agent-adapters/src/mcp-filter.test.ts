@@ -90,4 +90,21 @@ describe("runMcpResourceFilter", () => {
     ]));
     expect(lines).toHaveLength(3);
   });
+
+  it("passes a message on whole when its text has a Unicode line separator, both ways", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-filter-"));
+    directories.push(directory);
+    const server = path.join(directory, "server.mjs");
+    // Sends back what it read, as it came.
+    await writeFile(server, `process.stdin.pipe(process.stdout);`);
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const exited = new Promise<number>((resolve) => {
+      runMcpResourceFilter(process.execPath, [server], { stdin, stdout, environment: process.env, exit: resolve });
+    });
+    const message = '{"jsonrpc":"2.0","id":1,"result":{"text":"a\u2028b\u2029c"}}\n';
+    stdin.end(message);
+    await expect(exited).resolves.toBe(0);
+    expect(String(stdout.read())).toBe(message);
+  });
 });
