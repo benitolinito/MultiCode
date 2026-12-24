@@ -39,7 +39,7 @@ export async function serveRelay(options: ServeRelayOptions): Promise<void> {
   const bound = await relay.listen({ host: options.host, port: parsePort(options.port) });
   console.log(out.success(`${out.label("MultiCode relay")} ${out.value(`http://${bound.host}:${bound.port}`)}`));
   console.log(out.success(`${out.label("Health check")} ${out.value(`http://${bound.host}:${bound.port}/health`)}`));
-  if (rawTrustProxy === undefined) console.log(out.muted("Behind a proxy? Set MULTICODE_TRUST_PROXY=1 (nginx, Caddy, Traefik) or =cloudflare (Cloudflare Tunnel) so clients cannot fake their address."));
+  if (!rawTrustProxy?.trim()) console.log(out.warning("Behind a proxy? Set MULTICODE_TRUST_PROXY=1 (nginx, Caddy, Traefik) or =cloudflare (Cloudflare Tunnel). Without it, everyone who comes through the proxy counts as one network and shares its room limit."));
 
   await new Promise<void>((resolve) => {
     const cleanupSignals = installStopHandlers(async () => {

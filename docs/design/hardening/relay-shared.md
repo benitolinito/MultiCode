@@ -261,7 +261,7 @@ Run the Worker conformance suite under wrangler dev to confirm there is no IPv4 
 
 ## trust-proxy-default-flip: Later change the Node relay's default from legacy to rightmost-XFF or none
 
-- **Decision:** drop
+- **Decision:** drop. Superseded after 0.7.12: the default is `none`, as a forged address let anyone past the per-network limits of a relay nobody had configured. A relay behind a proxy warns at the first forwarding header it ignores.
 - **Risk:** low
 - **Depends on:** relay-shared:trust-proxy-opt-in
 - **Files:** 

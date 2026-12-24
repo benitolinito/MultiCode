@@ -73,19 +73,22 @@ curl http://127.0.0.1:7337/health
 
 With the CLI installed (from npm or linked from a clone), `multicode relay serve` does the same from anywhere; `multicode relay serve --help` lists its flags.
 
-Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5, counted per IPv4 address or IPv6 /64), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32), and `MULTICODE_TRUST_PROXY` (or `--trust-proxy`), which says how to find a client's address behind your proxy so clients cannot fake it to get around the per-IP limit:
+Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5, counted per IPv4 address or IPv6 /64, with at most four times as many per IPv6 /48), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32), and `MULTICODE_TRUST_PROXY` (or `--trust-proxy`), which says how to find a client's address behind your proxy. Behind a proxy or tunnel you must set it: without it the relay takes everyone who comes through the proxy for one network, which may have five rooms open in all, and logs `relay.forwarding_header_ignored` once:
 
 | `MULTICODE_TRUST_PROXY` | Use when |
 | --- | --- |
 | `1` | One reverse proxy (nginx, Caddy, Traefik) sets or appends `X-Forwarded-For` |
 | `2` | Cloudflare's proxy sits in front of that reverse proxy (use the number of proxies in the chain, up to 10) |
 | `cloudflare` | The relay is reachable only through Cloudflare or a Cloudflare Tunnel (`cloudflared`), and trusts `CF-Connecting-IP` |
-| `none` | No proxy: use the connection's own address |
-| unset or `legacy` | The old behaviour: trusts the client-sent `CF-Connecting-IP`, then the leftmost `X-Forwarded-For` entry, which anyone can fake |
+| unset or `none` | No proxy: use the connection's own address |
+| `legacy` | What an unset value meant up to 0.7.12: trusts the client-sent `CF-Connecting-IP`, then the leftmost `X-Forwarded-For` entry, which anyone can fake |
+
+> [!IMPORTANT]
+> Updating a relay from 0.7.12 or earlier that sits behind a proxy with `MULTICODE_TRUST_PROXY` unset: set it first, usually to `1` or `cloudflare`.
 
 Every mode except `none` assumes clients can reach the relay only through those proxies, so keep it listening on `127.0.0.1` (the default) or firewalled.
 
-Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting, plus a one-time warning when an address comes from an untrusted or malformed header; they never include addresses. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing.
+Logs are one JSON object per line and cover room lifecycle, host disconnects and resumes, and rate limiting, plus a one-time warning when an address comes from an untrusted or malformed header, or such a header is ignored; they never include addresses. Room activity is encrypted, so the relay cannot log it. It keeps no database and stores nothing. Data waiting for clients that read slowly is held in memory, for all of them together at most a quarter of the machine's (or container's) memory, up to 1 GiB; past that the relay drops the ones furthest behind, which reconnect, and logs `relay.backlog_limit`.
 
 > [!IMPORTANT]
 > Self-hosted relays: update the relay before or together with clients; see [RELEASING.md](../RELEASING.md#3-compatibility-rules) for the compatibility policy.
