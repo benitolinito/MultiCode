@@ -208,6 +208,52 @@ describe("RoomClient", () => {
     await vi.waitFor(() => expect(notices).toEqual([{ kind: "host-away" }, { kind: "host-back" }, { kind: "error", message: "Slow down" }]));
   });
 
+  it("stops reading while messages pile up behind a slow one, and handles every one of them after", async () => {
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let handled = 0;
+    const diagnostics: string[] = [];
+    const room = new RoomClient({
+      invite: parseInvite(`${testRoomCode}.${secret}`, host.url),
+      hello: { name: "Grace" },
+      onMessage: async (message) => { if (message.type === "room.welcome") await held; else handled += 1; },
+      onDiagnostic: (event) => diagnostics.push(event),
+    });
+    cleanups.push(() => room.close());
+    room.start();
+    await vi.waitFor(() => expect(room.admitted).toBe(true));
+    const total = 400;
+    for (let index = 0; index < total; index += 1) host.sendToLatest({ type: "room.error", message: "x".repeat(180_000) });
+    await vi.waitFor(() => expect(diagnostics).toContain("receive.paused"), { timeout: 10_000 });
+    await settle();
+    const received = (room as unknown as { socket: { _socket: Socket } }).socket._socket.bytesRead;
+    expect(received).toBeLessThan(20 * 1024 * 1024);
+    release();
+    await vi.waitFor(() => expect(handled).toBe(total), { timeout: 20_000 });
+    expect(host.paths).toHaveLength(1);
+  }, 40_000);
+
+  it("closes cleanly while it isn't reading", async () => {
+    const host = await startTestHost(secret);
+    cleanups.push(host.close);
+    const diagnostics: string[] = [];
+    const room = new RoomClient({
+      invite: parseInvite(`${testRoomCode}.${secret}`, host.url),
+      hello: { name: "Grace" },
+      onMessage: () => new Promise<void>(() => undefined),
+      onDiagnostic: (event) => diagnostics.push(event),
+    });
+    room.start();
+    await vi.waitFor(() => expect(room.admitted).toBe(true));
+    const closed = new Promise<number>((resolve) => host.sockets[0]?.once("close", resolve));
+    for (let index = 0; index < 150; index += 1) host.sendToLatest({ type: "room.error", message: "x".repeat(180_000) });
+    await vi.waitFor(() => expect(diagnostics).toContain("receive.paused"), { timeout: 10_000 });
+    room.close();
+    expect(await closed).toBe(1000);
+  }, 40_000);
+
   it("stops for good when the room ends", async () => {
     const host = await startTestHost(secret);
     cleanups.push(host.close);

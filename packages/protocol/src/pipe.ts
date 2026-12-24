@@ -289,6 +289,8 @@ export function roomJoinUrl(base: string, code: string): URL {
 }
 
 interface PingableSocket {
+  /** Not being read, on purpose (`pause()` in the `ws` library). */
+  readonly isPaused?: boolean;
   ping(): void;
   terminate(): void;
   on(event: string, listener: () => void): unknown;
@@ -304,12 +306,14 @@ export const connectTimeoutMs = 15_000;
  * Ping the other end every `intervalMs` and drop the connection when a ping
  * goes unanswered, so a silently dead link is noticed and reconnected. Relays
  * are not required to ping (a Cloudflare Durable Object cannot run a timer
- * while it sleeps), so clients do.
+ * while it sleeps), so clients do. While the socket is paused no answer can be
+ * read, so a missing one says nothing about the link.
  */
 export function keepAlive(socket: PingableSocket, intervalMs = 25_000): void {
   let answered = true;
   socket.on("pong", () => { answered = true; });
   const timer = setInterval(() => {
+    if (socket.isPaused) { answered = true; return; }
     if (!answered) { socket.terminate(); return; }
     answered = false;
     try { socket.ping(); } catch { /* the socket is closing */ }

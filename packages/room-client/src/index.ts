@@ -70,6 +70,15 @@ export interface RoomClientOptions {
 
 export const oversizedMessage = "That message is too large to send to the room. Shorten it and try again.";
 
+/**
+ * How much may wait for `onMessage` before the socket stops being read, and how far that must drain before it is read
+ * again. Far above what a room sends while a checkpoint is applied; past it the relay holds the rest, up to its own limit.
+ */
+const maxWaitingBytes = 16 * 1024 * 1024;
+const resumeWaitingBytes = maxWaitingBytes / 2;
+/** What a waiting frame costs besides its bytes, so a flood of tiny ones counts too. */
+const waitingFrameOverheadBytes = 1024;
+
 export const wrongSecretMessage = "This invite's secret doesn't match the room. Ask the host for a new invite.";
 
 export class RoomClient {
@@ -167,6 +176,8 @@ export class RoomClient {
     this.session = session;
 
     let opened = false;
+    /** Received on this socket and not yet handled. */
+    let waitingBytes = 0;
     socket.on("open", () => {
       if (this.socket !== socket) return;
       opened = true;
@@ -175,12 +186,24 @@ export class RoomClient {
       this.diagnostic("connection.opened", { room: this.code, role: this.options.hello.requestedRole });
     });
     socket.on("message", (data, isBinary) => {
+      if (this.generation !== generation) return;
       const bytes = messageBytes(data);
+      const cost = bytes.byteLength + waitingFrameOverheadBytes;
+      waitingBytes += cost;
+      if (waitingBytes > maxWaitingBytes && !socket.isPaused) {
+        this.diagnostic("receive.paused", { bytes: waitingBytes });
+        socket.pause();
+      }
       this.enqueue(async () => {
-        // Frames that arrived just before the socket closed (often the reason it closed) still count.
-        if (this.generation !== generation) return;
-        if (isBinary) await this.receiveFrame(socket, session, generation, bytes);
-        else await this.receiveControl(new TextDecoder().decode(bytes));
+        try {
+          // Frames that arrived just before the socket closed (often the reason it closed) still count.
+          if (this.generation !== generation) return;
+          if (isBinary) await this.receiveFrame(socket, session, generation, bytes);
+          else await this.receiveControl(new TextDecoder().decode(bytes));
+        } finally {
+          waitingBytes -= cost;
+          if (socket.isPaused && waitingBytes <= resumeWaitingBytes) socket.resume();
+        }
       });
     });
     socket.on("close", (code, reasonBytes) => {
@@ -234,7 +257,10 @@ export class RoomClient {
     this.generation += 1;
     this.socket = undefined;
     this.session = undefined;
-    if (socket && socket.readyState !== WebSocket.CLOSED && socket.readyState !== WebSocket.CLOSING) socket.close(1000, reason);
+    if (!socket) return;
+    // A paused socket would never read the other end's close. What else it still holds is dropped unqueued.
+    if (socket.isPaused) socket.resume();
+    if (socket.readyState !== WebSocket.CLOSED && socket.readyState !== WebSocket.CLOSING) socket.close(1000, reason);
   }
 
   /** A sealed frame from the host, by way of the relay. */

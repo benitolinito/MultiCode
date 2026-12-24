@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import { wireCaptures, wireRelayRecords } from "./testing/wire-fixtures.js";
 import { checkpointChunkBytes, maxCheckpointChunks, type RoomServerMessage } from "./index.js";
 import { DisplayNameError, HostChannel } from "./session.js";
@@ -16,6 +17,7 @@ import {
   hostOutdatedMessage,
   isRoomGoneClose,
   kickControl,
+  keepAlive,
   type KickKind,
   legacyCloseDisposition,
   maxCloseReasonBytes,
@@ -346,5 +348,24 @@ describe("room codes", () => {
       const code = generateRoomCode();
       expect(canonicalRoomCode(code)).toBe(code);
     }
+  });
+});
+
+describe("keepAlive", () => {
+  it("drops a silent link, but not one it can't hear because the socket is paused", () => {
+    vi.useFakeTimers();
+    try {
+      const socket = Object.assign(new EventEmitter(), { isPaused: false, ping: vi.fn(), terminate: vi.fn() });
+      keepAlive(socket, 1_000);
+      vi.advanceTimersByTime(1_000);
+      socket.isPaused = true;
+      vi.advanceTimersByTime(10_000);
+      socket.isPaused = false;
+      vi.advanceTimersByTime(1_000);
+      expect(socket.terminate).not.toHaveBeenCalled();
+      expect(socket.ping).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(1_000);
+      expect(socket.terminate).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
   });
 });
