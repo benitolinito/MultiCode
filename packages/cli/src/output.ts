@@ -1,5 +1,5 @@
 import chalk, { chalkStderr } from "chalk";
-import { approvalText, approvalView, canonicalRoomCode, planFeedbackText, describeAgentStatus, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { approvalText, approvalView, canonicalRoomCode, planFeedbackText, promptAuthorText, describeAgentStatus, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "./markdown.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
@@ -161,7 +161,7 @@ function writeRoomMessage(message: RoomServerMessage, includeAgent: boolean): vo
       console.log(out.success(`${out.label("Joined room")} ${out.value(canonicalRoomCode(message.roomId) ?? message.roomId)}`));
       console.log(`  ${out.muted("Participants")} ${message.participants.map((participant) => participant.name).join(", ")}`);
       // With history, the running prompt and latest diff print in order inside it.
-      if (message.activePrompt && !message.history) console.log(`  ${out.muted("Active prompt")} ${out.label(message.activePrompt.participantName)}: ${message.activePrompt.text}`);
+      if (message.activePrompt && !message.history) console.log(`  ${out.muted("Active prompt")} ${out.label(promptAuthorText(message.activePrompt))}: ${message.activePrompt.text}`);
       if (message.queue.length) console.log(`  ${chalk.yellow(message.queue.length)} ${out.muted("prompt(s) waiting")}`);
       if (message.latestDiff && !message.history) writeWorkspaceDiff(message.latestDiff);
       announcedPromptLimit = message.promptLimit ?? null;
@@ -187,16 +187,16 @@ function writeRoomMessage(message: RoomServerMessage, includeAgent: boolean): vo
       console.error(`\n${err.info("→", `${err.label(message.prompt.participantName)} queued prompt ${err.muted(`#${message.position}`)}: ${message.prompt.text}`)}`);
       break;
     case "prompt.started":
-      console.error(`\n${err.info("▶", `${err.label(message.prompt.participantName)}: ${message.prompt.text}`)}`);
+      console.error(`\n${err.info("▶", `${err.label(promptAuthorText(message.prompt))}: ${message.prompt.text}`)}`);
       break;
     case "prompt.updated":
-      console.error(`\n${err.info("✎", `${err.label(message.prompt.participantName)} updated a queued prompt: ${message.prompt.text}`)}`);
+      console.error(`\n${err.info("✎", `Queued prompt changed. ${err.label(promptAuthorText(message.prompt))}: ${message.prompt.text}`)}`);
       break;
     case "prompt.removed":
       console.error(`\n${err.muted(`− Queued prompt ${message.promptId} removed`)}`);
       break;
     case "prompt.steered":
-      console.error(`\n${err.info("↪", `${err.label(message.prompt.participantName)} steered: ${message.prompt.text}`)}`);
+      console.error(`\n${err.info("↪", `${err.label(promptAuthorText(message.prompt))} steered: ${message.prompt.text}`)}`);
       break;
     case "agent.interrupt.requested":
       console.error(`\n${err.warning(`${err.label(message.name)} stopped the current turn`)}`);

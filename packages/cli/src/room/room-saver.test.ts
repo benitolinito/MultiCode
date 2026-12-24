@@ -91,6 +91,7 @@ describe("RoomSaver", () => {
   it("runs saves one at a time, and a failed save does not block the next", async () => {
     const { saver, saves, warnings } = harness();
     const first = saver.saveNow();
+    await vi.advanceTimersByTimeAsync(0);
     const second = saver.saveNow();
     await vi.advanceTimersByTimeAsync(0);
     expect(saves).toHaveLength(1);
@@ -104,6 +105,19 @@ describe("RoomSaver", () => {
     await expect(second).resolves.toBeUndefined();
     const closed = saver.close();
     await expect(closed).resolves.toBeUndefined();
+  });
+
+  it("keeps one save waiting behind the running one however often it is asked, and saves the room as it is then", async () => {
+    const { saver, saves } = harness();
+    void saver.saveNow();
+    await vi.advanceTimersByTimeAsync(0);
+    for (let index = 0; index < 50; index += 1) void saver.saveNow();
+    void saver.close(true);
+    saves[0]?.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    saves[1]?.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves.map(({ room }) => (room as unknown as { version: number }).version)).toEqual([1, 2]);
   });
 
   it("marks the last saved room alive every minute while enabled", async () => {

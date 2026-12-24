@@ -1,5 +1,6 @@
 import { redactSecrets } from "@multicode/agent-adapters";
 import type { AgentPlanItem, AgentQuestion, TranscriptEntry, WorkspaceDiffFile } from "@multicode/protocol";
+import { promptAuthorText } from "@multicode/protocol";
 import type { TranscriptSnapshot } from "./transcript.js";
 
 /**
@@ -185,7 +186,8 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
         const prompt = message.prompt;
         const isHost = prompt.participantId === "host";
         const images = prompt.attachments?.filter((attachment) => attachment.kind === "image").length ?? 0;
-        keep(undefined, { at, kind: message.type === "prompt.steered" ? "steer" : "prompt", by: person(prompt.participantName, isHost), ...(isHost ? { host: true as const } : {}), text: clean(prompt.text), ...(images ? { images } : {}) });
+        const by = promptAuthorText({ participantName: person(prompt.participantName, isHost), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map((editor) => ({ ...editor, participantName: person(editor.participantName, editor.participantId === "host") })) } : {}) });
+        keep(undefined, { at, kind: message.type === "prompt.steered" ? "steer" : "prompt", by, ...(isHost ? { host: true as const } : {}), text: clean(prompt.text), ...(images ? { images } : {}) });
         break;
       }
       case "agent.interrupt.requested":

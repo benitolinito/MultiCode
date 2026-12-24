@@ -2,6 +2,7 @@ import { canCompactAgent, canRewindConversation as agentCanRewindConversation } 
 import type { AlertContext } from "../alerts.js";
 import { currentHostFeatures } from "../features.js";
 import type { ParticipantUsage, RoomParticipant } from "../index.js";
+import { usageTotals } from "../usage.js";
 import type { RoomView } from "./types.js";
 
 /** What both clients read off the room view, so the CLI and VS Code agree on who may do what. */
@@ -14,9 +15,13 @@ export function can(view: RoomView, capability: "prompter" | "reviewer" | "host"
   return capabilities.includes(capability) || capabilities.includes("host");
 }
 
-/** Usage is keyed by display name, ignoring case: rejoin keys are per process, so a reload must not reset a quota. */
-const usageOf = (view: RoomView, name: string | undefined): ParticipantUsage | undefined => name === undefined ? undefined : view.usage.find((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
-export const selfUsage = (view: RoomView): ParticipantUsage | undefined => usageOf(view, self(view)?.name);
+/** What the people with these participant IDs have used. A host that counts by display name (ignoring case) names no one: then it is the name's. */
+function usageOf(view: RoomView, name: string, ids: readonly string[]): ParticipantUsage | undefined {
+  if (!view.usage.some((entry) => entry.participants)) return view.usage.find((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  const participants = view.usage.flatMap((entry) => entry.participants ?? []).filter((entry) => ids.includes(entry.id));
+  return participants.length ? { name, ...usageTotals(participants), participants } : undefined;
+}
+export const selfUsage = (view: RoomView): ParticipantUsage | undefined => { const own = self(view); return own && usageOf(view, own.name, [own.id]); };
 
 /** `connection`: which of several entries under one name this is, for a client to tell them apart. */
 export interface ParticipantGroup { name: string; host: boolean; synced: boolean; ids: string[]; canPrompt: boolean; canReview: boolean; self?: true; connection?: { index: number; count: number }; usage?: ParticipantUsage }
@@ -31,9 +36,10 @@ export function participantGroups(view: RoomView): ParticipantGroup[] {
   const groups = new Map<string, ParticipantGroup>(), selfName = self(view)?.name.toLocaleLowerCase(), hosting = view.localRole === "host";
   for (const participant of view.participants) {
     const own = participant.host || participant.id === view.selfId, name = participant.name.toLocaleLowerCase();
-    const key = !hosting ? name : own ? "host" : `id:${participant.id}`, current = groups.get(key), host = Boolean(current?.host || participant.host || (hosting && own)), usage = usageOf(view, participant.name);
+    const key = !hosting ? name : own ? "host" : `id:${participant.id}`, current = groups.get(key), host = Boolean(current?.host || participant.host || (hosting && own));
+    const ids = [...(current?.ids ?? []), participant.id], usage = usageOf(view, participant.name, ids);
     groups.set(key, {
-      name: hosting && current && !participant.host ? current.name : participant.name, host, synced: Boolean(current?.synced || participant.synced), ids: [...(current?.ids ?? []), participant.id],
+      name: hosting && current && !participant.host ? current.name : participant.name, host, synced: Boolean(current?.synced || participant.synced), ids,
       canPrompt: Boolean(current?.canPrompt || host || participant.capabilities.includes("prompter")),
       canReview: Boolean(current?.canReview || host || participant.capabilities.includes("reviewer")),
       ...((hosting ? own : name === selfName) ? { self: true as const } : {}), ...(usage ? { usage } : {}),

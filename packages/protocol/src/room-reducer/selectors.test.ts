@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig, Capability, ParticipantUsage, QueuedPrompt, RoomParticipant } from "../index.js";
 import { alertContext, can, canCompact, contextView, createRoomView, participantGroups, promptAllowance, self, selfUsage, type RoomView } from "./index.js";
+import { describeUsage } from "../usage.js";
 
 const person = (id: string, name: string, capabilities: Capability[], host = false): RoomParticipant => ({ id, name, joinedAt: "", host, synced: true, capabilities });
 const ada = person("host", "Ada", ["viewer", "prompter", "reviewer", "host"], true);
@@ -38,6 +39,20 @@ describe("usage and the prompt allowance", () => {
     expect(self(viewOf("p2", [ada, grace]))).toBe(grace);
     expect(selfUsage(viewOf("p2", [ada, grace], { usage }))).toEqual({ name: "grace", prompts: 3, tokens: 2 });
     expect(selfUsage(viewOf(undefined, [ada, grace], { usage }))).toBeUndefined();
+  });
+
+  it("finds what a host counted per person by participant ID, whoever else took the name", () => {
+    const counted: ParticipantUsage[] = [
+      { name: "Grace", prompts: 7, tokens: 9, participants: [{ id: "p2", prompts: 3, tokens: 2 }, { id: "p9", prompts: 4, tokens: 7 }] },
+      { name: "Lin", prompts: 1, tokens: 1, participants: [] },
+    ];
+    expect(selfUsage(viewOf("p2", [ada, grace], { usage: counted }))).toMatchObject({ prompts: 3, tokens: 2 });
+    expect(promptAllowance(viewOf("p2", [ada, grace], { usage: counted, promptLimit: 5 }))).toMatchObject({ used: 3, left: 2 });
+    expect(promptAllowance(viewOf("p3", [ada, person("p3", "Grace", ["viewer", "prompter"])], { usage: counted, promptLimit: 5 }))).toMatchObject({ used: 0, left: 5 });
+    // A guest's list merges one name's connections, and adds up theirs.
+    expect(participantGroups(viewOf("p3", [grace, person("p9", "grace", ["viewer"])], { usage: counted }))[0]).toMatchObject({ ids: ["p2", "p9"], usage: { prompts: 7, tokens: 9 } });
+    expect(describeUsage(counted[0]!, 5)).toBe("7 prompts · 9 tokens");
+    expect(describeUsage({ ...counted[0]!, participants: counted[0]!.participants!.slice(1) }, 5)).toBe("7/5 prompts · 9 tokens");
   });
 
   it("limits a prompter and warns when a fifth (at least one) of the limit is left", () => {

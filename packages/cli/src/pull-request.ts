@@ -52,8 +52,10 @@ function oneLine(text: string, max: number): string {
 
 /** Escapes the characters that would make text into markdown (emphasis, strikethrough, code, links, HTML). */
 const markdownText = (text: string): string => text.replace(/([\\`*_~[\]<>])/g, "\\$1");
-/** Everyone who prompted, by the names they chose, each on one line so none can start a paragraph (or trailers) of the commit message. */
-const promptNames = (prompts: PromptRecord[]): string[] => [...new Set(prompts.map((prompt) => oneLine(prompt.name, 64)))];
+/** Everyone who prompted or changed someone's prompt, by the names they chose, each on one line so none can start a paragraph (or trailers) of the commit message. */
+const promptNames = (prompts: PromptRecord[]): string[] => [...new Set(prompts.flatMap((prompt) => [prompt, ...(prompt.editors ?? [])]).map(({ name }) => oneLine(name, 64)))];
+/** "Ada", or "Ada, edited by Grace" for a prompt someone else changed while it waited. */
+const promptCredit = (prompt: PromptRecord): string => [oneLine(prompt.name, 64), ...(prompt.editors?.length ? [`edited by ${prompt.editors.map(({ name }) => oneLine(name, 64)).join(" and ")}`] : [])].join(", ");
 
 export function slugify(text: string): string {
   return text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "changes";
@@ -71,12 +73,11 @@ export function pullRequestTitle(prompts: PromptRecord[], title?: string): strin
   return oneLine(chosen, 72);
 }
 
-/** Co-authors are everyone who prompted and shared a git identity, except the commit's own author. */
+/** Co-authors are everyone who prompted (or changed a prompt) and shared a git identity, except the commit's own author. */
 export function coAuthors(prompts: PromptRecord[], self?: GitAuthor): GitAuthor[] {
   const seen = new Set(self?.email ? [self.email.toLowerCase()] : []);
   const authors: GitAuthor[] = [];
-  for (const prompt of prompts) {
-    const author = prompt.author;
+  for (const { author } of prompts.flatMap((prompt) => [prompt, ...(prompt.editors ?? [])])) {
     if (!author || seen.has(author.email.toLowerCase())) continue;
     seen.add(author.email.toLowerCase());
     authors.push({ name: author.name.replace(/[<>\n]/g, ""), email: author.email.replace(/[<>\s]/g, "") });
@@ -96,7 +97,7 @@ export function pullRequestBody(prompts: PromptRecord[], stats: { files: number;
     lines.push("## Prompts", "");
     const shown = prompts.slice(-50);
     if (shown.length < prompts.length) lines.push(`_${prompts.length - shown.length} earlier prompts not shown._`, "");
-    shown.forEach((prompt, index) => lines.push(`${index + 1}. **${markdownText(oneLine(prompt.name, 64))}:** ${markdownText(oneLine(prompt.text, 500))}`));
+    shown.forEach((prompt, index) => lines.push(`${index + 1}. **${markdownText(promptCredit(prompt))}:** ${markdownText(oneLine(prompt.text, 500))}`));
     lines.push("");
   }
   lines.push("## Changes", "", `${stats.files} ${stats.files === 1 ? "file" : "files"} changed, +${stats.additions} −${stats.deletions}`);

@@ -16,8 +16,8 @@ const urgent = (message?: RoomServerMessage) => message !== undefined
 /**
  * Keeps a hosted room's saved state current for a restart: 5 s after anything
  * changes, at once after a decision or turn boundary, and marked alive every
- * minute. Saves run one at a time, and one that fails is reported without
- * blocking the next. Saving on change starts at `enable()`; every save stops
+ * minute. Saves run one at a time, with at most one waiting for the running
+ * one, and one that fails is reported without blocking the next. Saving on change starts at `enable()`; every save stops
  * at `close()`, which can make a last one.
  */
 export class RoomSaver {
@@ -29,6 +29,10 @@ export class RoomSaver {
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   private tail: Promise<void> = Promise.resolve();
   private last: SavedRoom | undefined;
+  /** A save waits for the running one; it takes the room as it is when its turn comes. */
+  private waiting = false;
+  /** The room as it was at `close()`, for the save that is still to start. */
+  private final: SavedRoom | undefined;
 
   constructor(private readonly store: Pick<RoomStateStore, "save" | "touch">, private readonly snapshot: () => SavedRoom, private readonly warn: (message: string) => void) {}
 
@@ -52,18 +56,23 @@ export class RoomSaver {
     this.timer.unref();
   }
 
-  /** Save the room as it is now, after any save already running, unless closed. Never rejects. */
+  /** Save the room as it is now or later, after any save already running, unless closed. Never rejects. */
   saveNow(): Promise<void> {
     clearTimeout(this.timer); this.timer = undefined;
-    if (this.closed) return this.tail;
-    const room = this.last = this.snapshot();
-    this.tail = this.tail.then(() => this.store.save(room)).catch((error: unknown) => this.warn(`Could not save the room for a restart: ${error instanceof Error ? error.message : String(error)}`));
+    if (this.closed || this.waiting) return this.tail;
+    this.waiting = true;
+    this.tail = this.tail.then(() => {
+      this.waiting = false;
+      this.last = this.final ?? this.snapshot();
+      return this.store.save(this.last);
+    }).catch((error: unknown) => this.warn(`Could not save the room for a restart: ${error instanceof Error ? error.message : String(error)}`));
     return this.tail;
   }
 
   /** Stop saving and the heartbeat, after one `last` save if asked; resolves once the saves already started have finished. */
   close(last = false): Promise<void> {
     if (last && !this.closed) void this.saveNow();
+    if (this.waiting) this.final ??= this.snapshot();
     this.closed = true;
     clearTimeout(this.timer); this.timer = undefined;
     clearInterval(this.heartbeat);

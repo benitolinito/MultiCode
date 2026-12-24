@@ -529,7 +529,15 @@ export interface ParticipantUsage {
   tokens: number;
   /** Present when the agent reports cost (Claude). For a Claude.ai plan this is the API-equivalent cost. */
   costUsd?: number;
+  /**
+   * The people behind the name, by participant ID: anyone can pick anyone's name, and the prompt limit counts each
+   * person on their own. What was used before the room kept this is in the totals only. Hosts that count by name omit it.
+   */
+  participants?: Array<{ id: string; prompts: number; tokens: number; costUsd?: number }>;
 }
+
+/** Someone who changed another person's queued prompt. */
+export interface PromptEditor { participantId: string; participantName: string }
 
 export interface QueuedPrompt {
   promptId: string;
@@ -541,6 +549,22 @@ export interface QueuedPrompt {
   submittedAt: string;
   /** What is attached, without the bytes, which only the host keeps (hosts with `hostFeature.promptImages`). */
   attachments?: PromptAttachment[];
+  /**
+   * Who changed it since its author sent it, the latest last: the prompt is no longer the author's words alone, and
+   * counts as the last one's. The author is in it only for an edit after someone else's. Hosts before it omit it.
+   */
+  editedBy?: PromptEditor[];
+}
+
+/** Whose prompt it is now, for the prompt limit and usage: whoever changed it last, or its author. */
+export function promptOwner(prompt: Pick<QueuedPrompt, "participantId" | "participantName" | "editedBy">): { id: string; name: string } {
+  const editor = prompt.editedBy?.at(-1);
+  return editor ? { id: editor.participantId, name: editor.participantName } : { id: prompt.participantId, name: prompt.participantName };
+}
+
+/** The author as shown with a prompt: "Ada", or "Ada (edited by Grace)" once someone else changed it. */
+export function promptAuthorText(prompt: Pick<QueuedPrompt, "participantName" | "editedBy">): string {
+  return prompt.editedBy?.length ? `${prompt.participantName} (edited by ${[...new Set(prompt.editedBy.map((editor) => editor.participantName))].join(", ")})` : prompt.participantName;
 }
 
 export interface WorkspaceDiff {

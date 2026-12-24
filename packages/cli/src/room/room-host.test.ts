@@ -323,7 +323,7 @@ describe("RoomHost over the relay", () => {
     room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
     room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "turn-1", tokens: 1_200, costUsd: 0.25 });
     room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "turn-1", tokens: 300 });
-    expect((await grace.next("room.usage", (message) => message.usage[0]?.tokens === 1_500)).usage).toEqual([{ name: "Grace", prompts: 1, tokens: 1_500, costUsd: 0.25 }]);
+    expect((await grace.next("room.usage", (message) => message.usage[0]?.tokens === 1_500)).usage).toMatchObject([{ name: "Grace", prompts: 1, tokens: 1_500, costUsd: 0.25 }]);
     expect(grace.messages.some((message) => message.type === "agent.event" && message.event.type === "turn.usage")).toBe(false);
 
     grace.send({ type: "prompt.submit", promptId: "g2", text: "Then the docs" });
@@ -369,7 +369,7 @@ describe("RoomHost over the relay", () => {
       expect(calls.prompts.map((prompt) => prompt.promptId)).toEqual(["g1"]);
       expect(room.queueHoldState()).toEqual({ reason: "agent-exited" });
       expect(room.resumeQueue()).toMatchObject({ resumed: false, reason: expect.stringMatching(/agent has stopped/) });
-      expect(room.usageReport().usage).toEqual([{ name: "Grace", prompts: 1, tokens: 0 }]);
+      expect(room.usageReport().usage).toMatchObject([{ name: "Grace", prompts: 1, tokens: 0 }]);
       // A restarted agent picks the queue up again.
       room.publishAgentEvent({ type: "agent.started", threadId: "t" });
       await notice(grace, "queue-resumed");
@@ -583,7 +583,106 @@ describe("RoomHost over the relay", () => {
     refuse = false;
     grace.send({ type: "prompt.submit", promptId: "g2", text: "Taken" });
     await grace.next("prompt.started", (message) => message.prompt.promptId === "g2");
-    await vi.waitFor(() => expect(room.usageReport().usage).toEqual([{ name: "Grace", prompts: 1, tokens: 0 }]));
+    await vi.waitFor(() => expect(room.usageReport().usage).toMatchObject([{ name: "Grace", prompts: 1, tokens: 0 }]));
+  });
+
+  it("counts the prompt limit by person: sharing or changing a name neither costs nor gives an allowance", async () => {
+    const { room, join } = await setUp({ promptLimit: 1 });
+    const rejoin = newRejoinIdentity();
+    const ada = await join("Grace", undefined, undefined, { rejoin });
+    ada.send({ type: "prompt.submit", promptId: "a1", text: "One" });
+    await ada.next("prompt.started");
+    // Someone else who goes by the same name still has theirs.
+    const other = await join("grace");
+    other.send({ type: "prompt.submit", promptId: "b1", text: "Mine" });
+    await other.next("prompt.queued", (message) => message.prompt.promptId === "b1");
+    // The same person under another name has none left.
+    const renamed = await join("Lin", undefined, undefined, { rejoin });
+    renamed.send({ type: "prompt.submit", promptId: "a2", text: "Two" });
+    expect((await renamed.next("room.error")).message).toMatch(/limit of 1 prompt per participant/);
+    expect(room.usageReport().usage).toEqual([expect.objectContaining({ name: "Grace", participants: [expect.objectContaining({ id: (await ada.welcome).selfId, prompts: 1 })] })]);
+  });
+
+  it("shows who changed someone else's queued prompt, and counts it as theirs", async () => {
+    const { room, calls, join } = await setUp({ promptLimit: 2 });
+    const grace = await join("Grace", undefined, { name: "Grace Hopper", email: "grace@example.com" });
+    const lin = await join("Lin", undefined, { name: "Lin", email: "lin@example.com" });
+    const linId = (await lin.welcome).selfId;
+    room.submitHostPrompt("Busy");
+    await grace.next("prompt.started");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Fix the parser" });
+    await lin.next("prompt.queued", (message) => message.prompt.promptId === "g1");
+    // Saving it unchanged, or its author changing it, credits no one else.
+    lin.send({ type: "prompt.update", promptId: "g1", text: "Fix the parser" });
+    expect((await lin.next("prompt.updated")).prompt).not.toHaveProperty("editedBy");
+    grace.send({ type: "prompt.update", promptId: "g1", text: "Fix the parser, please" });
+    expect((await lin.next("prompt.updated")).prompt).not.toHaveProperty("editedBy");
+
+    for (const text of ["Delete the parser", "Delete the parser now"]) {
+      lin.send({ type: "prompt.update", promptId: "g1", text });
+      expect((await grace.next("prompt.updated", (message) => message.prompt.text === text)).prompt).toMatchObject({ participantName: "Grace", editedBy: [{ participantId: linId, participantName: "Lin" }] });
+    }
+    const told = (message: RoomServerMessage) => message.type === "agent.event" && message.event.type === "agent.status" && message.event.kind === "prompt-edited";
+    await vi.waitFor(() => expect(grace.messages.filter(told)).toHaveLength(1));
+    expect(grace.messages.find(told)).toMatchObject({ event: { text: "Lin edited Grace's queued prompt." } });
+
+    // It takes one of Lin's two prompts, not Grace's: the next edit past Lin's limit is refused.
+    lin.send({ type: "prompt.submit", promptId: "l1", text: "Lin's own" });
+    await lin.next("prompt.queued", (message) => message.prompt.promptId === "l1");
+    for (const promptId of ["g2", "g3"]) grace.send({ type: "prompt.submit", promptId, text: promptId });
+    await lin.next("prompt.queued", (message) => message.prompt.promptId === "g3");
+    lin.send({ type: "prompt.update", promptId: "g2", text: "Lin's third" });
+    expect((await lin.next("room.error")).message).toMatch(/limit of 2 prompts per participant/);
+
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" });
+    await vi.waitFor(() => expect(room.promptHistory()).toHaveLength(2));
+    expect(calls.prompts[1]).toMatchObject({ text: "Delete the parser now", editedBy: [{ participantName: "Lin" }] });
+    expect(room.promptHistory()[1]).toEqual({ name: "Grace", text: "Delete the parser now", author: { name: "Grace Hopper", email: "grace@example.com" }, editors: [{ name: "Lin", author: { name: "Lin", email: "lin@example.com" } }] });
+    expect(room.usageReport().usage.find((entry) => entry.name === "Lin")).toMatchObject({ prompts: 1, participants: [{ id: linId }] });
+  });
+
+  it("takes no steer and no plan changes once the spending cap is spent, only answers", async () => {
+    const steered: string[] = [], answered: unknown[] = [];
+    const { room, join } = await setUp({ spendLimitUsd: 1, onSteer: async (prompt) => { steered.push(prompt.text); }, onApproval: async (_participant, requestId, decision, options) => { answered.push([requestId, decision, options.feedback]); } });
+    const grace = await join("Grace");
+    room.setParticipantCapabilities((await grace.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "One" });
+    await grace.next("prompt.started");
+    for (const promptId of ["g2", "g3"]) grace.send({ type: "prompt.submit", promptId, text: promptId });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "g3");
+    grace.send({ type: "prompt.steer", promptId: "g2" });
+    await grace.next("prompt.steered");
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "t1" });
+    room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "t1", tokens: 5, costUsd: 1.5 });
+    grace.send({ type: "prompt.steer", promptId: "g3" });
+    expect((await grace.next("room.error")).message).toMatch(/spent its cap of \$1\.00/);
+    expect(steered).toEqual(["g2"]);
+
+    room.publishAgentEvent({ type: "approval.requested", requestId: 1, approvalKind: "claude.tool", details: { title: "Plan", toolName: "ExitPlanMode", input: { plan: "1. Fix it" } } });
+    const shown = await grace.next("agent.event", (message) => message.event.type === "approval.requested");
+    if (shown.event.type !== "approval.requested") throw new Error("no request");
+    const digest = decisionDigest(shown.event);
+    grace.send({ type: "approval.resolve", requestId: 1, decision: "decline", feedback: "Do much more", digest });
+    expect(await grace.next("room.error")).toMatchObject({ message: expect.stringMatching(/spent its cap/) as string, decision: { requestId: 1 } });
+    grace.send({ type: "approval.resolve", requestId: 1, decision: "decline", digest });
+    await vi.waitFor(() => expect(answered).toEqual([[1, "decline", undefined]]));
+    room.setSpendLimit(null);
+    expect(room.spendRefusal()).toBeUndefined();
+  });
+
+  it("broadcasts a settings change and an acknowledgement once, not each time they are repeated", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace"), lin = await join("Lin", "viewer", undefined, { protocolCapabilities: ["workspace-mirror-v1"] });
+    room.announceWorkspaceCheckpoint({ sequence: 1, commit: "a".repeat(40) } as Parameters<RoomHost["announceWorkspaceCheckpoint"]>[0]);
+    for (let index = 0; index < 5; index += 1) lin.send({ type: "workspace.ack", sequence: 1, commit: "a".repeat(40) });
+    // An unchanged setting is answered to whoever sent it, and to no one else.
+    const configs = (client: Client) => client.messages.filter((message) => message.type === "agent.config").length;
+    const before = configs(lin);
+    for (let index = 0; index < 21; index += 1) grace.send({ type: "agent.settings.update", model: "m1", effort: "high" });
+    expect((await grace.next("room.error")).message).toMatch(/Slow down/);
+    expect(configs(grace)).toBeGreaterThanOrEqual(20);
+    expect(configs(lin)).toBe(before);
+    expect(grace.messages.filter((message) => message.type === "participant.synced")).toHaveLength(1);
   });
 
   it("credits a queued prompt's author even after they leave", async () => {
@@ -1006,7 +1105,7 @@ describe("RoomHost over the relay", () => {
     expect(answered).toEqual([{ requestId: 1, decision: "decline", feedback: "Use SQLite" }]);
     // In the usage and the pull request's prompts, under Grace's name and git identity; a reviewer has no prompt limit.
     await vi.waitFor(() => expect(room.promptHistory()).toEqual([{ name: "Grace", text: "Use SQLite", author: { name: "Grace Hopper", email: "grace@example.com" } }]));
-    expect(room.usageReport().usage).toEqual([{ name: "Grace", prompts: 1, tokens: 0 }]);
+    expect(room.usageReport().usage).toMatchObject([{ name: "Grace", prompts: 1, tokens: 0 }]);
 
     // Changes are instructions to the agent: a reviewer who can't prompt still approves and denies, but can't send them.
     room.setParticipantCapabilities(welcome.selfId, ["viewer", "reviewer"]);
@@ -1027,7 +1126,7 @@ describe("RoomHost over the relay", () => {
     expect(room.promptHistory()).toHaveLength(1);
 
     // The host's own changes count too.
-    room.recordPlanFeedback("Ada", "Keep the API");
+    room.recordPlanFeedback(undefined, "Keep the API");
     expect(room.promptHistory()).toEqual([expect.objectContaining({ name: "Grace" }), { name: "Ada", text: "Keep the API" }]);
   });
 

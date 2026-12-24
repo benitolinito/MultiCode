@@ -1,5 +1,5 @@
 import { createCipheriv, randomBytes } from "node:crypto";
-import { publicRelayUrl, type RoomServerMessage, type WatchFrame } from "@multicode/protocol";
+import { promptAuthorText, publicRelayUrl, type RoomServerMessage, type WatchFrame } from "@multicode/protocol";
 import { viewerLifetimeMs } from "@multicode/protocol/viewer";
 
 interface Row { name: string; host?: true; kind: "prompt" | "steer" | "reply" | "review" | "result"; text: string }
@@ -91,7 +91,7 @@ export class BrowserShare {
     switch (message.type) {
       case "participant.joined": case "participant.left": this.dirty = true; break;
       case "prompt.queued":
-        this.queue.set(message.prompt.promptId, clip(message.prompt.participantName, 60));
+        this.queue.set(message.prompt.promptId, clip(promptAuthorText(message.prompt), 60));
         this.dirty = true;
         break;
       case "prompt.removed": this.queue.delete(message.promptId); this.dirty = true; break;
@@ -103,7 +103,7 @@ export class BrowserShare {
         this.put("p:" + prompt.promptId, {
           kind: message.type === "prompt.steered" ? "steer" : "prompt",
           ...(prompt.participantId === "host" ? { host: true } : {}),
-          name: prompt.participantName, text: prompt.text,
+          name: promptAuthorText(prompt), text: prompt.text,
         });
         break;
       }

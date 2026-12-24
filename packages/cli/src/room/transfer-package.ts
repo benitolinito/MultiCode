@@ -14,7 +14,7 @@
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { exportClaudeTranscript, installClaudeTranscript, parseSandboxDomains, type ClaudeTranscript, type ClaudeTranscriptInstall } from "@multicode/agent-adapters";
-import { canonicalRoomCode, decodeTransferPackage, delegatedHostIdentity, encodeTransferPackage, hostDelegationsSchema, type RejoinIdentity, type TransferOffer, type TranscriptEntry } from "@multicode/protocol";
+import { canonicalRoomCode, decodeTransferPackage, delegatedHostIdentity, encodeTransferPackage, hostDelegationsSchema, promptAuthorText, type RejoinIdentity, type TranscriptEntry, type TransferOffer } from "@multicode/protocol";
 import { adoptDirectHostedWorkspace, inspectAdoptableCheckout, receiveHandoffBundle } from "@multicode/workspace";
 import { z } from "zod";
 import type { RoomHostSnapshot } from "./room-host.js";
@@ -72,7 +72,7 @@ export type CommitHeader = Omit<z.infer<typeof commitHeaderSchema>, "agent" | "r
 /** A line of the conversation for the summary: who asked what, and what the agent answered. */
 function summaryLine(entry: TranscriptEntry): string | undefined {
   const message = entry.message;
-  if (message.type === "prompt.started" || message.type === "prompt.steered") return `${message.prompt.participantName}${message.type === "prompt.steered" ? " (steering)" : ""}: ${message.prompt.text}`;
+  if (message.type === "prompt.started" || message.type === "prompt.steered") return `${promptAuthorText(message.prompt)}${message.type === "prompt.steered" ? " (steering)" : ""}: ${message.prompt.text}`;
   if (message.type === "agent.event" && message.event.type === "agent.message.completed") return `Agent: ${message.event.text}`;
   return undefined;
 }

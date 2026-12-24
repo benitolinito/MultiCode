@@ -27,13 +27,13 @@ export function formatCost(costUsd: number): string {
   return costUsd > 0 && costUsd < 0.01 ? "<$0.01" : `≈$${costUsd.toFixed(2)}`;
 }
 
-/** "4 prompts · 120k tokens · ≈$0.31" */
-export function describeUsage(entry: Pick<ParticipantUsage, "prompts" | "tokens" | "costUsd">, promptLimit?: number | null): string {
-  const prompts = promptLimit ? `${entry.prompts}/${promptLimit} prompts` : promptCount(entry.prompts);
+/** "4 prompts · 120k tokens · ≈$0.31". A name several people used shows no limit, which counts each on their own. */
+export function describeUsage(entry: Pick<ParticipantUsage, "prompts" | "tokens" | "costUsd" | "participants">, promptLimit?: number | null): string {
+  const prompts = promptLimit && (entry.participants?.length ?? 0) <= 1 ? `${entry.prompts}/${promptLimit} prompts` : promptCount(entry.prompts);
   return [prompts, entry.tokens ? `${formatTokens(entry.tokens)} tokens` : undefined, entry.costUsd !== undefined ? formatCost(entry.costUsd) : undefined].filter(Boolean).join(" · ");
 }
 
-export function usageTotals(usage: ParticipantUsage[]): { prompts: number; tokens: number; costUsd?: number } {
+export function usageTotals(usage: ReadonlyArray<Omit<ParticipantUsage, "name"> & { name?: string }>): { prompts: number; tokens: number; costUsd?: number } {
   let prompts = 0;
   let tokens = 0;
   let cost: number | undefined;

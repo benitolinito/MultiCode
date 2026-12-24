@@ -64,9 +64,9 @@ const usageRow = (className: string, name: string, value: string | undefined) =>
   return row;
 };
 function renderUsagePanel() {
-  // Usage is counted by name, so several entries under one name share one row.
+  // A host before MultiCode 0.7.13 counts by name, so the entries under one name show the same use: one row for them.
   const sameName = (a: string, b: string) => a.toLocaleLowerCase() === b.toLocaleLowerCase();
-  const people = (state.participants || []).filter((person, at, all) => person.usage && all.findIndex(other => sameName(other.name, person.name)) === at);
+  const people = (state.participants || []).filter((person, at, all) => person.usage && all.findIndex(other => sameName(other.name, person.name) && other.usage === person.usage) === at);
   const head = node('div', 'usage-head');
   head.append(node('strong', '', 'Usage'));
   if (state.promptLimit) head.append(node('span', 'usage-limit', state.promptLimit + ' prompts per participant'));

@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveExecutable } from "./agent.js";
+import type { PromptRecord } from "./room/room-host.js";
 import { coAuthors, compareUrl, openPullRequest, previewPullRequest, pullRequestBody, pullRequestTitle, slugify } from "./pull-request.js";
 
 const run = promisify(execFile);
@@ -67,6 +68,14 @@ describe("pull requests from a room", () => {
     expect(body).toContain("1 file changed, +2 −1");
     expect(compareUrl("git@github.com:acme/app.git", "main", "multicode/x")).toBe("https://github.com/acme/app/compare/main...multicode%2Fx?expand=1");
     expect(compareUrl("https://gitlab.com/acme/app.git", "main", "b")).toBeUndefined();
+  });
+
+  it("names and credits whoever changed someone else's prompt", () => {
+    const edited: PromptRecord[] = [{ name: "Ada", text: "Fix it", author: { name: "Ada", email: "ada@example.com" }, editors: [{ name: "Grace", author: { name: "Grace Hopper", email: "grace@example.com" } }, { name: "Lin" }] }];
+    const body = pullRequestBody(edited, { files: 1, additions: 1, deletions: 0 });
+    expect(body).toContain("Contributors: Ada, Grace and Lin.");
+    expect(body).toContain("1. **Ada, edited by Grace and Lin:** Fix it");
+    expect(coAuthors(edited, { name: "Ada", email: "ada@example.com" })).toEqual([{ name: "Grace Hopper", email: "grace@example.com" }]);
   });
 
   it("previews locally and refuses a stale preview before pushing", async () => {

@@ -156,6 +156,7 @@ function savedRoomSchema(warnings: string[]) {
     reviewerByInvite: optional(z.boolean()),
     reviewerRevoked: optional(z.boolean()),
   });
+  const author = z.object({ name: z.string(), email: z.string() });
   const queuedPrompt = z.object({
     promptId: z.string(),
     participantId: z.string(),
@@ -165,9 +166,12 @@ function savedRoomSchema(warnings: string[]) {
     effort: optional(z.string()),
     submittedAt: z.string(),
     attachments: optional(z.array(z.object({ kind: z.literal("image"), mediaType: z.enum(promptImageMediaTypes), bytes: z.number().int().nonnegative() }))),
+    editedBy: optional(z.array(z.object({ participantId: z.string(), participantName: z.string() }))),
   });
-  const usage = z.object({ name: z.string(), prompts: z.number(), tokens: z.number(), costUsd: optional(z.number()) });
-  const promptRecord = z.object({ name: z.string(), text: z.string(), author: optional(z.object({ name: z.string(), email: z.string() })) });
+  const used = { prompts: z.number(), tokens: z.number(), costUsd: optional(z.number()) };
+  // Older builds read the totals by name and ignore who is behind each.
+  const usage = z.object({ name: z.string(), ...used, participants: optional(z.array(z.object({ id: z.string(), ...used })), "usage by participant") });
+  const promptRecord = z.object({ name: z.string(), text: z.string(), author: optional(author), editors: optional(z.array(z.object({ name: z.string(), author: optional(author) }))) });
   const transcriptEntry = z.object({ seq: z.number().int(), at: z.number(), message: transcriptMessage });
   const turnRecord = z.object({
     before: z.string().regex(objectIdPattern),
@@ -193,7 +197,7 @@ function savedRoomSchema(warnings: string[]) {
     // Older saves have none; a damaged one is dropped, and the room takes --spend-limit's instead.
     spendLimitUsd: optional(z.number().positive().nullable(), "spending cap"),
     // Credit only: damage drops the whole list, and older saves have none.
-    promptAuthors: optional(z.array(z.tuple([z.string(), z.object({ name: z.string(), email: z.string() })])), "queued prompt authors"),
+    promptAuthors: optional(z.array(z.tuple([z.string(), author])), "queued prompt authors"),
   });
   /**
    * The Claude sandbox the room was started with (--claude-sandbox). Damage

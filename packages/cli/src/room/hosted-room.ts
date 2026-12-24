@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 import { LocalIpcServer, endpointAt, writeSessionToken } from "@multicode/session-core";
-import { agentStatus, canonicalRoomCode, generateRoomCode, HostIdentity, hostUiEnv, invitedHostKey, isRoomGoneClose, sessionStatusFdEnv, newHostIdentity, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, parseSpendLimit, productVersion, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
+import { agentStatus, canonicalRoomCode, generateRoomCode, HostIdentity, hostUiEnv, invitedHostKey, isRoomGoneClose, sessionStatusFdEnv, newHostIdentity, newReviewerInvite, newReviewerSecret, parseHostCommand, parsePromptLimit, parseSpendLimit, productVersion, promptAuthorText, roomContentKeys, sessionKey, workspaceActionSchema } from "@multicode/protocol";
 import { workspaceActionText } from "@multicode/protocol/room-reducer";
 import type { WorkspaceActionAppliedEvent, AgentAdapter, AgentInputAnswers, ConversationRewind, AgentProvider, ApprovalDecision, ApprovalScope, HostCommand, HostCommandResults, HostStatus, PromptImage, QueuedPrompt, ReviewerPublicKey, ReviewerVerifier, TransferOffer } from "@multicode/protocol";
 import { closeDirectHostedWorkspace, createHandoffBundle, resumeDirectHostedWorkspace, WorkspaceSnapshotter, type DirectHostedWorkspace } from "@multicode/workspace";
@@ -246,7 +246,7 @@ export class HostedRoom implements HostEngine {
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
         const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withArrivalNote(this.withWorkspaceNote(composed)));
-        await turns.beforePrompt(prompt.participantName);
+        await turns.beforePrompt(promptAuthorText(prompt));
         this.turnStart = await readTurnStart(workspacePath);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
@@ -422,8 +422,10 @@ export class HostedRoom implements HostEngine {
   /** `feedback`: the host sends a plan back with changes, counted as their prompt as a participant's is (RoomHost.recordPlanFeedback). */
   async resolveApproval(requestId: string | number, decision: ApprovalDecision, scope?: ApprovalScope, feedback?: string): Promise<void> {
     if (feedback !== undefined && decision !== "decline") throw new Error("Only a plan that is declined can be sent back with changes.");
+    const refusal = feedback !== undefined && this.room.spendRefusal();
+    if (refusal) throw new Error(refusal);
     await this.grants.resolve(requestId, decision, { name: this.options.name }, scope, feedback);
-    if (feedback !== undefined) this.room.recordPlanFeedback(this.options.name, feedback);
+    if (feedback !== undefined) this.room.recordPlanFeedback(undefined, feedback);
   }
   revokeGrants(): number { return this.grants.revokeAll(`${this.options.name} revoked them`); }
   resolveInput(requestId: string, answers: AgentInputAnswers | null): Promise<void> { return this.adapter.resolveInput(requestId, answers, { actorName: this.options.name }); }

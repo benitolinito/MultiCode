@@ -24,6 +24,7 @@ import {
   helloFloorRefusal,
   isProtocolCapability,
   maxSealedPayloadBytes,
+  promptOwner,
   roleRefusal,
   roomClientMessageSchema,
   verifiedRejoinKey,
@@ -37,6 +38,7 @@ import {
   type DecisionKey,
   type KickKind,
   type ParticipantUsage,
+  type PromptEditor,
   type PromptImage,
   type QueuedPrompt,
   type ReviewerExchange,
@@ -55,7 +57,7 @@ import type { TransferClientMessage } from "./transfer-sender.js";
 import { CheckpointSender } from "./checkpoint-sender.js";
 import { RoomTranscript, belongsInTranscript, type TranscriptSnapshot } from "./transcript.js";
 import { ReturningParticipants, admissionRoles, maxReturningParticipants, type Remembered } from "./returning-participants.js";
-import { RoomUsage, type GitAuthor, type PromptRecord } from "./room-usage.js";
+import { RoomUsage, type GitAuthor, type Person, type PromptRecord } from "./room-usage.js";
 
 export type { GitAuthor, PromptRecord, Remembered };
 
@@ -212,6 +214,9 @@ export interface QueueLimits { perParticipant: number; prompts: number; bytes: n
  */
 export const defaultQueueLimits: Readonly<QueueLimits> = Object.freeze({ perParticipant: 10, prompts: 50, bytes: 1024 * 1024 });
 
+/** The latest people named as having changed a queued prompt. */
+const maxPromptEditors = 8;
+
 /** Participants whose request rates are remembered, so a reconnect keeps its window. */
 const maxRateParticipants = 512;
 
@@ -327,6 +332,7 @@ export class RoomHost {
       synced: true,
       capabilities: ["viewer", "prompter", "reviewer", "host"],
     };
+    this.usage.recognised(this.host);
     options.transport.attach({
       open: (conn) => this.opened(conn),
       data: (conn, frame) => this.received(conn, frame),
@@ -492,13 +498,13 @@ export class RoomHost {
 
   publishAgentEvent(event: AgentEvent): void {
     if (event.type === "turn.usage") {
-      this.usage.chargeTurn(event, this.activePrompt?.participantName, this.host.name);
+      this.usage.chargeTurn(event, this.activePrompt ? promptOwner(this.activePrompt) : undefined, this.host);
       this.broadcastUsage();
       this.checkSpendLimit();
       return;
     }
     if ("threadId" in event && typeof event.threadId === "string" && event.threadId) this.threadId = event.threadId;
-    if (event.type === "turn.started") this.usage.turnStarted(event.turnId, this.activePrompt?.participantName);
+    if (event.type === "turn.started") this.usage.turnStarted(event.turnId, this.activePrompt ? promptOwner(this.activePrompt) : undefined);
     this.trackStatus(event);
     const fitted = fitAgentEvent(event);
     trackDecisions(this.openDecisions, fitted, (request) => {
@@ -538,6 +544,14 @@ export class RoomHost {
     if (!this.usage.overSpendLimit()) return false;
     if (this.queueHold?.reason !== "spend-limit") this.holdQueue({ reason: "spend-limit" });
     return true;
+  }
+
+  /**
+   * Why nothing more may be sent to the agent, or undefined when it may: once the cap is spent, a turn already running
+   * finishes, but takes no new instructions (a steer, or changes to a plan).
+   */
+  spendRefusal(): string | undefined {
+    return this.checkSpendLimit() ? `The room has spent its cap of ${formatSpendLimit(this.usage.spendLimitUsd ?? 0)}, so nothing more is sent to the agent until the host raises or removes the spending cap.` : undefined;
   }
 
   /**
@@ -857,6 +871,7 @@ export class RoomHost {
       protocolCapabilities,
       ...(hello.client?.version ? { version: hello.client.version } : {}),
     };
+    if (remembered) this.usage.recognised(participant);
     if (rejoinKey) this.returning.admitted(rejoinKey, participant, reviewerByInvite);
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
@@ -917,6 +932,8 @@ export class RoomHost {
           fail("Workspace acknowledgement does not match the latest checkpoint");
           return;
         }
+        // Said once: every one of these goes to the whole room.
+        if (participant.synced) return;
         participant.synced = true;
         this.broadcast({ type: "participant.synced", participantId: participant.id, sequence: message.sequence, commit: message.commit });
         return;
@@ -965,9 +982,11 @@ export class RoomHost {
         if (feedback !== undefined && (message.decision !== "decline" || !open?.plan)) { fail("Only a plan that is declined can be sent back with changes."); return; }
         // Feedback is instructions the agent acts on, at a prompt's trust: a reviewer who can't prompt can't send it.
         if (feedback !== undefined && !can("prompter")) return;
+        const spent = feedback !== undefined && this.spendRefusal();
+        if (spent) { fail(spent); return; }
         const author = connection.author;
         void this.options.onApproval(participant, message.requestId, message.decision, { ...(session ? { scope: "session" as const } : {}), ...(feedback !== undefined ? { feedback } : {}) })
-          .then(() => { if (feedback !== undefined) this.recordPlanFeedback(participant.name, feedback, author); })
+          .then(() => { if (feedback !== undefined) this.recordPlanFeedback(participant, feedback, author); })
           .catch(failWith(""));
         return;
       }
@@ -977,16 +996,18 @@ export class RoomHost {
         return;
       }
       case "agent.settings.update": {
-        if (!can("prompter")) return;
+        if (!allow("settings", 20) || !can("prompter")) return;
         if (!this.agentConfig) { fail("Agent settings are not available yet"); return; }
         if (this.handoff) { fail(this.handoff); return; }
         const refusal = this.settingsRefusal(message.model, message.effort);
         if (refusal) { fail(refusal); return; }
         const before = this.agentConfig;
+        const changed = settingsChange(before, message.model, message.effort);
+        // Nothing to tell the room, but whoever asked may be waiting for the answer.
+        if (!changed) { this.sendTo(conn, { type: "agent.config", config: before }); return; }
         this.publishAgentConfig({ ...before, model: message.model, effort: message.effort });
         // Everyone's prompts run on the host's account: say who changed what they cost.
-        const changed = settingsChange(before, message.model, message.effort);
-        if (changed) this.notice("settings-changed", `${participant.name} ${changed}.`, "muted");
+        this.notice("settings-changed", `${participant.name} ${changed}.`, "muted");
         return;
       }
       case "prompt.update":
@@ -1000,11 +1021,21 @@ export class RoomHost {
         if (message.type === "prompt.update") {
           const refusal = this.settingsRefusal(message.model, message.effort, true);
           if (refusal) { fail(refusal); return; }
-          const updated: QueuedPrompt = { ...queued, text: message.text, ...(message.model ? { model: message.model } : {}), ...(message.effort ? { effort: message.effort } : {}) };
+          const changed: QueuedPrompt = { ...queued, text: message.text, ...(message.model ? { model: message.model } : {}), ...(message.effort ? { effort: message.effort } : {}) };
+          const edited = changed.text !== queued.text || changed.model !== queued.model || changed.effort !== queued.effort;
+          // It counts as the last editor's, so changing someone else's prompt takes room in the editor's own limit.
+          const limited = edited && promptOwner(queued).id !== participant.id ? this.promptLimitRefusal(participant) : undefined;
+          if (limited) { fail(limited); return; }
+          const editors = edited ? editorsAfter(queued, participant) : undefined;
+          const updated: QueuedPrompt = editors ? { ...changed, editedBy: editors } : changed;
           // Only an edit that grows the prompt can be refused: the host's prompts may already have taken the queue past its bytes.
           if (queuedBytes(updated) > queuedBytes(queued) && this.queuedBytes() - queuedBytes(queued) + queuedBytes(updated) > this.queueLimits.bytes) { fail(queueFullMessage); return; }
           this.queue[index] = updated;
           this.broadcast({ type: "prompt.updated", prompt: updated });
+          // Clients that don't show `editedBy` still show this. Once per editor, not for each change they save.
+          if (editors && participant.id !== queued.participantId && !queued.editedBy?.some((editor) => editor.participantId === participant.id)) {
+            this.notice("prompt-edited", `${participant.name} edited ${queued.participantName}'s queued prompt.`, "muted");
+          }
           return;
         }
         if (message.type === "prompt.remove") {
@@ -1016,6 +1047,8 @@ export class RoomHost {
         }
         if (!this.activePrompt) { fail("There is no active turn to steer"); return; }
         if (this.handoff) { fail(this.handoff); return; }
+        const spent = this.spendRefusal();
+        if (spent) { fail(spent); return; }
         this.steeringPromptIds.add(queued.promptId);
         void this.options.onSteer(queued, this.promptImages.get(queued.promptId)).then(() => {
           this.steeringPromptIds.delete(queued.promptId);
@@ -1043,13 +1076,8 @@ export class RoomHost {
       case "prompt.submit": {
         if (!allow("prompt", 20) || !can("prompter")) return;
         if (this.seenPromptIds.has(message.promptId)) { fail("That prompt was already submitted"); return; }
-        const limit = this.usage.promptLimit;
-        if (limit !== null && !participant.capabilities.includes("reviewer")) {
-          const key = participant.name.toLocaleLowerCase();
-          const starting = this.startingPrompt?.participantName.toLocaleLowerCase() === key ? 1 : 0;
-          const used = this.usage.promptsRun(participant.name) + starting + this.queue.filter((prompt) => prompt.participantName.toLocaleLowerCase() === key).length;
-          if (used >= limit) { fail(`You've reached this room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant. Ask the host to raise it.`); return; }
-        }
+        const limited = this.promptLimitRefusal(participant);
+        if (limited) { fail(limited); return; }
         const settingsRefused = this.settingsRefusal(message.model, message.effort, true);
         if (settingsRefused) { fail(settingsRefused); return; }
         const images = message.images ?? [];
@@ -1139,6 +1167,15 @@ export class RoomHost {
     return window.count <= limit;
   }
 
+  /** Why the prompt limit keeps a participant from one more prompt, or undefined when it doesn't; reviewers are exempt. */
+  private promptLimitRefusal(participant: RoomParticipant): string | undefined {
+    const limit = this.usage.promptLimit;
+    if (limit === null || participant.capabilities.includes("reviewer")) return undefined;
+    const waiting = [...(this.startingPrompt ? [this.startingPrompt] : []), ...this.queue].filter((prompt) => promptOwner(prompt).id === participant.id).length;
+    if (this.usage.promptsRun(participant.id) + waiting < limit) return undefined;
+    return `You've reached this room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant. Ask the host to raise it.`;
+  }
+
   private queuedBytes(): number {
     return this.queue.reduce((sum, prompt) => sum + queuedBytes(prompt), 0);
   }
@@ -1202,19 +1239,25 @@ export class RoomHost {
    * Counts the changes someone asked for when they sent a plan back, once the agent has them: instructions the agent
    * works from, like a steer, so they go in the usage and the prompt records (pull request credit) under their name. The
    * prompt limit never applies, as only the host and reviewers, who are exempt from it, can send a plan back. The turn's
-   * cost stays with whoever's prompt started it. `author`: their git identity, if they shared one.
+   * cost stays with whoever's prompt started it. `participant`: undefined for the host. `author`: their git identity, if
+   * they shared one.
    */
-  recordPlanFeedback(name: string, text: string, author?: GitAuthor): void {
-    this.usage.recordPrompt({ participantName: name, text }, author);
+  recordPlanFeedback(participant: Person = this.host, text: string, author?: GitAuthor): void {
+    this.usage.recordPrompt({ id: participant.id, name: participant.name }, { name: participant.name, text, ...(author ? { author } : {}) });
     this.broadcastUsage();
   }
 
-  /** Counts a prompt that started (or steered the active turn) against its author. */
+  /** Counts a prompt that started (or steered the active turn) against whoever's it is; see `promptOwner`. */
   private recordPrompt(prompt: QueuedPrompt): void {
+    const connected = (id: string) => id === this.host.id ? undefined : this.findParticipant(id)?.connection.author;
     // The identity the author had when they submitted it: they may have left by the time it runs.
-    const author = this.promptAuthors.get(prompt.promptId) ?? (prompt.participantId === this.host.id ? undefined : this.findParticipant(prompt.participantId)?.connection.author);
+    const author = this.promptAuthors.get(prompt.promptId) ?? connected(prompt.participantId);
     this.promptAuthors.delete(prompt.promptId);
-    this.usage.recordPrompt(prompt, author);
+    const editors = (prompt.editedBy ?? []).filter((editor) => editor.participantId !== prompt.participantId).map((editor) => {
+      const identity = connected(editor.participantId);
+      return { name: editor.participantName, ...(identity ? { author: identity } : {}) };
+    });
+    this.usage.recordPrompt(promptOwner(prompt), { name: prompt.participantName, text: prompt.text, ...(author ? { author } : {}), ...(editors.length ? { editors } : {}) });
     this.broadcastUsage();
   }
 
@@ -1293,6 +1336,13 @@ export class RoomHost {
     }
     this.options.transport.broadcast(frame);
   }
+}
+
+/** `editedBy` after `participant` changed a queued prompt: none while its author is the only one who has. */
+function editorsAfter(prompt: QueuedPrompt, participant: RoomParticipant): PromptEditor[] | undefined {
+  const before = prompt.editedBy ?? [];
+  if (!before.length && prompt.participantId === participant.id) return undefined;
+  return [...before.filter((editor) => editor.participantId !== participant.id), { participantId: participant.id, participantName: participant.name }].slice(-maxPromptEditors);
 }
 
 /** What a settings update changed, as "switched the model to X", or undefined when it changed nothing. */
