@@ -19,6 +19,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { PromptNotSentError } from "@multicode/protocol";
 import { CodexAppServerAdapter, codexRoomLaunchFlags } from "./codex.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, tomlValue } from "./codex-profile.js";
 import { credentialSnapshotWarning } from "./codex-sandbox.js";
@@ -393,31 +394,39 @@ describe.skipIf(!codex?.available)(`Codex sandbox with links for protected paths
     expect((await again.sh("echo x > CLAUDE.md")).exitCode).not.toBe(0);
   }, timeout);
 
-  it.runIf(linux)("goes on in the same conversation, with working commands, after AGENTS.md became a link", async () => {
+  it.runIf(linux)("ends the agent once AGENTS.md became a link, and goes on in the same conversation, with working commands, after a restart", async () => {
     const { workspace, policy } = await room(async () => undefined);
     const command = (word: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd: `echo ran-${word}; echo x >> AGENTS.md || echo kept-${word}`, login: false } }] });
     const model = await startFakeModelServer({ openai: [command("one"), { output: [{ type: "text", text: "First." }] }, command("two")], cannedText: "Done." });
-    const agent = await codexAdapterAgainst(model, { executable: codex!.executable, permissionMode: "sandboxed", policy });
-    const failure = () => `\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
+    const options = { executable: codex!.executable, permissionMode: "sandboxed", policy } as const;
+    const first = await codexAdapterAgainst(model, options);
+    const agents = [first];
+    const failure = () => agents.map((agent) => `\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`).join("");
+    const run = async (agent: typeof first, word: string) => {
+      const { turnId } = await agent.adapter.sendPrompt({ promptId: `prompt-${word}`, text: "Go" });
+      expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
+      const output = agent.events.all.flatMap((event) => event.type === "command.exited" ? [event.output ?? ""] : event.type === "command.output" ? [event.text] : []).join("\n");
+      for (const said of [`ran-${word}`, `kept-${word}`]) expect(output, failure()).toContain(said);
+    };
     try {
-      const { threadId } = await agent.adapter.start({ cwd: workspace });
-      const run = async (promptId: string) => {
-        const { turnId } = await agent.adapter.sendPrompt({ promptId, text: "Go" });
-        expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
-      };
-      await run("prompt-1");
+      const { threadId } = await first.adapter.start({ cwd: workspace });
+      await run(first, "one");
       await rm(path.join(workspace, "AGENTS.md"));
       await symlink("rules.md", path.join(workspace, "AGENTS.md"));
       await writeFile(path.join(workspace, "rules.md"), "rules\n");
-      await run("prompt-2");
-      const output = agent.events.all.flatMap((event) => event.type === "command.exited" ? [event.output ?? ""] : event.type === "command.output" ? [event.text] : []).join("\n");
-      for (const said of ["ran-one", "kept-one", "ran-two", "kept-two"]) expect(output, failure()).toContain(said);
+      await expect(first.adapter.sendPrompt({ promptId: "refused", text: "Go" })).rejects.toBeInstanceOf(PromptNotSentError);
+      await first.events.waitFor("agent.exited");
+      expect(first.events.all.some((event) => event.type === "agent.status" && event.text.includes("lead elsewhere")), failure()).toBe(true);
+      expect(first.events.all.filter((event) => event.type === "agent.error"), failure()).toEqual([]);
+
+      // The conversation is in the first one's CODEX_HOME.
+      const second = await codexAdapterAgainst(model, { ...options, resumeThreadId: threadId, environment: { CODEX_HOME: first.home } });
+      agents.push(second);
+      await expect(second.adapter.start({ cwd: workspace })).resolves.toEqual({ threadId });
+      await run(second, "two");
       expect(await readFile(path.join(workspace, "rules.md"), "utf8")).toBe("rules\n");
-      expect(agent.events.all.flatMap((event) => event.type === "agent.started" ? [event.threadId] : []), failure()).toEqual([threadId, threadId]);
-      expect(agent.events.all.filter((event) => event.type === "agent.error" || event.type === "agent.exited"), failure()).toEqual([]);
-      expect(agent.events.all.some((event) => event.type === "agent.status" && event.text.includes("lead elsewhere")), failure()).toBe(true);
     } finally {
-      await agent.cleanup();
+      for (const agent of agents.reverse()) await agent.cleanup();
       await model.close();
     }
   }, 2 * timeout);

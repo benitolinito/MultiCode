@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createConnection, createServer, type Socket } from "node:net";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
 import { clientFeature, closeCode, decodeTransferPackage, delegatedHostIdentity, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent, type TransferOffer } from "@multicode/protocol";
-import { createAgentAdapter, readProjectCommands } from "@multicode/agent-adapters";
+import { CodexAppServerAdapter, type CodexSpawn, createAgentAdapter, readProjectCommands } from "@multicode/agent-adapters";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
 import { controlAddress, HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
@@ -71,6 +73,41 @@ function scriptedAgent(gate: Promise<void> = Promise.resolve(), agentConfig: Age
   /** Sends an event from the agent, as if it had happened. */
   const emit = (event: AgentEvent) => { pending.push(event); wake(); };
   return { adapter, log, finish, emit };
+}
+
+/** A Codex app-server with MultiCode's permission profile that ends each turn as soon as it starts, telling `asked` every request. */
+function lineCodex(asked: (method: string, params: Record<string, unknown>) => void): CodexSpawn {
+  const stdout = new PassThrough(), stderr = new PassThrough();
+  const send = (message: Record<string, unknown>) => { stdout.write(`${JSON.stringify(message)}\n`); };
+  let turns = 0;
+  const results: Record<string, (params: Record<string, unknown>) => Record<string, unknown>> = {
+    "permissionProfile/list": () => ({ data: [{ id: "multicode-room", allowed: true }] }),
+    "model/list": () => ({ data: [{ id: "gpt-test", model: "gpt-test", displayName: "GPT Test", description: "", isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [] }] }),
+    "config/read": () => ({ config: { mcp_servers: {} } }),
+    "thread/start": () => ({ thread: { id: "thr" }, model: "gpt-test", activePermissionProfile: { id: "multicode-room" } }),
+    "thread/resume": (params) => ({ thread: { id: params.threadId }, model: "gpt-test", activePermissionProfile: { id: "multicode-room" } }),
+    "turn/start": () => {
+      const turn = { id: `turn_${++turns}` };
+      setTimeout(() => {
+        send({ method: "turn/started", params: { threadId: "thr", turn } });
+        send({ method: "turn/completed", params: { threadId: "thr", turn: { ...turn, status: "completed" } } });
+      }, 5);
+      return { turn };
+    },
+  };
+  const stdin = new PassThrough();
+  createInterface({ input: stdin }).on("line", (line) => {
+    const { id, method, params = {} } = JSON.parse(line) as { id?: number; method: string; params?: Record<string, unknown> };
+    asked(method, params);
+    if (id !== undefined) send({ id, result: results[method]?.(params) ?? {} });
+  });
+  const exits: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
+  return () => ({
+    stdin, stdout, stderr,
+    kill: (signal = "SIGTERM") => { setImmediate(() => { for (const exit of exits.splice(0)) exit(null, signal); stdout.end(); stderr.end(); }); },
+    onExit: (listener) => { exits.push(listener); },
+    onError: () => undefined,
+  });
 }
 
 describe("HostedRoom", () => {
@@ -377,6 +414,61 @@ describe("HostedRoom", () => {
       expect(saved.room.promptLimit).toBe(7);
       expect(saved.room.queue.map((queued) => queued.text)).toEqual(["waiting"]);
     }, { timeout: 2_500 });
+  });
+
+  it("(moved) keeps a prompt the agent never got when MultiCode ends it, and runs it in the same conversation once restarted", async () => {
+    await freshRepo();
+    const agents = path.join(repo, "AGENTS.md");
+    await writeFile(path.join(repo, "rules.md"), "rules\n");
+    await symlink("rules.md", agents);
+    await run("git", ["add", "."], { cwd: repo });
+    await run("git", ["commit", "-qm", "rules"], { cwd: repo });
+    const asked: Array<{ run: number; method: string; params: Record<string, unknown> }> = [];
+    const openCodex = async (launch: number, saved?: SavedRoom) => {
+      const requested = { name: "Ada", listen: "127.0.0.1", port: "0", relay: relayUrl, agent: "codex" as const };
+      const room = await HostedRoom.open(saved, saved ? launchOptions(requested, "codex", saved) : requested, { store, reporter, createAdapter: async (options) => new CodexAppServerAdapter({
+        spawnProcess: lineCodex((method, params) => asked.push({ run: launch, method, params })),
+        policy: { home: process.env.HOME as string, dataDirectory: path.join(process.env.HOME as string, ".multicode"), platform: "linux" },
+        sandboxSelfTest: false,
+        onDiagnostic: () => undefined,
+        ...(options.resumeSessionId ? { resumeThreadId: options.resumeSessionId } : {}),
+      }) });
+      rooms.push(room);
+      await room.start();
+      return room;
+    };
+    const turns = (run: number) => asked.filter((request) => request.run === run && request.method === "turn/start").map((request) => (request.params.input as Array<{ text?: string }>)[0]?.text);
+    const events = (room: HostedRoom) => room.room.snapshot().transcript.entries.flatMap((entry) => entry.message.type === "agent.event" ? [entry.message.event] : []);
+
+    const room = await openCodex(1);
+    const messages: RoomServerMessage[] = [];
+    const grace = new RoomClient({ invite: parseInvite(readies[0]?.token as string, relayUrl), hello: { name: "Grace", rejoin: newRejoinIdentity(), history: {} }, reconnectDelayMs: 100, onMessage: (message) => { messages.push(message); } });
+    clients.push(grace);
+    grace.start();
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
+    await room.execute({ type: "prompt", text: "first" });
+    await vi.waitFor(() => expect(events(room).some((event) => event.type === "turn.completed")).toBe(true), { timeout: 5_000 });
+    await rm(agents);
+    await writeFile(agents, "a command's\n");
+    await room.execute({ type: "prompt", text: "second" });
+    await room.execute({ type: "prompt", text: "third" });
+    await vi.waitFor(() => expect(room.room.queueHoldState()).toEqual({ reason: "agent-exited" }), { timeout: 5_000 });
+    await vi.waitFor(() => expect(events(room).filter((event) => event.type === "agent.exited")).toHaveLength(1), { timeout: 5_000 });
+    expect(room.room.snapshot().queue.map((prompt) => prompt.text)).toEqual(["second", "third"]);
+    expect(room.room.usageReport().usage).toMatchObject([{ prompts: 1 }]);
+    expect(turns(1)).toEqual(["first"]);
+    // Everyone sees it back in the queue, not failed.
+    await vi.waitFor(() => expect(messages.some((message) => message.type === "agent.event" && message.event.type === "agent.exited")).toBe(true), { timeout: 5_000 });
+    const second = room.room.snapshot().queue[0]!.promptId;
+    expect(messages.flatMap((message) => message.type === "prompt.started" && message.prompt.promptId === second ? [message.type] : message.type === "prompt.removed" && message.promptId === second ? [message.type] : message.type === "prompt.queued" && message.prompt.promptId === second ? [`${message.type} ${message.position}`] : [])).toEqual(["prompt.queued 1", "prompt.started", "prompt.removed", "prompt.queued 1"]);
+    expect(messages.some((message) => message.type === "room.error")).toBe(false);
+
+    await room.pause();
+    const resumed = await openCodex(2, await savedRoom());
+    await vi.waitFor(() => expect(turns(2)).toEqual(["second", "third"]), { timeout: 5_000 });
+    expect(asked.filter((request) => request.run === 2 && request.method.startsWith("thread/st")).map((request) => request.method)).toEqual([]);
+    expect(asked.find((request) => request.run === 2 && request.method === "thread/resume")?.params).toMatchObject({ threadId: "thr", config: { "permissions.multicode-room.filesystem": { [agents]: "read" } } });
+    expect(resumed.room.queueHoldState()).toBeUndefined();
   });
 
   it("(c) forgets its state when ended, but keeps a resumed room's whose reopen failed", async () => {

@@ -333,6 +333,11 @@ export function agentModesOf(config: Pick<AgentConfig, "permissionModes"> | unde
   return config?.permissionModes?.length ? config.permissionModes : agentPermissionModes.filter((mode) => mode !== "sandboxed");
 }
 
+/** Thrown by AgentAdapter.sendPrompt and steer for an agent that ended before the message reached it, so the room keeps the message for when the agent is back. */
+export class PromptNotSentError extends Error {
+  override readonly name = "PromptNotSentError";
+}
+
 export interface AgentAdapter {
   readonly provider: AgentProvider;
   start(options: AgentStartOptions): Promise<{ threadId: string }>;
@@ -704,6 +709,7 @@ export type RoomServerMessage = { seq?: number } & (
   | { type: "participant.left"; participantId: string; name: string }
   | { type: "participant.capabilities"; participantId: string; capabilities: Capability[]; hostWindow?: true }
   | { type: "participant.syncing"; participantId: string; sequence: number }
+  /** `position`: from 1, counting the running prompt. 1 for a prompt that goes back to the front, ahead of others. */
   | { type: "prompt.queued"; prompt: QueuedPrompt; position: number }
   | { type: "prompt.updated"; prompt: QueuedPrompt }
   | { type: "prompt.removed"; promptId: string }

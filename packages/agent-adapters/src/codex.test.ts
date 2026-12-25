@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type AgentEvent, type AgentPermissionMode, productVersion } from "@multicode/protocol";
+import { type AgentEvent, type AgentPermissionMode, productVersion, PromptNotSentError } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type CodexPathContext, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, resolvedPermissions, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import { revisePlanText, sandboxRetryNotice } from "./codex-policy.js";
@@ -1466,93 +1466,153 @@ describe("CodexAppServerAdapter permission profile", () => {
   });
 
   describe("when a protected path leads elsewhere during the room (Linux)", () => {
-    /** A room whose CLAUDE.md links to AGENTS.md, with the Codex that takes over once it restarts, and what the room is told. */
-    async function linkedRoom(platform: NodeJS.Platform = "linux") {
+    /** A room whose CLAUDE.md links to AGENTS.md, and what it is told. */
+    async function linkedRoom(options: { platform?: NodeJS.Platform; spawnProcess?: (fake: ScriptedCodex) => CodexSpawn; permissionMode?: AgentPermissionMode } = {}) {
       const paths = await profileFixture();
       const claude = path.join(paths.workspace, "CLAUDE.md"), agents = path.join(paths.workspace, "AGENTS.md");
       await writeFile(agents, "rules\n");
       await symlink("AGENTS.md", claude);
-      const first = scriptedCodex(), second = scriptedCodex();
-      const spawns: CodexSpawn[] = [first.spawn, second.spawn];
-      const { adapter, diagnostics } = await startProfiled(paths, { fake: first, spawnProcess: (...args) => (spawns.shift() as CodexSpawn)(...args), platform });
+      const fake = scriptedCodex();
+      const { adapter, diagnostics } = await startProfiled(paths, { fake, ...(options.platform ? { platform: options.platform } : {}), ...(options.spawnProcess ? { spawnProcess: options.spawnProcess(fake) } : {}), ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}) });
       const events: AgentEvent[] = [];
-      void (async () => { for await (const event of adapter.events()) events.push(event); })();
+      const ended = (async () => { for await (const event of adapter.events()) events.push(event); })();
       const told = () => events.filter((event) => event.type === "agent.status" && event.kind === "warning" && event.text.includes("lead elsewhere"));
-      const prompt = async (fake: ScriptedCodex, turnId: string) => {
+      const exits = () => events.filter((event) => event.type === "agent.exited");
+      /** A command replaces the link with a file of its own. */
+      const move = async () => { await rm(claude); await writeFile(claude, "a command's\n"); };
+      const prompt = async (turnId: string) => {
         const sending = adapter.sendPrompt({ promptId: turnId, text: "Go" });
         for (;;) {
           const message = await fake.nextWrite();
           if (message.method === "turn/start") { fake.send({ id: message.id!, result: { turn: { id: turnId } } }); break; }
-          const reply = message.id !== undefined && message.method ? await (defaultHandlers[message.method] ?? (() => ({ result: {} })))((message.params ?? {}) as Record<string, unknown>) : undefined;
-          if (reply) fake.send({ id: message.id!, ...reply });
+          if (message.id !== undefined && message.method) fake.send({ id: message.id, result: message.method === "collaborationMode/list" ? { data: [{ name: "Plan", mode: "plan" }, { name: "Default", mode: "default" }] } : {} });
         }
         return sending;
       };
-      const endTurn = async (fake: ScriptedCodex, turnId: string) => { fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: turnId, status: "completed" } } }); await fake.flush(); };
-      return { paths, claude, agents, first, second, adapter, diagnostics, events, told, prompt, endTurn };
+      const endTurn = async (turnId: string) => { fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: turnId, status: "completed" } } }); await fake.flush(); };
+      return { paths, claude, agents, fake, adapter, diagnostics, events, ended, told, exits, move, prompt, endTurn };
     }
 
-    it("tells the room once, then restarts Codex in the same conversation with the profile made again", async () => {
+    it("tells the room once, lets the turn finish, then ends the agent", async () => {
       const room = await linkedRoom();
-      expect(threadFilesystem(room.first)).toMatchObject({ [room.agents]: "read" });
-      expect(threadFilesystem(room.first)).not.toHaveProperty([room.claude]);
-      await room.prompt(room.first, "turn_1");
-      await rm(room.claude);
-      await writeFile(room.claude, "a command's\n");
-      const command = (id: string) => room.first.send({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id, command: "x", cwd: room.paths.workspace, status: "completed", exitCode: 0, aggregatedOutput: "" } } });
+      expect(threadFilesystem(room.fake)).toMatchObject({ [room.agents]: "read" });
+      expect(threadFilesystem(room.fake)).not.toHaveProperty([room.claude]);
+      await room.prompt("turn_1");
+      await room.move();
+      const command = (id: string) => room.fake.send({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id, command: "x", cwd: room.paths.workspace, status: "completed", exitCode: 0, aggregatedOutput: "" } } });
       command("cmd_1");
       await vi.waitFor(() => expect(room.told()).toHaveLength(1));
-      expect(room.told()[0]).toMatchObject({ turnId: "turn_1", tone: "warning", text: expect.stringMatching(/a link was added, changed or removed.*: CLAUDE\.md\. .*before the next prompt$/) });
+      // What the host does comes before the paths, which can be long enough to be cut off.
+      expect(room.told()[0]).toMatchObject({ turnId: "turn_1", tone: "warning", text: expect.stringMatching(/a link was added, changed or removed\), so MultiCode stops Codex as soon as no turn is running\. .*the host checks them and restarts the room: reloading the VS Code window keeps this room; from the terminal, .*\. Check: CLAUDE\.md$/) });
       command("cmd_2");
-      await room.endTurn(room.first, "turn_1");
-      expect(room.second.spawned).toEqual([]);
+      await room.fake.flush();
+      expect(room.fake.killed).toEqual([]);
 
-      await expect(room.prompt(room.second, "turn_2")).resolves.toEqual({ turnId: "turn_2" });
-      const [resumed] = sent(room.second, "thread/resume");
-      expect(resumed?.params).toMatchObject({ threadId: "thr_p", permissions: "multicode-room" });
-      expect((resumed?.params?.config as Record<string, unknown>)["permissions.multicode-room.filesystem"]).toMatchObject({ [room.claude]: "read", [room.agents]: "read" });
-      expect(room.first.killed).toEqual(["SIGTERM"]);
+      await room.endTurn("turn_1");
+      await room.ended;
+      expect(room.fake.killed).toEqual(["SIGTERM"]);
       expect(room.told()).toHaveLength(1);
-      expect(room.events.some((event) => event.type === "agent.exited")).toBe(false);
-      // Nothing moved since: the next prompt goes to the same Codex.
-      await room.endTurn(room.second, "turn_2");
-      await room.prompt(room.second, "turn_3");
-      await room.adapter.stop();
+      expect(room.events.slice(-2)).toMatchObject([{ type: "turn.completed", turnId: "turn_1", status: "completed" }, { type: "agent.exited", signal: "SIGTERM" }]);
+      expect(room.exits()).toHaveLength(1);
+      expect(room.events.some((event) => event.type === "agent.error")).toBe(false);
+      await expect(room.adapter.sendPrompt({ promptId: "late", text: "Go" })).rejects.toBeInstanceOf(PromptNotSentError);
+      expect(room.fake.spawned).toHaveLength(1);
     });
 
-    it("takes a path that became a link out of the profile before the next prompt", async () => {
+    it("ends the agent instead of starting a turn when a path moved between turns", async () => {
       const room = await linkedRoom();
-      await room.prompt(room.first, "turn_1");
-      await room.endTurn(room.first, "turn_1");
-      await rm(room.agents);
-      await writeFile(path.join(room.paths.workspace, "rules.md"), "rules\n");
-      await symlink("rules.md", room.agents);
-      await room.prompt(room.second, "turn_2");
-      const filesystem = (sent(room.second, "thread/resume")[0]?.params?.config as Record<string, unknown>)["permissions.multicode-room.filesystem"];
-      expect(filesystem).toMatchObject({ [path.join(room.paths.workspace, "rules.md")]: "read" });
-      expect(filesystem).not.toHaveProperty([room.agents]);
-      expect(room.told()).not.toEqual([]);
-      await room.adapter.stop();
+      await room.prompt("turn_1");
+      await room.endTurn("turn_1");
+      expect(room.fake.killed).toEqual([]);
+      await room.move();
+      for (const text of ["Go", "/compact"]) await expect(room.adapter.sendPrompt({ promptId: text, text })).rejects.toBeInstanceOf(PromptNotSentError);
+      await room.ended;
+      expect(sent(room.fake, "turn/start")).toHaveLength(1);
+      expect(sent(room.fake, "thread/compact/start")).toEqual([]);
+      expect(room.told()).toHaveLength(1);
+      expect(room.exits()).toHaveLength(1);
     });
 
-    it("ends the agent when Codex doesn't come back", async () => {
-      const room = await linkedRoom();
-      await rm(room.claude);
-      const sending = room.adapter.sendPrompt({ promptId: "p", text: "Go" });
-      const answered = (async () => { const message = await room.second.nextWrite(); room.second.send({ id: message.id!, error: { message: "no" } }); })();
-      await expect(sending).rejects.toThrow("Codex did not start again after a protected path changed: no");
-      await answered;
-      await vi.waitFor(() => expect(room.events.filter((event) => event.type === "agent.exited")).toHaveLength(1));
+    it("looks for new nested names once Codex is gone, before the room is told", async () => {
+      const git = (room: { paths: ProfileFixture }) => path.join(room.paths.workspace, "pkg", ".git");
+      // Moved in while Codex stops: what was there when the room began doesn't cover it.
+      const room = await linkedRoom({ spawnProcess: (fake) => (...args) => {
+        const child = fake.spawn(...args);
+        return { ...child, kill: (signal) => { void mkdir(git(room), { recursive: true }).then(() => child.kill(signal)); } };
+      } });
+      await room.move();
+      await expect(room.adapter.sendPrompt({ promptId: "p", text: "Go" })).rejects.toBeInstanceOf(PromptNotSentError);
+      await room.ended;
+      expect(await readdir(path.dirname(git(room)))).toEqual([expect.stringMatching(/^\.git\.multicode-quarantined-/)]);
+      expect(room.events.slice(-2)).toMatchObject([{ type: "agent.status", text: expect.stringContaining("MultiCode renamed them") }, { type: "agent.exited" }]);
+    });
+
+    it("says that the agent is gone once, even when Codex can't be stopped, and has the host's own stop wait for it", async () => {
+      const signals: Array<NodeJS.Signals | undefined> = [];
+      const room = await linkedRoom({ spawnProcess: (fake) => (...args) => ({ ...fake.spawn(...args), kill: (signal) => { signals.push(signal); } }) });
+      await room.move();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const sending = room.adapter.sendPrompt({ promptId: "p", text: "Go" }).catch((error: unknown) => error);
+        await vi.waitFor(() => expect(signals).toEqual(["SIGTERM"]), { interval: 5 });
+        let stopped = false;
+        const stopping = room.adapter.stop().then(() => { stopped = true; });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(stopped).toBe(false);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await stopping;
+        expect(await sending).toBeInstanceOf(PromptNotSentError);
+      } finally {
+        vi.useRealTimers();
+      }
+      await room.ended;
+      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(room.exits()).toHaveLength(1);
+      // It goes at last: the room has been told.
+      room.fake.exit(null, "SIGKILL");
+      await room.fake.flush();
+      expect(room.exits()).toHaveLength(1);
+    });
+
+    it("starts nothing more for a plan either: a steer is refused, and an accepted plan ends with the agent", async () => {
+      for (const answer of ["steer", "accept"] as const) {
+        const room = await linkedRoom({ permissionMode: "plan" });
+        await room.prompt("turn_1");
+        room.fake.send({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "plan", id: "plan_1", text: "1. Fix it" } } });
+        await room.endTurn("turn_1");
+        await vi.waitFor(() => expect(room.events.some((event) => event.type === "approval.requested")).toBe(true));
+        await room.move();
+        if (answer === "steer") await expect(room.adapter.steer({ promptId: "s", text: "Also the docs" })).rejects.toBeInstanceOf(PromptNotSentError);
+        else await room.adapter.resolveApproval("codex-plan:turn_1", "accept");
+        await room.ended;
+        expect(sent(room.fake, "turn/start")).toHaveLength(1);
+        expect(room.events.filter((event) => event.type === "turn.completed" || event.type === "agent.exited")).toMatchObject([{ turnId: "turn_1", status: "process-exited" }, { type: "agent.exited" }]);
+      }
     });
 
     it("changes nothing on macOS, where the profile names the link itself", async () => {
-      const room = await linkedRoom("darwin");
-      expect(threadFilesystem(room.first)).toMatchObject({ [room.claude]: "read" });
+      const room = await linkedRoom({ platform: "darwin" });
+      expect(threadFilesystem(room.fake)).toMatchObject({ [room.claude]: "read" });
       await rm(room.claude);
-      await room.prompt(room.first, "turn_1");
+      await room.prompt("turn_1");
+      await room.endTurn("turn_1");
+      await room.prompt("turn_2");
       expect(room.told()).toEqual([]);
       await room.adapter.stop();
     });
+  });
+
+  it("doesn't start Codex again without the profile once the agent was stopped", async () => {
+    const paths = await profileFixture();
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined });
+    const starting = adapter.start({ cwd: paths.workspace }).catch((error: unknown) => error);
+    await fake.nextWrite();
+    fake.stderr("error loading config\n");
+    await fake.flush();
+    await adapter.stop();
+    expect(await starting).toBeInstanceOf(Error);
+    expect(fake.spawned).toHaveLength(1);
   });
 
   it("turns memories off for a resumed thread, and still opens when Codex cannot", async () => {

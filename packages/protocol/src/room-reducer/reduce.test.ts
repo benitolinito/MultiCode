@@ -248,6 +248,18 @@ describe("reduceRoom family 2: queue, prompts, interrupts and turns", () => {
     expect(run([[{ type: "prompt.removed", promptId: "B" }]], view).view.queue).toEqual([]);
   });
 
+  it("puts a started prompt the agent never got back in front of the others", () => {
+    const { view } = run([
+      [welcomeWith({ queue: [mine("A"), mine("B")] })],
+      [{ type: "prompt.started", prompt: mine("A") }],
+      [{ type: "prompt.removed", promptId: "A" }],
+      [{ type: "prompt.queued", prompt: mine("A"), position: 1 }],
+      [{ type: "prompt.queued", prompt: mine("C"), position: 3 }],
+    ]);
+    expect(view.activePrompt).toBeNull();
+    expect(view.queue).toEqual([mine("A"), mine("B"), mine("C")]);
+  });
+
   it("ignores a queued message for the prompt that is already running", () => {
     const started = run([[{ type: "prompt.started", prompt: prompt("A") }]]).view;
     const result = reduceRoom(started, { type: "prompt.queued", prompt: prompt("A"), position: 1 }, 1);

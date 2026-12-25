@@ -44,6 +44,7 @@ import {
   type QueuedPrompt,
   type ReviewerExchange,
   type ReviewerVerifier,
+  PromptNotSentError,
   type RoomClientMessage,
   type RoomParticipant,
   type RoomServerMessage,
@@ -1293,6 +1294,7 @@ export class RoomHost {
     // Counted once the agent has it: a prompt that never started costs its author nothing.
     void this.options.onPrompt(prompt, images).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
       settled();
+      if (error instanceof PromptNotSentError) { this.putBack(prompt, images); return; }
       this.promptAuthors.delete(prompt.promptId);
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });
       if (this.activePrompt?.promptId === prompt.promptId) {
@@ -1302,6 +1304,17 @@ export class RoomHost {
       }
       this.dispatchNext();
     });
+  }
+
+  /** Puts a prompt back at the front of the queue, which waits for the room to be restarted: the agent ended before it got it. */
+  private putBack(prompt: QueuedPrompt, images: PromptImage[] | undefined): void {
+    if (this.activePrompt?.promptId === prompt.promptId) this.activePrompt = null;
+    this.queue.unshift(prompt);
+    if (images) this.promptImages.set(prompt.promptId, images);
+    // Clients showed it as started; older ones now show it last, until the room is restarted.
+    this.broadcast({ type: "prompt.removed", promptId: prompt.promptId });
+    this.broadcast({ type: "prompt.queued", prompt, position: 1 });
+    this.holdQueue({ reason: "agent-exited" });
   }
 
   /**

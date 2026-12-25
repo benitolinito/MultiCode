@@ -94,9 +94,12 @@ export const nestedArrivedWarning = (files: readonly string[]) =>
 export const nestedQuarantinedWarning = (moves: ReadonlyArray<readonly [from: string, to: string]>) =>
   `New protected names such as .git, or folders git takes for a repository, appeared in the workspace during the room (Codex's sandbox can't always stop that, such as for a folder a command moves in). MultiCode renamed them so that git and VS Code don't use them; check what one holds before you rename it back: ${shownPaths(moves.map(([from, to]) => `${from} (now ${path.basename(to)})`))}`;
 
-/** On Linux, for protected paths that lead elsewhere than when the profile was made (CodexRoomProfile.moved). */
+/** On Linux, where Codex's sandbox can't keep a command from replacing a link, for protected paths that lead elsewhere than when the profile was made (CodexRoomProfile.moved). */
 export const movedPathsWarning = (files: readonly string[]) =>
-  `Protected paths in the workspace lead elsewhere than when Codex's sandbox was set up, because a link was added, changed or removed (on Linux Codex's sandbox can't keep a command from replacing a link), so commands may be able to change what they name now, or may not run: ${shownPaths(files)}. Check them before you rely on them. MultiCode restarts Codex with the sandbox set up again before the next prompt`;
+  `Protected paths in the workspace lead elsewhere than when Codex's sandbox was set up (a link was added, changed or removed), so MultiCode stops Codex as soon as no turn is running. To carry on, the host checks them and restarts the room: reloading the VS Code window keeps this room; from the terminal, the host ends it and hosts the conversation again in a new one. Check: ${shownPaths(files)}`;
+
+/** Why a prompt didn't reach Codex then. */
+export const movedPathsStopped = "MultiCode stopped Codex, because protected paths in the workspace lead elsewhere than when its sandbox was set up";
 
 /** What MultiCode adds to a name it renames: random, so a command can't make the rename fail by taking the name first. */
 const quarantineSuffix = () => `.multicode-quarantined-${randomBytes(4).toString("hex")}`;

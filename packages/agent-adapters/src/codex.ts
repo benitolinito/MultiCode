@@ -18,14 +18,14 @@ import type {
   ConversationRewind,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion, readLines } from "@multicode/protocol";
+import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion, PromptNotSentError, readLines } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactRequestSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexApprovalRequest, codexTokenUsage, createCodexNormalizationState, fileChangeApprovalDetails, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName, roomPath } from "./tools.js";
@@ -222,6 +222,8 @@ function approvalResponse(approval: PendingApproval, decision: ApprovalDecision)
  * rather than a ChildProcess, so tests can fake it and @types/node changes to
  * ChildProcess events cannot break production code.
  */
+interface CodexExit { exitCode: number | null; signal: NodeJS.Signals | null }
+
 export interface CodexProcess {
   readonly stdin: Writable;
   readonly stdout: Readable;
@@ -372,10 +374,12 @@ const stdinErrorGraceMs = 1_000;
 export class CodexAppServerAdapter implements AgentAdapter {
   readonly provider = "codex" as const;
   private process: CodexProcess | undefined;
-  /** Settles when each process has exited (or failed: see launch). */
-  private readonly exits = new WeakMap<CodexProcess, Promise<void>>();
-  /** Settles once stop() has seen Codex exit and taken its last look for nested arrivals. */
+  /** Settles when each process has exited, with how, or failed (see launch). */
+  private readonly exits = new WeakMap<CodexProcess, Promise<CodexExit | undefined>>();
+  /** Settles once stop() has seen Codex exit, taken its last look for nested arrivals and told the room. */
   private stopped: Promise<void> | undefined;
+  /** The stop() of a room whose protected paths lead elsewhere (endIfMoved). */
+  private ending: Promise<void> | undefined;
   /** Processes replaced by a retry: their exit and output no longer concern the room. */
   private readonly superseded = new WeakSet<CodexProcess>();
   /** The process whose exit before initialize answers start() retries without the profile. */
@@ -675,13 +679,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
     await Promise.all([this.checkMovedPaths(turnId), this.checkNestedArrivals(turnId, last)]);
   }
 
-  /** Tells the room and the host, once each, of protected paths that lead elsewhere than the profile has them, and says whether any do. */
+  /** Tells the room and the host, once each, of protected paths that lead elsewhere than the profile has them, and says whether any did so far. */
   private async checkMovedPaths(turnId: string | undefined): Promise<boolean> {
     const { profile, policy } = this;
     if (!this.profileActive || !profile || !policy) return false;
     const moved = await profile.moved().catch(() => []);
-    // Made again meanwhile.
-    if (this.profile?.moved !== profile.moved) return false;
     const fresh = moved.filter((file) => !this.movedPaths.has(file));
     if (fresh.length) {
       for (const file of fresh) this.movedPaths.add(file);
@@ -689,40 +691,24 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.diagnose({ level: "notice", text });
       this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", text, { turnId, tone: "warning" }));
     }
-    return moved.length > 0;
+    return this.movedPaths.size > 0;
   }
 
   /**
-   * Before a prompt: when a protected path leads elsewhere by now (CodexRoomProfile.moved), makes the profile again and
-   * restarts Codex with it, in the same conversation. Codex takes a thread's profile only as it loads the thread. Without
-   * this, a `CLAUDE.md` that became a link would make every later command fail, and one that stopped being a link would
-   * stay open to commands. A Codex that doesn't come back ends the agent, as one that exits does.
+   * Stops Codex for good when a protected path leads elsewhere by now (CodexRoomProfile.moved), and says whether it
+   * did: once a room turn has ended, and before one starts. Codex takes a thread's profile only as it loads the
+   * thread, so a `CLAUDE.md` that became a link would make every later command fail, and one that stopped being a
+   * link would stay open to commands. A profile made now would trust what commands left in the workspace, so the host
+   * looks at it and restarts the room, as when Codex exits by itself. `unlessBusy`: not under a turn that has started
+   * meanwhile, which looks for itself.
    */
-  private async refreshProfile(): Promise<void> {
-    const { cwd, threadId, process: child } = this;
-    if (!cwd || !threadId || !child || !await this.checkMovedPaths(undefined)) return;
-    // What commands brought in would count as there from the start for the next walks.
-    await this.checkNestedArrivals(undefined);
-    if (this.process !== child || this.stopping) return;
-    this.superseded.add(child);
-    try {
-      const exited = this.exits.get(child) ?? Promise.resolve();
-      child.kill("SIGTERM");
-      if (!await settlesWithin(exited, stopGraceMs)) child.kill("SIGKILL");
-      this.fail(new Error("Codex was restarted"));
-      this.movedPaths.clear();
-      this.nestedUnblocked = [];
-      this.unguardedWarning = undefined;
-      this.sandbox = { ...this.sandbox, warnings: [] };
-      const { model, effort } = this.config;
-      await this.connect(cwd, await this.prepareProfile(cwd));
-      await this.openThread({ cwd, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, this.roomTurns.length ? threadId : undefined); // Codex keeps no thread without a turn.
-    } catch (error) {
-      const now = this.process;
-      if (now && !this.superseded.has(now)) now.kill("SIGKILL"); // Its exit tells the room.
-      else this.end(null, null);
-      throw new Error(`Codex did not start again after a protected path changed: ${error instanceof Error ? error.message : String(error)}`);
+  private async endIfMoved(turnId?: string, unlessBusy = false): Promise<boolean> {
+    if (!this.ending) {
+      if (!await this.checkMovedPaths(turnId) || (unlessBusy && this.busy())) return false;
+      this.ending ??= this.stop().catch(() => undefined); // It has told the room even so.
     }
+    await this.ending;
+    return true;
   }
 
   /**
@@ -794,7 +780,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** Starts `codex app-server` with the room's launch flags, then `flags` (the profile's, or none for the legacy sandbox). */
   private launch(cwd: string, flags: readonly string[]): CodexProcess {
-    // Stopped while Codex was being started again (refreshProfile).
+    // Stopped while Codex was being started again without the profile (connect).
     if (this.stopping) throw new Error("the agent was stopped");
     const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", ...codexRoomLaunchFlags(this.options.environment ?? process.env), ...flags, "--stdio"], {
       cwd,
@@ -802,7 +788,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     });
     this.process = child;
     // An error is a Codex that never started, or one that cannot be signalled, so stop() has nothing to wait for.
-    this.exits.set(child, new Promise((resolve) => { child.onExit(() => resolve()); child.onError(() => resolve()); }));
+    this.exits.set(child, new Promise((resolve) => { child.onExit((exitCode, signal) => resolve({ exitCode, signal })); child.onError(() => resolve(undefined)); }));
     const current = () => !this.superseded.has(child);
 
     child.onError((error) => { if (current()) this.fail(error); });
@@ -1020,7 +1006,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return this.outputTail.slice(-count);
   }
 
-  private async openThread(options: AgentStartOptions, resumeThreadId = this.options.resumeThreadId): Promise<{ threadId: string }> {
+  private async openThread(options: AgentStartOptions): Promise<{ threadId: string }> {
     let models: AgentModel[] = [];
     try {
       models = codexModels(await this.request("model/list", {}));
@@ -1078,6 +1064,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     let result: JsonObject | undefined;
     let resumed = false;
+    const { resumeThreadId } = this.options;
     if (resumeThreadId) {
       // The conversation's turns stay in Codex; the room only needs the thread back.
       // `permissions` is per thread, so a thread first run under the legacy policy resumes under the profile.
@@ -1162,12 +1149,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
-    if (!this.threadId) throw new Error("Codex adapter is not started");
+    const { threadId } = this;
+    if (!threadId) throw new Error("Codex adapter is not started");
     if (this.busy()) throw new Error("A Codex turn is already active; queue or interrupt it first");
     return this.startTurn(async () => {
-      await this.refreshProfile();
-      const { threadId } = this;
-      if (!threadId) throw new Error("Codex adapter is not started");
+      if (await this.endIfMoved()) throw new PromptNotSentError(movedPathsStopped);
       if (prompt.text.trim() === "/compact") return this.compact(threadId);
       const { policy, state } = await this.turnPolicy(prompt);
       const result = await this.request("turn/start", {
@@ -1317,6 +1303,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async steer(prompt: AgentPrompt): Promise<{ turnId: string }> {
+    // These start another Codex turn: before the plan is answered, so that the room keeps the message in its queue.
+    if ((this.held || this.finishing) && await this.endIfMoved()) throw new PromptNotSentError(movedPathsStopped);
     const held = this.held;
     if (held) {
       // The plan is not approved: the steer is the room's answer, and Codex goes on in the same room turn, still planning.
@@ -1379,10 +1367,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return [...this.childTurns.values()].some((child) => child.roomTurnId === roomTurnId);
   }
 
+  /** Tells the room its turn has ended, and ends the agent when it can't take another (endIfMoved). */
+  private completeRoomTurn(completion: TurnCompleted): void {
+    this.eventQueue.push(completion);
+    if (completion.status !== "process-exited") void this.endIfMoved(completion.turnId, true);
+  }
+
   /** Ends the room's turn, once the sub-agents Codex started in it are done too. */
   private endRoomTurn(completion: TurnCompleted): void {
     if (!this.hasSubagents(completion.turnId) || completion.status === "process-exited" || this.stoppedTurnId === completion.turnId) {
-      this.eventQueue.push(completion);
+      this.completeRoomTurn(completion);
       return;
     }
     this.finishing = completion;
@@ -1465,7 +1459,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (this.finishing) {
       const completion = this.finishing;
       this.finishing = undefined;
-      this.eventQueue.push({ ...completion, status });
+      this.completeRoomTurn({ ...completion, status });
       return;
     }
     const continuation = this.continuing?.released ? undefined : this.continuing;
@@ -1481,7 +1475,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * Starts the Codex turn that continues a held room turn, under the current
    * mode's policy. Its events carry the room turn's id, and its turn.started
    * is not shown: for the room it is the same turn. A failed start ends the
-   * room turn as failed.
+   * room turn as failed, and one that ended the agent (endIfMoved) as such.
    */
   private async continueHeld(held: HeldTurn, prompt: AgentPrompt): Promise<void> {
     const continuation: Continuation = this.continuing?.held === held ? this.continuing : { held };
@@ -1489,6 +1483,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.continuing = continuation;
     try {
       if (!this.threadId) throw new Error("Codex adapter is not started");
+      if (await this.endIfMoved(held.completion.turnId)) throw new PromptNotSentError(movedPathsStopped);
       const { policy, state } = await this.turnPolicy(prompt);
       const result = await this.request("turn/start", {
         threadId: this.threadId,
@@ -1510,7 +1505,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (continuation.released) return;
       continuation.released = true;
       this.eventQueue.push({ type: "agent.error", message: redactRequestSecrets(`Codex could not continue the turn: ${error instanceof Error ? error.message : String(error)}`, this.options.environment ?? process.env) });
-      this.endRoomTurn({ ...held.completion, status: "failed" });
+      this.endRoomTurn({ ...held.completion, status: error instanceof PromptNotSentError ? "process-exited" : "failed" });
       return;
     }
     // Outside the try: the turn started, so Codex's own completion ends the room turn even if this stop fails.
@@ -1538,16 +1533,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   async stop(): Promise<void> {
     const child = this.process;
-    if (!child) return;
+    // Already stopping (endIfMoved): the caller releases the room only once that is done.
+    if (!child) { await this.stopped; return; }
     const turnId = this.activeTurnId ? this.turnAlias.get(this.activeTurnId) ?? this.activeTurnId : this.finishing?.turnId;
     this.stopping = true;
     this.process = undefined;
     let settle = () => undefined as void;
     this.stopped = new Promise((resolve) => { settle = resolve; });
+    let exit = undefined as CodexExit | undefined;
     try {
       // Waits for Codex to exit, so the room is not released, nor the workspace looked at a last time, while it
       // still runs commands. One that ignores SIGTERM is killed.
-      const exited = this.exits.get(child) ?? Promise.resolve();
+      const exited = (this.exits.get(child) ?? Promise.resolve(undefined)).then((how) => { exit = how; });
       child.kill("SIGTERM");
       if (!await settlesWithin(exited, stopGraceMs)) {
         child.kill("SIGKILL");
@@ -1557,6 +1554,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // check; none when no thread ran (`multicode doctor`'s checkSandbox).
       if (this.threadId) await this.checkWorkspace(turnId, true);
     } finally {
+      // After the last look, whose warning the room gets before the events end.
+      this.end(exit?.exitCode ?? null, exit?.signal ?? null);
       settle();
     }
   }
@@ -1567,9 +1566,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([stderrClosed, new Promise<void>((resolve) => { timer = setTimeout(resolve, stderrDrainMs); })]);
     clearTimeout(timer);
-    // stop()'s last look (checkNestedArrivals) comes after this exit; its warning goes out before the stream ends.
-    if (this.stopping) await this.stopped;
-    if (this.superseded.has(child)) return;
+    // stop() tells the room itself, after its last look (checkNestedArrivals).
+    if (this.stopping || this.superseded.has(child)) return;
     const exited = `Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`;
     if (this.retryable === child) {
       // Before initialize answered, with the profile's flags: start() runs Codex again without them.
@@ -1577,7 +1575,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.fail(new CodexEarlyExit(exited));
       return;
     }
-    if (!this.stopping && this.threadId && (exitCode !== 0 || signal !== null)) {
+    if (this.threadId && (exitCode !== 0 || signal !== null)) {
       // The room learns that Codex died, never what it printed; the host's log has the details.
       this.eventQueue.push({ type: "agent.error", message: `${exited}${signal ? ` (${signal})` : ""}. Details are in the host's MultiCode log.` });
       const tail = this.stderrTail(10);
@@ -1586,8 +1584,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.end(exitCode, signal);
   }
 
-  /** Tells the room Codex is gone, and ends the events. */
+  /** Tells the room Codex is gone, and ends the events; once only. */
   private end(exitCode: number | null, signal: NodeJS.Signals | null): void {
+    if (this.eventQueue.isClosed) return;
     this.withdrawApprovals("Codex exited");
     this.releaseHeld("process-exited");
     this.eventQueue.push({ type: "agent.exited", exitCode, signal });
@@ -1821,7 +1820,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (this.finishing && !this.hasSubagents(this.finishing.turnId)) {
       const completion = this.finishing;
       this.finishing = undefined;
-      this.eventQueue.push(completion);
+      this.completeRoomTurn(completion);
     }
   }
 

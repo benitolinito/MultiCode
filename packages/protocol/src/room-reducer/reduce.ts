@@ -103,7 +103,9 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
     case "participant.syncing":
       return updateParticipant(view, message.participantId, { synced: message.type === "participant.synced" });
     case "prompt.queued":
-      return [view.activePrompt, ...view.queue].some((prompt) => prompt?.promptId === message.prompt.promptId) ? view : { ...view, queue: [...view.queue, message.prompt] };
+      if ([view.activePrompt, ...view.queue].some((prompt) => prompt?.promptId === message.prompt.promptId)) return view;
+      // First with others waiting: the agent ended before it got this one, so the host put it back.
+      return { ...view, queue: message.position === 1 ? [message.prompt, ...view.queue] : [...view.queue, message.prompt] };
     case "prompt.updated":
       return { ...view, queue: view.queue.map((prompt) => prompt.promptId === message.prompt.promptId ? message.prompt : prompt) };
     case "prompt.removed": {
