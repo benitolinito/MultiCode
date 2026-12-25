@@ -7,7 +7,18 @@ describe("redactRequestSecrets", () => {
     expect(redactRequestSecrets("unexpected status 401: bad key gateway-key-value, url: https://me:pass@gw.example/v1/responses?api-key=abc&v=2, cf-ray: 1", environment))
       .toBe("unexpected status 401: bad key [REDACTED], url: https://[REDACTED]@gw.example/v1/responses?api-key=[REDACTED]&v=[REDACTED] cf-ray: 1");
     expect(redactRequestSecrets("see https://example.com/docs#a?b=c and querty-layout, or mail a@b.c", environment)).toBe("see https://example.com/docs#a?b=[REDACTED] and querty-layout, or mail a@b.c");
+    expect(redactRequestSecrets("https://gw.example/v1?a?key=abc&?b=c", {})).toBe("https://gw.example/v1?a?key=[REDACTED]&?b=[REDACTED]");
     expect(redactRequestSecrets("OPENAI sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123", {})).toBe("OPENAI [REDACTED]");
+  });
+});
+
+describe("redactRequestSecrets on long text", () => {
+  it.each(["?", "&", "?a", "/?", "@", "https://", "http://a@", "?a=", "#"])("takes time in proportion to a URL full of %s", (piece) => {
+    const text = `http://a/${piece.repeat(Math.ceil(120_000 / piece.length))}`;
+    const started = performance.now();
+    redactRequestSecrets(text, {});
+    // A few milliseconds; trying the same characters again from every start takes over ten seconds.
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
 

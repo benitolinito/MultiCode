@@ -87,7 +87,7 @@ export function redactRequestSecrets(text: string, environment: NodeJS.ProcessEn
   for (const value of values) redacted = redacted.split(value).join("[REDACTED]");
   return redacted.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, (url) => url
     .replace(/^([a-z]+:\/\/)[^/?#]*@/i, "$1[REDACTED]@")
-    .replace(/([?&][^=&#]*=)[^&#]*/g, "$1[REDACTED]"));
+    .replace(/([?&][^=&#?]*=)[^&#]*/g, "$1[REDACTED]"));
 }
 
 /** Terminal colour and cursor sequences, which a log file would otherwise keep verbatim. */
