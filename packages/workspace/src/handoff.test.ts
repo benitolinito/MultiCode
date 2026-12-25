@@ -261,6 +261,26 @@ describe("room handoff workspace", () => {
     await receive({ maxBytes: 8 * 1024 * 1024, maxEntries: 9 });
   });
 
+  it("refuses a sparse checkout that has no place for one of the room's files, and takes one that has", async () => {
+    const { old, fresh } = await twoCheckouts();
+    for (const folder of ["in", "out"]) { await mkdir(path.join(old, folder)); await writeFile(path.join(old, folder, "a.ts"), "a\n"); }
+    await git(old, "add", "-A");
+    await git(old, "commit", "-qm", "folders");
+    const base = await git(old, "rev-parse", "HEAD");
+    await git(fresh, "pull", "-q");
+    await git(fresh, "sparse-checkout", "set", "in");
+    const before = await refs(fresh);
+    for (const [files, named] of [[{ "out/a.ts": "room\n" }, /sparse and leaves out out\/a\.ts, which/], [{ "out/new.ts": "room\n", "in/a.ts": "room\n" }, /leaves out out\/new\.ts, which/]] as const) {
+      const sent = await handoffCommit(old, base, files);
+      await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...sent })).rejects.toThrow(named);
+    }
+    expect(await refs(fresh)).toBe(before);
+    expect(await git(fresh, "status", "--porcelain")).toBe("");
+    await takeOver(fresh, base, await handoffCommit(old, base, { "in/a.ts": "room\n", "in/new.ts": "new\n", "app.ts": "room\n" }));
+    expect(await readFile(path.join(fresh, "in", "a.ts"), "utf8")).toBe("room\n");
+    expect(await git(fresh, "status", "--porcelain")).toBe("M app.ts\n M in/a.ts\n?? in/new.ts");
+  }, 60_000);
+
   it("never writes over a file here that git ignores, and says so before the credentials are sent", async () => {
     const { old, fresh, base } = await twoCheckouts();
     await writeFile(path.join(fresh, ".git", "info", "exclude"), "local.db\ncache/\nkeep\n");

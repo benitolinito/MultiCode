@@ -11,7 +11,7 @@
  * from the offer (`installedAgent`), the relay is the one they are in the room through, and a conversation is resumed
  * only if this handoff put it here. Who may approve what the agent does is theirs to choose, so no reviewer comes along.
  */
-import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { exportClaudeTranscript, installClaudeTranscript, parseSandboxDomains, type ClaudeTranscript, type ClaudeTranscriptInstall } from "@multicode/agent-adapters";
 import { canonicalRoomCode, decodeTransferPackage, delegatedHostIdentity, encodeTransferPackage, hostDelegationsSchema, promptAuthorText, type RejoinIdentity, type TranscriptEntry, type TransferOffer } from "@multicode/protocol";
@@ -191,6 +191,7 @@ export function stateToHandOver(state: RoomHostSnapshot, limits: TransferOffer["
     ...state,
     returning: state.returning.filter(([, remembered]) => remembered.id !== "host").map(([key, { id, capabilities, byHost }]) => [key, { id, capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host"), ...(byHost ? { byHost } : {}) }]),
     queue: state.queue.map((prompt) => ({ ...past(prompt), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map(past) } : {}) })),
+    promptRecords: state.promptRecords.map(({ byHost: _oldHost, ...record }) => record),
     // What the old host used stays under their name alone: a room may have had several, and an ID can stand for one of them.
     usage: state.usage.map((entry) => entry.participants ? { ...entry, participants: entry.participants.filter(({ id }) => id !== "host") } : entry),
     ...(limits ? { promptLimit: limits.prompts, spendLimitUsd: limits.spendUsd } : {}),
@@ -335,22 +336,23 @@ export class HandoffTarget {
     check.room.room = stateToHandOver(check.room.room, offer.limits);
 
     const branch = `multicode/handoff-${roomId.toLowerCase()}`;
-    const adopted = await adoptDirectHostedWorkspace({ cwd: root, roomId, baseCommit: offer.workspace.baseCommit, commit: header.handoff.commit, branch, ...(this.options.dataDirectory ? { dataDirectory: this.options.dataDirectory } : {}) });
-    const workspace = adopted.hosted.workspacePath;
     const droppedDomains = offer.agent.sandboxed && !offer.agent.sandboxDomains ? header.agent.claudeSandbox?.allowedDomains ?? [] : [];
-    const note: HandoffNote = { from: offer.from.name, workspace, conversation, ...(transcript ? { transcript } : {}), summary: received.header.summary, branch: adopted.branch, held: adopted.held, withheld: offer.workspace.withheld, ...(droppedDomains.length ? { droppedDomains } : {}) };
-    const noteFile = path.join(adopted.hosted.sessionDirectory, handoffNoteFile);
-    // The note first and the saved room last: a saved room here is the room's credentials on a second machine, so
-    // it exists only once everything else is in place, and is taken back out if saving it fails part-way.
-    await mkdir(adopted.hosted.sessionDirectory, { recursive: true, mode: 0o700 });
-    await writeFile(noteFile, JSON.stringify(note), { mode: 0o600 });
-    try {
-      await this.options.store.save({ ...check.room, workspace });
-    } catch (error) {
-      await this.options.store.delete(workspace, roomId).catch(() => undefined);
-      await rm(noteFile, { force: true });
-      throw error;
-    }
-    this.adopted = { code: header.room.code, root: workspace, branch: adopted.branch, conversation, ...(transcript ? { transcript } : {}), held: adopted.held };
+    const { hosted, branch: adoptedBranch, held } = await adoptDirectHostedWorkspace({
+      cwd: root, roomId, baseCommit: offer.workspace.baseCommit, commit: header.handoff.commit, branch, ...(this.options.dataDirectory ? { dataDirectory: this.options.dataDirectory } : {}),
+      // The note first and the saved room last: a saved room here is the room's credentials on a second machine, so
+      // it exists only once everything else is in place, and is taken back out if saving it fails part-way.
+      finish: async (adopted) => {
+        const workspace = adopted.hosted.workspacePath;
+        const note: HandoffNote = { from: offer.from.name, workspace, conversation, ...(transcript ? { transcript } : {}), summary: received.header.summary, branch: adopted.branch, held: adopted.held, withheld: offer.workspace.withheld, ...(droppedDomains.length ? { droppedDomains } : {}) };
+        await writeFile(path.join(adopted.hosted.sessionDirectory, handoffNoteFile), JSON.stringify(note), { mode: 0o600 });
+        try {
+          await this.options.store.save({ ...check.room, workspace });
+        } catch (error) {
+          await this.options.store.delete(workspace, roomId).catch(() => undefined);
+          throw error;
+        }
+      },
+    });
+    this.adopted = { code: header.room.code, root: hosted.workspacePath, branch: adoptedBranch, conversation, ...(transcript ? { transcript } : {}), held };
   }
 }

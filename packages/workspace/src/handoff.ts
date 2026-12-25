@@ -232,6 +232,28 @@ const shownPath = (raw: string) => Buffer.from(raw, "latin1").toString("utf8");
 const sameName = (left: string, right: string) => foldPolicyCase(left) === foldPolicyCase(right);
 
 /**
+ * Check that a sparse checkout has a place for each of the room's files. Git writes none outside it and says nothing, so
+ * the room would carry on without those changes. Git decides which, in an index and a folder of its own.
+ */
+async function assertNotSparse(root: string, from: string, tree: string, changes: readonly ChangedPath[]): Promise<void> {
+  if (await git(root, ["config", "--type=bool", "--get", "core.sparseCheckout"]).catch(() => "") !== "true") return;
+  const scratch = await mkdtemp(path.join(tmpdir(), "multicode-sparse-"));
+  try {
+    const index = path.join(scratch, "index"), files = path.join(scratch, "files");
+    await copyFile(path.resolve(root, await git(root, ["rev-parse", "--git-path", "index"])), index);
+    await mkdir(files);
+    const run = { env: { GIT_INDEX_FILE: index, GIT_WORK_TREE: files }, maxBuffer: listingBuffer };
+    await gitRaw(root, ["read-tree", "-m", "-u", from, tree], run);
+    const skipped = new Set((await gitRaw(root, ["ls-files", "-t", "-z", "--full-name"], { ...run, encoding: "latin1" })).split("\0").flatMap((record) => record.startsWith("S ") ? [record.slice(2)] : []));
+    // A file the room deleted is in no index: one that isn't checked out here is gone either way.
+    const missing = changes.filter((change) => skipped.has(change.raw)).map((change) => change.name);
+    if (missing.length) throw new Error(`This checkout is sparse and leaves out ${listForMessage(missing)}, which the room changed. Run "git sparse-checkout disable", or use a full checkout, then try again`);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
  * Check that no file here that isn't in git is where the room's files go: git would replace an ignored one without
  * asking. Returns the folders that aren't there yet, which are the handoff's to remove again.
  */
@@ -305,8 +327,10 @@ export async function receiveHandoffBundle(options: { cwd: string; roomId: strin
       await assertOnBase(root, options.baseCommit, options.commit);
       await assertChangesWithinLimits(root, options.baseCommit, options.commit, { ...mirrorCheckoutLimits, ...options.limits });
       const { tree } = await landingTree(root, options.baseCommit, options.commit);
-      await assertNothingInTheWay(root, await changedPaths(root, "HEAD", tree));
+      const changes = await changedPaths(root, "HEAD", tree);
+      await assertNothingInTheWay(root, changes);
       await git(root, ["read-tree", "-n", "-m", "-u", "HEAD", tree]);
+      await assertNotSparse(root, "HEAD", tree, changes);
     } catch (error) {
       await git(root, ["update-ref", "-d", localRef]).catch(() => undefined);
       throw error;
@@ -331,11 +355,15 @@ async function freeBranch(root: string, wanted: string): Promise<string> {
 
 const refValue = (root: string, ref: string) => git(root, ["rev-parse", "--verify", "--quiet", ref]).catch(() => "");
 
+/** What `adoptDirectHostedWorkspace` put in place; `held`: the files it kept as they were here. */
+export interface AdoptedWorkspace { hosted: DirectHostedWorkspace; branch: string; held: string[] }
+
 /**
  * Take a room's checkout over on this machine: lease the clean checkout, put the handoff commit's tree in place as
  * uncommitted changes on a new branch at the room's base (held files kept as at the base, see `holdRule`), and write the
  * session marker that `resumeDirectHostedWorkspace` reads. The handoff commit becomes the room's checkpoint parent,
- * kept reachable on the room's checkpoint ref. On failure the checkout goes back to the branch it was on, unchanged.
+ * kept reachable on the room's checkpoint ref. `finish` saves what the caller needs to carry the room on. On failure, its
+ * own included, the checkout goes back to the branch it was on, unchanged.
  */
 export async function adoptDirectHostedWorkspace(options: {
   cwd: string;
@@ -346,7 +374,8 @@ export async function adoptDirectHostedWorkspace(options: {
   /** The branch to create at the base; a number is added when it is taken. */
   branch: string;
   dataDirectory?: string;
-}): Promise<{ hosted: DirectHostedWorkspace; branch: string; held: string[] }> {
+  finish?: (adopted: AdoptedWorkspace) => Promise<void>;
+}): Promise<AdoptedWorkspace> {
   const { root } = await inspectAdoptableCheckout({ cwd: options.cwd, baseCommit: options.baseCommit });
   const commit = await git(root, ["rev-parse", "--verify", `${options.commit}^{commit}`]);
   await assertOnBase(root, options.baseCommit, commit);
@@ -373,6 +402,7 @@ export async function adoptDirectHostedWorkspace(options: {
     const newFolders = await assertNothingInTheWay(root, changes);
     // What git itself refuses, it refuses here, before any file changes.
     await git(root, ["read-tree", "-n", "-m", "-u", previousHead, tree]);
+    await assertNotSparse(root, previousHead, tree, changes);
 
     const index = path.resolve(root, await git(root, ["rev-parse", "--git-path", "index"]));
     const savedIndex = path.join(sessionDirectory, "index-before-handoff");
@@ -409,13 +439,15 @@ export async function adoptDirectHostedWorkspace(options: {
       leasePath: lease.path,
       creationNonce: lease.nonce,
     }, null, 2), { mode: 0o600 });
-    await git(root, ["update-ref", "-d", handoffRef(roomId)]).catch(() => undefined);
-    await rm(savedIndex, { force: true }).catch(() => undefined);
-    return {
+    const adopted: AdoptedWorkspace = {
       hosted: { roomId, workspacePath: root, baseCommit: options.baseCommit, initialTree, checkpointCommit: commit, sessionDirectory, lease },
       branch,
       held,
     };
+    await options.finish?.(adopted);
+    await git(root, ["update-ref", "-d", handoffRef(roomId)]).catch(() => undefined);
+    await rm(savedIndex, { force: true }).catch(() => undefined);
+    return adopted;
   } catch (error) {
     let restored = true;
     for (const step of undo.reverse()) await step().catch(() => { restored = false; });

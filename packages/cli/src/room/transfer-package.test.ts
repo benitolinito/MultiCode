@@ -199,6 +199,9 @@ describe("HandoffTarget", () => {
     store.save = async (room) => { await save(room); throw new Error("disk full"); };
     await handoffTarget.applyPackage(offer, (await encodePackage({ baseCommit: base, handoff: bundle, summary: "" })).plaintext);
     await expect(handoffTarget.applyCommit(offer, encodeCommit(header))).rejects.toThrow(/disk full/);
+    // Nor a checkout on the room's branch, which would refuse the next try.
+    expect((await promisify(execFile)("git", ["-C", fresh, "status", "--porcelain", "--branch"])).stdout.trim()).toMatch(/^## main/);
+    await expect(access(path.join(data, "abcdefghjk"))).rejects.toThrow();
     expect((await store.load(fresh)).status).not.toBe("ok");
     await expect(access(path.join(data, "abcdefghjk", "handoff.json"))).rejects.toThrow();
     expect(handoffTarget.adopted).toBeUndefined();
@@ -265,13 +268,14 @@ describe("HandoffTarget", () => {
     const used = (id: string) => ({ id, prompts: 2, tokens: 10, costUsd: 1 });
     const prompt = { promptId: "p1", participantId: "u1", participantName: "Bob", text: "hi", submittedAt: "2026-01-01T00:00:00.000Z", editedBy: [{ participantId: "host", participantName: "Ada" }] };
     const state: RoomHostSnapshot = {
-      epoch: "epoch-0001", transcript: { seq: 0, droppedThrough: 0, entries: [] }, promptRecords: [], promptLimit: 3, spendLimitUsd: 5, demoted: ["u2"],
+      epoch: "epoch-0001", transcript: { seq: 0, droppedThrough: 0, entries: [] }, promptRecords: [{ name: "Ada", text: "Fix #1", byHost: true }], promptLimit: 3, spendLimitUsd: 5, demoted: ["u2"],
       returning: [["bob-key", { id: "u1", capabilities: ["viewer", "prompter"], byHost: true }]],
       queue: [prompt],
       usage: [{ name: "Ada", prompts: 4, tokens: 20, costUsd: 2, participants: [used("host"), used("u3")] }, { name: "Bob", prompts: 2, tokens: 10, costUsd: 1, participants: [used("u1")] }],
     };
     const handed = stateToHandOver(state, undefined);
     expect(handed).toMatchObject({ demoted: ["u2"], returning: state.returning, queue: [{ participantId: "u1", editedBy: [{ participantId: "previous-host", participantName: "Ada" }] }] });
+    expect(handed.promptRecords).toEqual([{ name: "Ada", text: "Fix #1" }]);
     const usage = new RoomUsage(null, handed);
     expect(["host", "u3", "u1"].map((id) => usage.promptsRun(id))).toEqual([0, 2, 2]);
     // All of it still counts toward the room's cap.
