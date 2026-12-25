@@ -2303,6 +2303,14 @@ describe("Claude agent policy enforcement", () => {
       await expect(hook("Grep", { pattern: "TOKEN", glob: filter }), filter).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", glob: `${spelled} ${glob}` } } });
     }
     await expect(permission("Grep", { pattern: "TOKEN" }).result).resolves.toEqual({ behavior: "allow", updatedInput: { pattern: "TOKEN", glob } });
+    // A template the filter names is searched: it goes after the exclusions again, with what the filter leaves out itself.
+    for (const [filter, again] of [[".env.example", ".env.example"], ["**/.env.sample !old/**", "**/.env.sample !old/**"], ["{src/.env.template,*.md}", "src/.env.template"]] as const) {
+      const once = `${filter} ${glob} ${again}`;
+      await expect(hook("Grep", { pattern: "TOKEN", glob: filter }), filter).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", glob: once } } });
+      await expect(permission("Grep", { pattern: "TOKEN", glob: once }).result, filter).resolves.toMatchObject({ behavior: "allow", updatedInput: { glob: once } });
+    }
+    // Exclusions that something else follows don't count.
+    await expect(hook("Grep", { pattern: "TOKEN", glob: `${glob} **` })).resolves.toMatchObject({ hookSpecificOutput: { updatedInput: { glob: `${glob} ** ${glob}` } } });
     await adapter.stop();
   });
 

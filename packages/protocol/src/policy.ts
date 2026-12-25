@@ -64,7 +64,7 @@ const anyCaseGlob = (name: string): string => name.replace(/[a-z]/g, (letter) =>
 /**
  * The same files as globs, for a search tool to leave out (isSensitiveReadPath decides for one file). Git directories
  * are left out whole: a search that names one is judged by its path. Matched in any case. `.env` templates are left
- * out with the rest, since a glob can't except them.
+ * out with the rest, since a glob can't except them; a search that names one puts it back.
  */
 export const sensitiveSearchGlobs: readonly string[] = [...secretNames, ...credentialStoreNames, ".git"].map((name) => `**/${anyCaseGlob(name)}`);
 

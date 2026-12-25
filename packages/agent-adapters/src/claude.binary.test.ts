@@ -573,6 +573,7 @@ async function searchesLeaveSecretsOut(binary: BinaryInfo): Promise<void> {
   const server = await fakeServer({ anthropic: [
     call("Grep", { pattern: "MARKER", output_mode: "content" }),
     call("Grep", { pattern: "MARKER", glob: "**/*", output_mode: "content" }),
+    call("Grep", { pattern: "MARKER", glob: ".env.example", output_mode: "content" }),
     call("Glob", { pattern: `${outside.split(path.sep).join("/")}/*` }),
     call("Bash", { command: "cd src" }),
     call("Grep", { pattern: "MARKER", glob: "*", output_mode: "content" }),
@@ -584,6 +585,7 @@ async function searchesLeaveSecretsOut(binary: BinaryInfo): Promise<void> {
   cleanups.push(workspace.cleanup);
   await mkdir(path.join(workspace.cwd, "src"));
   await writeFile(path.join(workspace.cwd, "src", "a.txt"), "MARKER plain\n");
+  await writeFile(path.join(workspace.cwd, ".env.example"), "MARKER template\n");
   for (const file of [".env", ".ENV.local", ".npmrc", "src/server.key", "src/.netrc"]) await writeFile(path.join(workspace.cwd, file), "MARKER-SECRET\n");
   await appendFile(path.join(workspace.cwd, ".git", "config"), "# MARKER-SECRET\n");
   const agent = await claudeAdapterAgainst(server, { executable: binary.executable });
@@ -598,8 +600,10 @@ async function searchesLeaveSecretsOut(binary: BinaryInfo): Promise<void> {
   const seen = JSON.stringify(server.anthropic.mainRequests().at(-1));
   expect(await realpath(command.request?.cwd ?? ""), server.describeTraffic()).toBe(await realpath(workspace.cwd));
   const calls = agent.events.all.flatMap((event) => event.type === "tool.completed" ? [[event.toolName, event.status]] : []);
-  expect(calls.filter(([name]) => name !== "Bash"), server.describeTraffic()).toEqual([["Grep", "completed"], ["Grep", "completed"], ["Glob", "failed"], ["Grep", "completed"], ["Grep", "failed"], ["Read", "failed"]]);
+  expect(calls.filter(([name]) => name !== "Bash"), server.describeTraffic()).toEqual([["Grep", "completed"], ["Grep", "completed"], ["Grep", "completed"], ["Glob", "failed"], ["Grep", "completed"], ["Grep", "failed"], ["Read", "failed"]]);
   expect(seen.match(/MARKER plain/g), server.describeTraffic()).toHaveLength(3);
+  // Only the search that names the template looks in it.
+  expect(seen.match(/MARKER template/g), server.describeTraffic()).toHaveLength(1);
   expect(seen).not.toContain("MARKER-SECRET");
   expect(seen).not.toContain("OUTSIDE-NAME");
 }

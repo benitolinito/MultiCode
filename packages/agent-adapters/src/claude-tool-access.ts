@@ -167,17 +167,28 @@ export function grepGlobNamesSensitive(glob: string | undefined): boolean {
   });
 }
 
+/** Whether a filter names, without a wildcard, a template of a `.env` file (`.env.example`), which a read doesn't ask about. */
+const isEnvTemplateGlob = (glob: string): boolean => {
+  const name = glob.slice(glob.lastIndexOf("/") + 1);
+  return !glob.startsWith("!") && /^\.env\.[\w.-]+$/i.test(name) && !isSensitiveReadPath(name);
+};
+
 /**
  * A Grep that leaves out the files a read would ask the room about (AgentPolicy.searchExclusions), whatever its own
- * filter includes: the exclusions go last, which is what ripgrep goes by. Undefined for other tools, and when they are
- * there already. For every Grep the room didn't approve.
+ * filter includes: the exclusions go last, which is what ripgrep goes by. Only the `.env` templates the filter names go
+ * after them, with what it leaves out itself, or that search would find nothing. Undefined for other tools, and when
+ * all that is there already. For every Grep the room didn't approve.
  */
 export function grepWithoutSensitiveFiles(policy: AgentPolicy, toolName: string, input: JsonObject, cwd?: string): JsonObject | undefined {
   if (toolName !== "Grep") return undefined;
   const globs = grepGlobs(text(input.glob));
   const exclusions = policy.searchExclusions(cwd);
-  if (exclusions.every((glob, index) => globs.at(index - exclusions.length) === glob)) return undefined;
-  return { ...input, glob: [...globs, ...exclusions].join(" ") };
+  // What may follow the exclusions without bringing back a file they leave out.
+  const harmless = (glob: string) => glob.startsWith("!") || isEnvTemplateGlob(glob);
+  const start = globs.lastIndexOf(exclusions[0] as string);
+  if (start >= 0 && exclusions.every((glob, index) => globs[start + index] === glob) && globs.slice(start + exclusions.length).every(harmless)) return undefined;
+  const again = globs.flatMap((glob) => glob.startsWith("!") ? [glob] : expandBraces(glob) ?? []).filter(harmless);
+  return { ...input, glob: [...globs, ...exclusions, ...(again.some(isEnvTemplateGlob) ? again : [])].join(" ") };
 }
 
 /** The strictest verdict: any refusal, else the first that asks, else undefined (the provider decides). `cwd` as claudeToolAccesses takes it. */
