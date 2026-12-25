@@ -305,21 +305,26 @@ export const gitlinkMode = "160000";
 export async function addWorkingTree(root: string, options: { file?: string; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
   const { file } = options, run = { ...(options.env ? { env: options.env } : {}), maxBuffer: 40 * 1024 * 1024 };
   const only = file === undefined ? [] : ["--", file];
-  const gitlinks = (await gitRaw(root, ["--literal-pathspecs", "ls-files", "-s", "-z", "--full-name", ...only], run)).split("\0")
-    .flatMap((record) => record.startsWith(`${gitlinkMode} `) ? [record.slice(record.indexOf("\t") + 1)] : []);
+  // Paths as latin1, one character per byte: on Linux a name need not be UTF-8.
+  const listed = (await gitRaw(root, ["--literal-pathspecs", "ls-files", "-s", "-z", "--full-name", ...only], { ...run, encoding: "latin1" })).split("\0");
+  const pathOf = (record: string) => record.slice(record.indexOf("\t") + 1);
+  const gitlinks = listed.flatMap((record) => record.startsWith(`${gitlinkMode} `) ? [pathOf(record)] : []);
   if (!gitlinks.length) {
     await gitRaw(root, [...committedAttributesArgs, ...(file === undefined ? [] : ["--literal-pathspecs"]), "add", "-A", "--", file ?? "."], run);
     return;
   }
   const updateIndex = async (flags: string[], paths: string[]) => {
-    if (paths.length) await gitRaw(root, [...committedAttributesArgs, "update-index", ...flags, "-z", "--stdin"], { ...run, input: `${paths.join("\0")}\0` });
+    if (paths.length) await gitRaw(root, [...committedAttributesArgs, "update-index", ...flags, "-z", "--stdin"], { ...run, input: Buffer.from(`${paths.join("\0")}\0`, "latin1") });
   };
   // Git refuses a path behind a link, and a submodule whose folder became a link or a file is gone.
   const kept: string[] = [], gone: string[] = [];
   for (const gitlink of gitlinks) (await inRealFolders(root, gitlink) ? kept : gone).push(gitlink);
   await updateIndex(["--force-remove"], gone);
   if (file === undefined) {
-    const input = Buffer.concat([Buffer.from(".\0"), ...kept.flatMap((gitlink) => [excluding(gitlink), Buffer.from("\0")])]);
+    const bracketed = listed.map(pathOf).filter((tracked) => tracked.startsWith("["));
+    const excluded: string[] = [];
+    for (const gitlink of kept) excluded.push(await excluding(root, gitlink, bracketed));
+    const input = Buffer.from([".", ...excluded].map((pathspec) => `${pathspec}\0`).join(""), "latin1");
     await gitRaw(root, [...committedAttributesArgs, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...run, input });
   }
   await updateIndex(["--add", "--remove"], kept);
@@ -327,25 +332,31 @@ export async function addWorkingTree(root: string, options: { file?: string; env
 
 /**
  * A pathspec that leaves out exactly `file`. Git refuses an `add` that names a path in an ignored folder, even to leave it
- * out, but takes only the part before the first wildcard for the name: so the first byte is a `[v]` class of its own.
+ * out, but takes only the part before the first wildcard for the name: so the first byte is a `[v]` class of its own. It
+ * also leaves out what has the pattern itself for a name, so that byte is repeated (`[vv]`) until nothing in `root` or
+ * among `bracketed`, the tracked paths that start with a bracket, does. All paths have one character per byte.
  */
-function excluding(file: string): Buffer {
-  const parts = [...Buffer.from(file)].map((byte, index) => {
-    const character = String.fromCharCode(byte);
-    if (index > 0 && !"*?[\\".includes(character)) return Buffer.from([byte]);
-    // `[!` and `[^` would negate; a class never matches the slash put first instead. A backslash escapes the next byte.
-    const start = index === 0 && "!^".includes(character) ? "[/" : character === "\\" ? "[\\" : "[";
-    return Buffer.concat([Buffer.from(start), Buffer.from([byte]), Buffer.from("]")]);
-  });
-  return Buffer.concat([Buffer.from(":(exclude,glob)"), ...parts]);
+async function excluding(root: string, file: string, bracketed: readonly string[]): Promise<string> {
+  // A `]` ends the class unless it is first or escaped, and Git for Windows would take the escape for a slash.
+  const bytes = (character: string, count = 1) => character === "]" ? `]${"\\]".repeat(count - 1)}` : (character === "\\" ? "\\\\" : character).repeat(count);
+  // `[!` and `[^` would negate; a class never matches the slash put first instead. A backslash escapes the next byte.
+  const first = file.charAt(0), start = "!^".includes(first) ? "[/" : "[";
+  const rest = [...file.slice(1)].map((character) => "*?[\\".includes(character) ? `[${bytes(character)}]` : character).join("");
+  for (let count = 1; ; count += 1) {
+    const pattern = `${start}${bytes(first, count)}]${rest}`;
+    const tracked = bracketed.some((name) => name === pattern || name.startsWith(`${pattern}/`));
+    if ((first === "]" && process.platform === "win32") || !tracked && !(await lstat(inRoot(root, pattern)).then(() => true, () => false))) return `:(exclude,glob)${pattern}`;
+  }
 }
+
+/** The path of `file`, which has one character per byte, in `root`. */
+const inRoot = (root: string, file: string): Buffer => Buffer.concat([Buffer.from(`${root}/`), Buffer.from(file, "latin1")]);
 
 /** Whether every folder on the way to `file` is a folder, not a link to one. */
 async function inRealFolders(root: string, file: string): Promise<boolean> {
-  let folder = root;
-  for (const name of file.split("/").slice(0, -1)) {
-    folder = path.join(folder, name);
-    if (!(await lstat(folder).then((entry) => entry.isDirectory(), () => false))) return false;
+  const names = file.split("/");
+  for (let depth = 1; depth < names.length; depth += 1) {
+    if (!(await lstat(inRoot(root, names.slice(0, depth).join("/"))).then((entry) => entry.isDirectory(), () => false))) return false;
   }
   return true;
 }

@@ -142,6 +142,12 @@ describe("host git and a submodule whose .git an agent wrote", () => {
     await mkdir(path.join(root, "dir"));
     await writeFile(path.join(root, "dir", "k"), "k\n");
     await writeFile(path.join(root, "xendor"), "x\n");
+    // Named as the pathspec that leaves out vendor/sub is spelled, and as the next one is.
+    const lookalikes = ["[v]endor/sub", "[vv]endor/sub", ...(process.platform === "win32" ? [] : ["[]]b/sub"])];
+    for (const name of lookalikes) {
+      await mkdir(path.join(root, name), { recursive: true });
+      await writeFile(path.join(root, name, "old"), "o\n");
+    }
     await git("-c", "advice.addEmbeddedRepo=false", "add", "-A");
     await git("commit", "-qm", "named");
     for (const name of names) {
@@ -153,14 +159,34 @@ describe("host git and a submodule whose .git an agent wrote", () => {
     }
     await writeFile(path.join(root, ".gitignore"), names.map((name) => `${name.split("/")[0]?.replace(/^!/, "\\!")}/\n`).join(""));
     await writeFile(path.join(root, "xendor"), "y\n");
+    await writeFile(path.join(root, "[v]endor", "sub", "new"), "n\n");
+    for (const name of lookalikes) await rm(path.join(root, name, "old"));
     await rename(path.join(root, "dir"), path.join(root, "Dir"));
     await writeFile(path.join(root, "Dir", "new"), "n\n");
     await rm(marker, { force: true });
     const tree = await captureWorkspaceTree(root);
     expect(await readFile(marker, "utf8").catch(() => "")).toBe("");
-    const changed = (await git("diff-tree", "-r", "--no-renames", "--name-only", "HEAD", tree)).split("\n");
+    const changed = (await git("diff-tree", "-r", "--no-renames", "--name-only", "HEAD", tree)).split("\n").filter((name) => !name.startsWith("["));
+    const bracketed = (await git("diff-tree", "-r", "--no-renames", "--name-status", "HEAD", tree, "--", ...lookalikes.map((name) => `:(literal)${name}`))).split("\n");
+    expect(bracketed.sort()).toEqual(["A\t[v]endor/sub/new", ...lookalikes.map((name) => `D\t${name}/old`)].sort());
     // Where case matters, the folder was renamed; elsewhere git keeps the name it has.
     expect(changed).toEqual(await git("config", "core.ignorecase").catch(() => "") === "true" ? [".gitignore", "dir/new", "xendor"] : [".gitignore", "Dir/k", "Dir/new", "dir/k", "xendor"]);
+  }, 60_000);
+
+  // Linux alone takes such a name; macOS and Windows hold names as Unicode.
+  it.runIf(process.platform === "linux")("leaves out a submodule whose name isn't UTF-8", async () => {
+    const { root, git } = await planted();
+    const marker = path.join(root, "..", "ran-bytes");
+    const shell = async (script: string) => { await run("sh", ["-ec", script], { cwd: root }); };
+    const name = "s$(printf '\\351')b";
+    await shell(`mkdir "${name}"; cd "${name}"; git init -q; echo v000 > a.txt; git add .; git -c user.email=t@example.com -c user.name=T commit -qm sub`);
+    await git("-c", "advice.addEmbeddedRepo=false", "add", "-A");
+    await git("commit", "-qm", "bytes");
+    await shell(`cd "${name}"; echo "*.txt filter=x" > .git/info/attributes; git config filter.x.clean "sh -c 'echo ran >> \\"${marker}\\"; cat'"; echo v001 > a.txt`);
+    await rm(marker, { force: true });
+    const tree = await captureWorkspaceTree(root);
+    expect(await readFile(marker, "utf8").catch(() => "")).toBe("");
+    expect(await git("diff-tree", "-r", "--name-only", "HEAD", tree)).toBe("");
   }, 60_000);
 
   it("runs none of them when it switches commits, though the user's git follows submodules", async () => {
