@@ -55,7 +55,9 @@ A request ID isn't enough to say what someone agreed to: the request behind it c
 
 VS Code gives its host window the reviewer role through the control socket. It names the window by the public key that its connection proved when joining (`own-window`), not by the participant ID, which is only what the other end of the connection said. For a host too old to know the command it uses the ID, but only over loopback, where the other end is the host process.
 
-The host then marks that window's participant (`hostWindow`), so clients count it as the host and don't take it for someone who copied the host's name. Only the host can set the mark: participants are announced by the host, and a client's own claim is never passed on. Clients of a host too old to set it show that window with the start of its id.
+The window sends `own-window` as it connects, so the host usually knows the key before it admits the window. A window on the loopback listener needs no key: the listener's secret path is only given to the program that started the host.
+
+The host marks that window's participant (`hostWindow`) and gives it every role as it admits it, or when it learns the key if that comes later, so clients count it as the host and don't take it for someone who copied the host's name. Only the host can set the mark: participants are announced by the host, and a client's own claim is never passed on. Clients of a host too old to set it show that window with the start of its id.
 
 ## What stays on the room key
 

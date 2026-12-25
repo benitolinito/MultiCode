@@ -1599,7 +1599,7 @@ describe("RoomHost over the relay and a loopback listener", () => {
     const loopback = new DirectTransport(code, { pathSecret, loopbackOnly: true });
     const composite = new CompositeTransport([{ origin: "relay", transport: relayTransport }, { origin: "loopback", transport: loopback }]);
     const key = sessionKey(secret, code);
-    const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport: composite, ...callbacks().options, ...(restore ? { restore } : {}) });
+    const room = new RoomHost({ roomId: code, hostName: "Ada", key, transport: composite, isOwnWindow: (conn) => composite.origin(conn) === "loopback", ...callbacks().options, ...(restore ? { restore } : {}) });
     const { port: loopbackPort } = await loopback.listen();
     cleanups.push(() => relay.close(), () => relayTransport.close(), () => loopback.close());
     const join = async (via: "relay" | "loopback", name: string, extra: HelloExtra = {}) => {
@@ -1642,7 +1642,28 @@ describe("RoomHost over the relay and a loopback listener", () => {
     ui.socket.terminate();
     const again = await join("relay", "Ada", { rejoin: own });
     expect((await again.welcome).participants.find((participant) => participant.id === selfId)).toMatchObject({ hostWindow: true });
-    expect(() => room.grantOwnWindow(rejoinPublicKey(newRejoinIdentity()))).toThrow("This window isn't connected to the room");
+  });
+
+  it("marks the host's window as it arrives, over the loopback listener or by a key named before it connects", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("relay", "Ada");
+    // From here on, newcomers start as viewers.
+    room.setParticipantCapabilities((await grace.welcome).selfId, ["viewer"]);
+    const joined = async (client: Promise<Client>) => {
+      const { selfId } = await (await client).welcome;
+      return { selfId, joined: await grace.next("participant.joined", (message) => message.participant.id === selfId) };
+    };
+    const roles = expect.arrayContaining(["viewer", "prompter", "reviewer"]);
+    const loopback = await joined(join("loopback", "Ada"));
+    expect(loopback.joined.participant).toMatchObject({ hostWindow: true, capabilities: roles });
+    const own = newRejoinIdentity();
+    room.grantOwnWindow(rejoinPublicKey(own));
+    const relayed = await joined(join("relay", "Ada", { rejoin: own }));
+    expect(relayed.joined.participant).toMatchObject({ hostWindow: true, capabilities: roles });
+    expect(room.ownWindowIds()).toEqual([loopback.selfId, relayed.selfId]);
+    const other = await joined(join("relay", "Ada", { rejoin: newRejoinIdentity() }));
+    expect(other.joined.participant).not.toHaveProperty("hostWindow");
+    expect(other.joined.participant.capabilities).toEqual(["viewer"]);
   });
 
   it("never lets an admitted participant hold 'host', on any origin, whatever capabilities it is given or restored with", async () => {

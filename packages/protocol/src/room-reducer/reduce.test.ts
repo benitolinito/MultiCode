@@ -175,6 +175,12 @@ describe("reduceRoom family 1: identity, replay, membership, usage, agent", () =
     expect(view.participants.map((participant) => participant.id)).toEqual(["host", "x"]);
   });
 
+  it("takes the host's own window for nobody's namesake, whichever arrives first", () => {
+    const ada = (id: string, extra: Partial<RoomParticipant> = {}): RoomParticipant => ({ id, name: "Window", joinedAt: "", host: false, synced: true, capabilities: ["viewer"], ...extra });
+    const { facts } = run([[welcome()], [{ type: "participant.joined", participant: ada("guest") }], [{ type: "participant.joined", participant: ada("window", { hostWindow: true }) }], [{ type: "participant.left", participantId: "guest", name: "Window" }], [{ type: "participant.joined", participant: ada("guest") }]]);
+    expect(facts.flatMap((fact) => fact.kind === "participantJoined" ? [fact.firstConnection] : [])).toEqual([true, true, true]);
+  });
+
   it("reports role changes for this client and for others, and follows syncing", () => {
     const { view, facts } = run([
       [welcomeWith({ participants: [host, { ...host, id: "p_1", name: "Grace", host: false, capabilities: ["viewer"] }] })],

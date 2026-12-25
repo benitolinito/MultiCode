@@ -163,7 +163,7 @@ export class MultiCodeController implements vscode.Disposable {
       if (message.type === "room.welcome" && this.state.mode === "join" && !this.state.admitted) this.joined();
       if (message.type === "room.welcome" && this.state.mode === "host") {
         const self = message.participants.find((participant) => participant.id === message.selfId);
-        if (self && !self.capabilities.includes("reviewer")) void this.grantHostReviewer(self.id);
+        if (self && !(self.hostWindow && self.capabilities.includes("reviewer"))) void this.grantHostReviewer(self.capabilities.includes("reviewer") ? undefined : self.id);
       }
       const alert = this.chat.alertFor(message);
       this.chat.handle(message);
@@ -833,7 +833,12 @@ export class MultiCodeController implements vscode.Disposable {
   private newHostConnection(): HostConnectionChoice {
     const choice: HostConnectionChoice = new HostConnectionChoice({
       connect: (target) => {
-        if (this.state.hostConnection === choice) this.collaboration.connect(target.url, target.token, this.state.active?.name ?? this.displayName(), { mirrorWorkspace: false });
+        if (this.state.hostConnection !== choice) return;
+        this.collaboration.connect(target.url, target.token, this.state.active?.name ?? this.displayName(), { mirrorWorkspace: false });
+        // Before the room admits it, so its arrival isn't announced as someone else's under the host's name. The welcome asks
+        // again if the host didn't hear it in time, or is an older one that refuses a key it hasn't met.
+        const rejoinKey = this.collaboration.rejoinKey;
+        if (rejoinKey) void this.state.hostControl?.grantOwnWindow(rejoinKey);
       },
       log: (message) => this.output.appendLine(`\n${message}`),
     });
@@ -886,13 +891,16 @@ export class MultiCodeController implements vscode.Disposable {
 
   private async forgetHandoff(): Promise<void> { if (this.state.workspace) await this.handoffs.forget(this.state.workspace); }
 
-  /** `selfId` is only the room's word for who this window is, so it counts on the loopback connection alone (see HostControl.grantOwnWindow). */
-  private async grantHostReviewer(selfId: string): Promise<void> {
+  /**
+   * Marks this window as the host's own, with every role. `selfId`: given only when it lacks the reviewer role. It is just
+   * the room's word for who this window is, so it counts on the loopback connection alone (see HostControl.grantOwnWindow).
+   */
+  private async grantHostReviewer(selfId: string | undefined): Promise<void> {
     const { hostControl, hostConnection } = this.state, rejoinKey = this.collaboration.rejoinKey;
     if (this.reviewerGrantPending || !hostControl || !rejoinKey) return;
     this.reviewerGrantPending = true;
     const failure = await hostControl.grantOwnWindow(rejoinKey, hostConnection?.onLoopback ? selfId : undefined);
-    if (failure) this.output.appendLine(`\nUnable to grant the host review controls: ${failure}`);
+    if (failure && selfId) this.output.appendLine(`\nUnable to grant the host review controls: ${failure}`);
     this.reviewerGrantPending = false;
   }
 

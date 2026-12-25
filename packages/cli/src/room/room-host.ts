@@ -111,6 +111,8 @@ export interface RoomHostOptions {
   /** Signs what the host sends, so clients can tell it from another invitee's. A room from before host signing has none. */
   identity?: HostIdentity;
   transport: RoomTransport;
+  /** Whether a connection can only be the window the host hosts from; `grantOwnWindow` says so for any other. */
+  isOwnWindow?: (conn: number) => boolean;
   maxParticipants?: number;
   handshakeTimeoutMs?: number;
   /** Prompts each person may run; the host and reviewers are exempt. */
@@ -748,11 +750,11 @@ export class RoomHost {
 
   /** Give the host's own window every role: the connection admitted under `rejoinKey`, which only that window holds. */
   grantOwnWindow(rejoinKey: string): void {
-    const own = [...this.connections.values()].find((connection): connection is Extract<Connection, { stage: "admitted" }> => connection.stage === "admitted" && connection.rejoinKey === rejoinKey);
-    if (!own) throw new Error("This window isn't connected to the room");
-    this.ownWindows.add(own.participant.id);
-    // So nobody takes it for someone who copied the host's name. Kept for the window's own reconnects.
+    // So nobody takes it for someone who copied the host's name. Kept for a window that is still to connect, or reconnects.
     this.ownWindowKey = rejoinKey;
+    const own = [...this.connections.values()].find((connection): connection is Extract<Connection, { stage: "admitted" }> => connection.stage === "admitted" && connection.rejoinKey === rejoinKey);
+    if (!own) return;
+    this.ownWindows.add(own.participant.id);
     const known = own.participant.hostWindow;
     own.participant.hostWindow = true;
     // The prompter role too: a window that reloads is a newcomer, who may start as a viewer.
@@ -925,7 +927,10 @@ export class RoomHost {
       this.options.transport.kick(conn, "Room participant limit reached", "removed"); // FROZEN: matched by deployed clients
       return;
     }
-    const { capabilities, reviewerByInvite } = admissionRoles(remembered, hello.requestedRole, accepted.reviewer === "verified", this.newcomersView());
+    const ownWindow = this.options.isOwnWindow?.(conn) === true || (rejoinKey !== undefined && rejoinKey === this.ownWindowKey);
+    if (ownWindow && rejoinKey) this.ownWindowKey = rejoinKey;
+    const { capabilities: admitted, reviewerByInvite } = admissionRoles(remembered, hello.requestedRole, accepted.reviewer === "verified", this.newcomersView());
+    const capabilities = ownWindow ? [...new Set([...admitted, "prompter" as const, "reviewer" as const])] : admitted;
     const participant: RoomParticipant = {
       id: remembered?.id ?? randomUUID(),
       name: hello.name,
@@ -935,8 +940,9 @@ export class RoomHost {
       capabilities,
       protocolCapabilities,
       ...(hello.client?.version ? { version: hello.client.version } : {}),
-      ...(rejoinKey && rejoinKey === this.ownWindowKey ? { hostWindow: true as const } : {}),
+      ...(ownWindow ? { hostWindow: true as const } : {}),
     };
+    if (ownWindow) this.ownWindows.add(participant.id);
     if (remembered) this.usage.recognised(participant);
     if (rejoinKey) this.returning.admitted(rejoinKey, participant, reviewerByInvite);
     // Announce the arrival before admitting, so the newcomer is not told about itself.
@@ -1328,6 +1334,9 @@ export class RoomHost {
     this.usage.recordPrompt({ id: participant.id, name: participant.name }, { name: participant.name, text, ...(this.isHostSelf(participant.id) ? { byHost: true } : {}), ...(author ? { author } : {}) });
     this.broadcastUsage();
   }
+
+  /** Who in the room is the host's own window, for a reader that has only ids (the shared page). */
+  ownWindowIds(): string[] { return [...this.ownWindows]; }
 
   private isHostSelf(participantId: string): boolean { return participantId === this.host.id || this.ownWindows.has(participantId); }
 

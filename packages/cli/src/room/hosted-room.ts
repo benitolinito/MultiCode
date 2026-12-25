@@ -237,6 +237,8 @@ export class HostedRoom implements HostEngine {
       key: sessionKey(secret, code),
       ...(identity ? { identity } : {}),
       transport: this.composite ?? this.transport,
+      // Only the program that started this host was told the listener's secret path.
+      isOwnWindow: (conn) => this.composite?.origin(conn) === "loopback",
       promptLimit: parsePromptLimit(options.promptLimit),
       spendLimitUsd: parseSpendLimit(options.spendLimit),
       reviewer: this.reviewerVerifier,
@@ -470,7 +472,7 @@ export class HostedRoom implements HostEngine {
   async exportShare(options: Parameters<HostEngine["exportShare"]>[0]): ReturnType<HostEngine["exportShare"]> {
     if (!this.room || this.state === "closed") throw new Error("The room has ended, and its conversation with it.");
     const document = buildShareDocument(this.room.snapshot().transcript, {
-      host: this.options.name, agent: this.adapter.configuration().displayName, names: this.room.participants().map((participant) => participant.name),
+      host: this.options.name, agent: this.adapter.configuration().displayName, names: this.room.participants().map((participant) => participant.name), hostIds: this.room.ownWindowIds(),
       ...(this.hosted ? { workspacePath: this.hosted.workspacePath } : {}), home: homedir(),
       ...(options.patches ? { patches: true } : {}), ...(options.anonymize ? { anonymize: true } : {}),
     });

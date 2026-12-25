@@ -83,7 +83,7 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
     }
     case "participant.joined": {
       const { participant } = message;
-      const others = view.participants.filter((other) => other.id !== participant.id), firstConnection = !others.some((other) => sameParticipantName(other.name, participant.name));
+      const others = view.participants.filter((other) => other.id !== participant.id), firstConnection = participant.hostWindow === true || !others.some((other) => !other.hostWindow && sameParticipantName(other.name, participant.name));
       emit({ kind: "participantJoined", participant, label: participantLabel({ participants: [...others, participant], selfId: view.selfId }, participant), firstConnection });
       const known = view.participants.some((other) => other.id === participant.id);
       return { ...view, participants: known ? view.participants.map((other) => other.id === participant.id ? participant : other) : [...view.participants, participant] };

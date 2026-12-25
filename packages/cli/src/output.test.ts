@@ -57,5 +57,6 @@ describe("names in a plain terminal", () => {
     expect(say({ type: "participant.joined", participant: person("cccccccc-3", "Ben") })).toEqual(["+ Ben (cccccccc) joined the room; someone here already has that name"]);
     expect(say({ type: "prompt.started", prompt: { ...prompt, editedBy: [{ participantId: "bbbbbbbb-2", participantName: "Grace" }] } })).toEqual(["▶ Grace (aaaaaaaa) (edited by Grace (bbbbbbbb)): Fix it"]);
     expect(say({ type: "participant.left", participantId: "bbbbbbbb-2", name: "Grace" }, { type: "participant.left", participantId: "aaaaaaaa-1", name: "Grace" })).toEqual(["− Grace (bbbbbbbb) left the room", "− Grace left the room"]);
+    expect(say({ type: "participant.joined", participant: { ...person("dddddddd-4", "Ben"), hostWindow: true } })).toEqual(["+ Ben joined the room"]);
   });
 });

@@ -204,7 +204,7 @@ function writeRoomMessage(message: RoomServerMessage, includeAgent: boolean): vo
       break;
     case "participant.joined": {
       const { participant } = message, others = people.participants.filter((other) => other.id !== participant.id);
-      const shared = others.some((other) => sameParticipantName(other.name, participant.name));
+      const shared = !participant.hostWindow && others.some((other) => !other.hostWindow && sameParticipantName(other.name, participant.name));
       people = { ...people, participants: [...others, participant] };
       console.error(`\n${err.info("+", `${err.label(participantLabel(people, participant))} joined the room${shared ? joinedUnderSameName : ""}`)}`);
       break;

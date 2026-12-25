@@ -1088,7 +1088,8 @@ describe("HostedRoom", () => {
       // Participants reach the relay itself, not through the host's proxy.
       const grace = watch(relayUrl, readies[0]?.token as string, "Grace");
       await vi.waitFor(() => { expect(welcomes(ui)).toBe(1); expect(welcomes(grace)).toBe(1); }, { timeout: 5_000 });
-      expect(room.room.participants().find((participant) => participant.name === "Ada")?.capabilities).toContain("reviewer");
+      expect(room.room.participants().find((participant) => participant.name === "Ada")).toMatchObject({ hostWindow: true, capabilities: expect.arrayContaining(["reviewer"]) });
+      expect(room.room.participants().find((participant) => participant.name === "Grace")).not.toHaveProperty("hostWindow");
 
       proxy.cut();
       await vi.waitFor(() => expect(statuses).toContainEqual({ kind: "relay", state: "reconnecting" }), { timeout: 5_000 });
