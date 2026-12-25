@@ -893,7 +893,10 @@ describe("codexRoomProfile", () => {
 
     it("names the link and what it leads to elsewhere, where nothing moves", async () => {
       const { entries, profile, at } = await linkedProfile("darwin");
-      for (const link of links) expect(entries.get(link), link).toBe("read");
+      // Codex would follow the one that leads back to the workspace, and make all of it read-only.
+      const back = "workspace/up/.vscode";
+      for (const link of links) expect(entries.get(link), link).toBe(link === back ? undefined : "read");
+      expect(entries.has("workspace")).toBe(false);
       expect(entries.get("workspace/AGENTS.md")).toBe("read");
       expect(entries.get("shared/mcp.json")).toBe("read");
       await rm(at("CLAUDE.md"));

@@ -14,7 +14,7 @@ import type { AgentEvent } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ClaudePermissionMode } from "./claude.js";
 import { type BinaryInfo, binaryTestsEnabled, claudeAdapterAgainst, claudeBinary, claudeFloorBinary, claudeLatestBinary, type Cleanup, createTempWorkspace } from "./test-support/binary-agents.js";
-import { type AnthropicScriptEntry, type AnthropicTurn, type FakeModelServer, namedPlanFile, type RecordedRequest, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
+import { type AnthropicScriptEntry, type AnthropicTurn, type FakeModelServer, namedPlanFile, type RecordedRequest, requestMentions, startFakeModelServer, offeredToolNames } from "./test-support/fake-models.js";
 
 const timeout = 120_000;
 const cleanups: Cleanup[] = [];
@@ -595,15 +595,18 @@ async function searchesLeaveSecretsOut(binary: BinaryInfo): Promise<void> {
   const approval = (toolName: string) => agent.events.waitFor("approval.requested", (event) => event.request?.toolName === toolName);
   const command = await approval("Bash");
   await agent.adapter.resolveApproval(command.requestId, "accept");
-  for (const toolName of ["Grep", "Read"]) await agent.adapter.resolveApproval((await approval(toolName)).requestId, "decline");
+  // On macOS and Linux Claude Code has no search tools of its own: it searches through Bash, which the room is asked about.
+  const searches = offeredToolNames(server.anthropic.mainRequests()[0]!).includes("Grep");
+  for (const toolName of searches ? ["Grep", "Read"] : ["Read"]) await agent.adapter.resolveApproval((await approval(toolName)).requestId, "decline");
   await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
   const seen = JSON.stringify(server.anthropic.mainRequests().at(-1));
   expect(await realpath(command.request?.cwd ?? ""), server.describeTraffic()).toBe(await realpath(workspace.cwd));
   const calls = agent.events.all.flatMap((event) => event.type === "tool.completed" ? [[event.toolName, event.status]] : []);
-  expect(calls.filter(([name]) => name !== "Bash"), server.describeTraffic()).toEqual([["Grep", "completed"], ["Grep", "completed"], ["Grep", "completed"], ["Glob", "failed"], ["Grep", "completed"], ["Grep", "failed"], ["Read", "failed"]]);
-  expect(seen.match(/MARKER plain/g), server.describeTraffic()).toHaveLength(3);
+  const found = searches ? "completed" : "failed";
+  expect(calls.filter(([name]) => name !== "Bash"), server.describeTraffic()).toEqual([["Grep", found], ["Grep", found], ["Grep", found], ["Glob", "failed"], ["Grep", found], ["Grep", "failed"], ["Read", "failed"]]);
+  expect(seen.match(/MARKER plain/g) ?? [], server.describeTraffic()).toHaveLength(searches ? 3 : 0);
   // Only the search that names the template looks in it.
-  expect(seen.match(/MARKER template/g), server.describeTraffic()).toHaveLength(1);
+  expect(seen.match(/MARKER template/g) ?? [], server.describeTraffic()).toHaveLength(searches ? 1 : 0);
   expect(seen).not.toContain("MARKER-SECRET");
   expect(seen).not.toContain("OUTSIDE-NAME");
 }
