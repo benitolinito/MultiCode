@@ -101,6 +101,9 @@ export function claudeAuthLabel(claudeAuth: ClaudeAuthArgument | undefined): str
 }
 
 export class AgentSignIn {
+  /** Whether the room being prepared loads the repository's Claude settings, which can hold a sign-in of their own (`apiKeyHelper`). */
+  private projectSettings = false;
+
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly cli: MultiCodeCli,
@@ -111,7 +114,8 @@ export class AgentSignIn {
   ) {}
 
   /** Checks the agent's sign-in before hosting. Undefined means the host backed out or must sign in first. */
-  async prepareHost(provider: AgentProvider, configuredExecutable: string | undefined): Promise<HostLaunch | undefined> {
+  async prepareHost(provider: AgentProvider, configuredExecutable: string | undefined, projectSettings = false): Promise<HostLaunch | undefined> {
+    this.projectSettings = projectSettings;
     try {
       return await (provider === "codex" ? this.prepareCodex(configuredExecutable) : this.prepareClaude(configuredExecutable));
     } catch (error) {
@@ -228,7 +232,7 @@ export class AgentSignIn {
    * ANTHROPIC_AUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in those modes too.
    */
   private async agentLogin(provider: AgentProvider, executable: string | undefined, options: { acceptPlan?: boolean; passThrough?: boolean } = {}): Promise<AgentLoginReport> {
-    const args = ["agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : [])];
+    const args = ["agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : []), ...(provider === "claude" && this.projectSettings ? ["--claude-project-settings"] : [])];
     let stdout: string;
     try {
       stdout = await this.cli.run(args, this.workspaceDirectory(), { echo: "none", credentials: { passThrough: options.passThrough ?? true }, timeoutMs: this.agentLoginTimeoutMs, maxBytes: 64 * 1024 });

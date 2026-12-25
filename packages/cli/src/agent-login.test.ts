@@ -2,7 +2,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { classifyClaudeLogin, classifyCodexLogin, claudeEffectiveEnvironment, claudeStatusFields, detectAgentLogin, hasPlanConsent, rememberPlanConsent } from "./agent-login.js";
+import { classifyClaudeLogin, classifyCodexLogin, claudeEffectiveEnvironment, claudeStatusFields, detectAgentLogin, hasPlanConsent, rememberPlanConsent, loginFolder } from "./agent-login.js";
 import { preflightAgentAuthentication } from "./agent.js";
 import { agentLoginCommand } from "./doctor.js";
 
@@ -79,6 +79,8 @@ describe("Claude sign-in detection", () => {
     const executable = await fakeCli("claude", "", 0, "console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: process.cwd() }))");
     const login = await detectAgentLogin("claude", executable, { PATH: process.env.PATH }, []);
     expect(login.label).toBe(`Claude ${await realpath(homedir())} plan`);
+    // A room that loads those settings signs in with what they say.
+    expect((await detectAgentLogin("claude", executable, { PATH: process.env.PATH }, [], loginFolder(true))).label).toBe(`Claude ${await realpath(process.cwd())} plan`);
   });
 });
 

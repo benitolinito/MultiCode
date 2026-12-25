@@ -22,7 +22,7 @@ import { createInterface } from "node:readline/promises";
 import { committedFileCheck, repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
 import { execAgentFile } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
-import { agentRunError, detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
+import { agentRunError, detectAgentLogin, hasPlanConsent, loginFolder, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
   claudeAuthDetail,
   claudeAuthMode,
@@ -473,13 +473,14 @@ export async function preflightAgentAuthentication(
   authModeValue: string | undefined,
   consent: ConsentPrompt = terminalConsent,
   dataDirectory?: string,
+  projectSettings = false,
 ): Promise<ClaudeAuthMode | undefined> {
   const executable = agentExecutable(provider, executablePath);
   const explicit = provider === "claude" ? explicitClaudeAuthMode(authModeValue) : undefined;
   if (explicit) {
     // An API key in the environment, and "auto", are taken without running Claude: a missing one would only show once the room is open.
     if (!await executableExists(executable)) throw agentRunError(executable, "ENOENT");
-    const status = await preflightClaudeAuthentication(executable, explicit, process.env);
+    const status = await preflightClaudeAuthentication(executable, explicit, process.env, loginFolder(projectSettings));
     if (status) console.log(out.success(`${out.label("Claude sign-in")} ${out.muted(claudeAuthDetail(status.source, status.source === "api-key" ? status.authMethod : status.subscriptionType))}`));
     if (explicit === "subscription" && !await hasPlanConsent("claude", dataDirectory)) console.error(err.warning(claudeSubscriptionNotice));
     return explicit;
@@ -488,7 +489,7 @@ export async function preflightAgentAuthentication(
   const name = provider === "claude" ? "Claude" : "Codex";
   let login: AgentLogin;
   try {
-    login = await detectAgentLogin(provider, executable);
+    login = await detectAgentLogin(provider, executable, process.env, undefined, loginFolder(projectSettings));
   } catch (error) {
     // Codex may use a custom model provider that `codex login status` knows nothing about. One that can't be run at all has a system error's code.
     if (provider === "codex" && (error as NodeJS.ErrnoException).code === undefined) { console.error(err.warning(`Could not check how Codex is signed in: ${error instanceof Error ? error.message : String(error)}`)); return undefined; }

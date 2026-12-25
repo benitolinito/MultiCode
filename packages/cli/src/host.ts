@@ -17,7 +17,7 @@ import { parseSlashCommand, renderForTerminal } from "./host-commands.js";
 export async function createRoom(requested: AgentLaunchOptions & { prompt?: string; model?: string; effort?: string; dryRun?: boolean; includeSensitive?: boolean }): Promise<void> {
   const provider = agentProvider(requested.agent);
   resolveAgentMode({ ...requested, agent: provider });
-  const claudeAuth = requested.dryRun ? undefined : await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);
+  const claudeAuth = requested.dryRun ? undefined : await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth, undefined, undefined, requested.claudeProjectSettings);
   const options = { ...requested, ...(claudeAuth ? { claudeAuth } : {}) };
   const room = await prepareRoom(options.dryRun, options.includeSensitive);
   if (options.dryRun || !room.workspacePath) return;
@@ -128,7 +128,7 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
   if (provider === "claude" && !requested.agent && !saved) reporter.info(out.muted("Hosting with Claude Code, as Codex isn't installed."));
   resolveAgentMode({ ...requested, agent: provider });
   const reportAgentVersion = startAgentVersionWarning(provider, requested.agentExecutable);
-  const claudeAuth = await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth);
+  const claudeAuth = await preflightAgentAuthentication(provider, requested.agentExecutable, requested.claudeAuth, undefined, undefined, requested.claudeProjectSettings);
   const options = launchOptions(claudeAuth ? { ...requested, claudeAuth } : requested, provider, saved);
   if (saved) reporter.info(out.success(`${out.label("Resuming room")} ${out.value(saved.code)}`));
   else {

@@ -5,7 +5,7 @@ import chalk from "chalk";
 import { type AgentVersionCheck, CodexAppServerAdapter, type LinuxSandboxProblem, agentVersionContracts, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, systemLinuxSandboxProbe } from "@multicode/agent-adapters";
 import { type AgentProvider, productVersion } from "@multicode/protocol";
 import { git, hostingBlockers, inspectHosting, sensitiveFilesSummary } from "@multicode/workspace";
-import { detectAgentLogin, hasPlanConsent, planConsentText, rememberPlanConsent } from "./agent-login.js";
+import { detectAgentLogin, hasPlanConsent, loginFolder, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { claudeAuthDetail, claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 import { agentExecutable, agentPolicyOptions, agentProvider, agentVersionCheck, versionOf } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
@@ -221,10 +221,10 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
 }
 
 /** Hidden command for the VS Code extension: prints the detected sign-in as JSON. */
-export async function agentLoginCommand(options: { agent?: string; agentExecutable?: string; acceptPlan?: boolean }): Promise<void> {
+export async function agentLoginCommand(options: { agent?: string; agentExecutable?: string; acceptPlan?: boolean; claudeProjectSettings?: boolean }): Promise<void> {
   const provider = agentProvider(options.agent ?? "codex");
   if (options.acceptPlan) await rememberPlanConsent(provider);
-  const login = await detectAgentLogin(provider, agentExecutable(provider, options.agentExecutable));
+  const login = await detectAgentLogin(provider, agentExecutable(provider, options.agentExecutable), process.env, undefined, loginFolder(options.claudeProjectSettings));
   const consent = login.kind === "plan" ? { consent: planConsentText(login) } : {};
   process.stdout.write(`${JSON.stringify({ ...login, consented: await hasPlanConsent(provider), ...consent })}\n`);
 }

@@ -43,6 +43,7 @@ program.command("agent-login", { hidden: true }).description("Report how the age
   .option("--agent <agent>", "agent provider: codex or claude", "codex")
   .option("--agent-executable <path>", "override the selected agent executable")
   .option("--accept-plan", "remember that the host agreed to share their Claude.ai or ChatGPT plan")
+  .option("--claude-project-settings", "the room will load the repository's .claude/settings.json, so ask with it")
   .action(agentLoginCommand);
 
 // What Codex runs for an MCP server a Codex room shares (mcpFilterCommand): the server, with its resources hidden.

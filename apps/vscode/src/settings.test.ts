@@ -132,6 +132,16 @@ describe("loadProjectSettings", () => {
 });
 
 describe("ignoredFolderSettings", () => {
+  it("names a value set later too, and project settings the person has turned off", async () => {
+    const state = memento();
+    given({}, { promptLimit: 0, relayUrl: "wss://team.example" });
+    expect(await ignoredFolderSettings(state)).toContain("multicode.relayUrl");
+    given({ claudeProjectSettings: false }, { relayUrl: "wss://team.example", displayName: "Ada", claudeProjectSettings: true });
+    expect((await ignoredFolderSettings(state)).sort()).toEqual(["multicode.claudeProjectSettings", "multicode.displayName"]);
+    given({}, { relayUrl: "wss://other.example" });
+    expect(await ignoredFolderSettings(state)).toEqual(["multicode.relayUrl"]);
+  });
+
   it("names the folder's values that are not used, once", async () => {
     given({ spendLimitUsd: 5 }, { relayUrl: "wss://team.example", claudeMode: "auto-edit", codexMode: "plan", spendLimitUsd: 2, defaultAgent: "claude", claudeProjectSettings: true });
     const state = memento();

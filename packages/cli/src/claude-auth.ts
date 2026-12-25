@@ -84,8 +84,8 @@ export function parseClaudeAuthStatus(value: unknown): ClaudeAuthStatus {
  * How Claude is signed in, read the same way as detection (probeClaudeStatus). Throws when Claude cannot be run, or
  * when it failed without printing a status.
  */
-export async function readClaudeAuthStatus(executable: string, environment: NodeJS.ProcessEnv): Promise<ClaudeAuthStatus> {
-  const probe = await probeClaudeStatus(executable, environment);
+export async function readClaudeAuthStatus(executable: string, environment: NodeJS.ProcessEnv, cwd?: string): Promise<ClaudeAuthStatus> {
+  const probe = await probeClaudeStatus(executable, environment, cwd);
   if (probe.status === undefined && probe.exitCode !== 0) throw new Error(claudeStatusFailure(probe));
   return parseClaudeAuthStatus(probe.status);
 }
@@ -99,7 +99,7 @@ export function claudeAuthDetail(source: ClaudeAuthSource, detail?: string): str
   return "credential source could not be verified";
 }
 
-export async function preflightClaudeAuthentication(executable: string, mode: ClaudeAuthMode, source: NodeJS.ProcessEnv = process.env): Promise<ClaudeAuthStatus | undefined> {
+export async function preflightClaudeAuthentication(executable: string, mode: ClaudeAuthMode, source: NodeJS.ProcessEnv = process.env, cwd?: string): Promise<ClaudeAuthStatus | undefined> {
   const environment = claudeEnvironment(mode, source);
   if (mode === "api-key") {
     const keySource = await resolveClaudeApiKeySource(executable, source);
@@ -109,7 +109,7 @@ export async function preflightClaudeAuthentication(executable: string, mode: Cl
 
   let status: ClaudeAuthStatus;
   try {
-    status = await readClaudeAuthStatus(executable, environment);
+    status = await readClaudeAuthStatus(executable, environment, cwd);
   } catch (error) {
     throw new Error(`Could not check Claude authentication with ${executable}: ${error instanceof Error ? error.message : String(error)}`);
   }

@@ -215,10 +215,10 @@ export class MultiCodeController implements vscode.Disposable {
     const provider = await pickHostAgent((agent) => this.cli.agentInstalled(agent));
     if (!provider) return;
     this.agentProvider = provider;
-    const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
-    if (!launch) return;
     const projectSettings = provider === "claude" && await this.projectSettings();
     if (projectSettings === undefined) return;
+    const launch = await this.signIn.prepareHost(provider, agentExecutable(provider), projectSettings);
+    if (!launch) return;
     const args = this.hostArguments(provider, launch.claudeAuth, cwd, projectSettings);
     if (includeSensitive) args.push("--include-sensitive");
     // A CLI without `multicode conversations` (a custom multicode.executable) is only asked whether to continue the last one.
@@ -264,11 +264,12 @@ export class MultiCodeController implements vscode.Disposable {
   }
 
   /**
-   * `multicode host` arguments from the settings; the caller adds any resume flags. A room `handedOver` from another
-   * machine keeps the room's own approval mode, limits and relay, as its new host accepted them: a mode or limit flag
-   * would change them, and a relay flag naming another relay would end the room instead of resuming it.
+   * `multicode host` arguments from the settings; the caller adds any resume flags. A room that is `resumed` stays on the
+   * relay it was opened on, whatever the setting says by now. One `handedOver` from another machine keeps its approval
+   * mode and limits too, as its new host accepted them.
    */
-  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, workspace: string, projectSettings: boolean, name?: string, handedOver = false): string[] {
+  private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, workspace: string, projectSettings: boolean, resumed?: { name: string | undefined; handedOver: boolean }): string[] {
+    const handedOver = resumed?.handedOver === true, name = resumed?.name;
     const args = ["host", "--agent", provider, "--name", name ?? this.displayName()];
     if (provider === "claude") {
       args.push("--claude-auth", claudeAuth ?? "api-key");
@@ -290,7 +291,7 @@ export class MultiCodeController implements vscode.Disposable {
     const providerExecutable = agentExecutable(provider);
     if (providerExecutable) args.push("--agent-executable", providerExecutable);
     if (handedOver) return args;
-    const relay = setting("relayUrl", "").trim();
+    const relay = resumed ? "" : setting("relayUrl", "").trim();
     if (relay) args.push("--relay", relay);
     const promptLimit = setting("promptLimit", 0);
     if (validPromptLimit(promptLimit)) args.push("--prompt-limit", String(promptLimit));
@@ -326,12 +327,12 @@ export class MultiCodeController implements vscode.Disposable {
       if (choice !== plan.resume || this.process.running) return;
     }
     const provider = handoff.provider ?? "codex";
-    const launch = await this.signIn.prepareHost(provider, agentExecutable(provider));
-    if (!launch) return;
     const projectSettings = provider === "claude" && await this.projectSettings();
-    if (projectSettings === undefined || this.process.running) return;
+    if (projectSettings === undefined) return;
+    const launch = await this.signIn.prepareHost(provider, agentExecutable(provider), projectSettings);
+    if (!launch || this.process.running) return;
     this.agentProvider = provider;
-    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, workspace, projectSettings, handoff.name, handoff.handedOver !== undefined), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
+    this.startSession("host", [...this.hostArguments(provider, launch.claudeAuth, workspace, projectSettings, { name: handoff.name, handedOver: handoff.handedOver !== undefined }), "--resume", "--resume-room-only"], workspace, { credentials: launch.credentials, billing: launch.billing });
   }
 
   async restoreWorkspaceSession(): Promise<void> {
@@ -1025,7 +1026,7 @@ export class MultiCodeController implements vscode.Disposable {
   private setIdle(): void { this.setStatus("$(broadcast) MultiCode", "Host a MultiCode room", "multicode.host"); }
 }
 
-/** Once per folder: its settings hold values that are the person's to choose, which people who set them there need to move. */
+/** Once per value: the folder's settings hold ones that are the person's to choose, which people who set them there need to move. */
 async function noticeIgnoredFolderSettings(state: vscode.Memento): Promise<void> {
   const ignored = await ignoredFolderSettings(state);
   if (!ignored.length) return;

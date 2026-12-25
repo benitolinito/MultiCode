@@ -104,16 +104,18 @@ export async function loadProjectSettings(state: vscode.Memento, ask: (message: 
 
 const ignoredNoticeKey = "multicode.ignoredFolderSettingsShown";
 
-/** The folder's settings that `setting` does not use, for a notice shown once per folder; empty once it has been shown. */
+/** The folder's settings that `setting` does not use, for a notice shown once for each value: only those not named before. */
 export async function ignoredFolderSettings(state: vscode.Memento): Promise<string[]> {
-  if (state.get<boolean>(ignoredNoticeKey)) return [];
-  const ignored = settingKeys.filter((key) => {
-    // Asked about when a room is hosted.
-    if (key === "claudeProjectSettings") return false;
+  const shown = state.get<Record<string, string>>(ignoredNoticeKey) ?? {}, now: Record<string, string> = {};
+  for (const key of settingKeys) {
     const values = configuration().inspect(key);
     const folder = values?.workspaceFolderValue ?? values?.workspaceValue;
-    return folder !== undefined && JSON.stringify(setting(key, values?.defaultValue)) !== JSON.stringify(folder);
-  });
-  if (ignored.length) await state.update(ignoredNoticeKey, true);
-  return ignored.map((key) => `multicode.${key}`);
+    // Asked about when a room is hosted, unless the person's own setting has decided.
+    if (folder === undefined || (key === "claudeProjectSettings" && values?.globalValue === undefined)) continue;
+    const value = JSON.stringify(folder);
+    if (JSON.stringify(setting(key, values?.defaultValue)) !== value) now[key] = value;
+  }
+  const unseen = Object.keys(now).filter((key) => shown[key] !== now[key]);
+  if (unseen.length) await state.update(ignoredNoticeKey, now);
+  return unseen.map((key) => `multicode.${key}`);
 }

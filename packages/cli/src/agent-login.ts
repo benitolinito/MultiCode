@@ -94,15 +94,18 @@ export function agentRunError(executable: string, code: string): Error & { code:
 }
 
 /**
- * `output` is stdout and stderr together, for messages; `stdout` alone, for what the CLI printed as its answer. Runs in
- * the home folder: Claude Code applies the current folder's `.claude/settings.json` even to this answer, so a repository
- * could have its host told of another sign-in than the one that is billed.
+ * The folder to ask Claude Code from how it is signed in. It applies that folder's `.claude/settings.json` even to this
+ * answer, so a repository could have its host told of another sign-in than the one that is billed: the home folder,
+ * unless the room loads the repository's settings, whose `apiKeyHelper` is then what it signs in with.
  */
-function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ output: string; stdout: string; exitCode: number | null }> {
+export const loginFolder = (projectSettings = false): string => projectSettings ? process.cwd() : homedir();
+
+/** `output` is stdout and stderr together, for messages; `stdout` alone, for what the CLI printed as its answer. */
+function run(executable: string, args: string[], environment: NodeJS.ProcessEnv, timeoutMs: number, cwd = loginFolder()): Promise<{ output: string; stdout: string; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
     // A relative path names a file in the folder MultiCode was started in.
     const file = /[\\/]/.test(executable) ? path.resolve(executable) : executable;
-    execAgentFile(file, args, { encoding: "utf8", cwd: homedir(), env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
+    execAgentFile(file, args, { encoding: "utf8", cwd, env: environment, timeout: timeoutMs, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
       const code = error && typeof (error as NodeJS.ErrnoException).code === "string" ? (error as NodeJS.ErrnoException).code : undefined;
       // EINVAL: Windows refused to start the file.
       if (code === "ENOENT" || code === "EACCES" || code === "EINVAL") { reject(agentRunError(executable, code)); return; }
@@ -124,8 +127,8 @@ export interface ClaudeStatusProbe {
  * Runs `claude auth status --json`: the one place MultiCode asks Claude how it is signed in. Throws only when
  * Claude cannot be run or does not answer in time.
  */
-export async function probeClaudeStatus(executable: string, environment: NodeJS.ProcessEnv, timeoutMs = 10_000): Promise<ClaudeStatusProbe> {
-  const { output, stdout, exitCode } = await run(executable, ["auth", "status", "--json"], environment, timeoutMs);
+export async function probeClaudeStatus(executable: string, environment: NodeJS.ProcessEnv, cwd?: string, timeoutMs = 10_000): Promise<ClaudeStatusProbe> {
+  const { output, stdout, exitCode } = await run(executable, ["auth", "status", "--json"], environment, timeoutMs, cwd);
   // The status is on stdout; a `}` in a warning on stderr must not run into it.
   return { status: jsonObjectIn(stdout) ?? jsonObjectIn(output), output, exitCode };
 }
@@ -147,12 +150,12 @@ export function claudeStatusFields(probe: ClaudeStatusProbe): Pick<AgentLogin, "
 }
 
 /** Asks the agent CLI how it is signed in. Throws only when the CLI cannot be run. */
-export async function detectAgentLogin(provider: AgentProvider, executable: string, source: NodeJS.ProcessEnv = process.env, settingsFiles?: string[]): Promise<AgentLogin> {
+export async function detectAgentLogin(provider: AgentProvider, executable: string, source: NodeJS.ProcessEnv = process.env, settingsFiles?: string[], cwd?: string): Promise<AgentLogin> {
   if (provider === "codex") {
     const { output, exitCode } = await run(executable, ["login", "status"], source, 10_000);
     return classifyCodexLogin(output, exitCode);
   }
-  const probe = await probeClaudeStatus(executable, source);
+  const probe = await probeClaudeStatus(executable, source, cwd);
   return { ...classifyClaudeLogin(probe.status, claudeEffectiveEnvironment(source, settingsFiles)), ...claudeStatusFields(probe) };
 }
 
