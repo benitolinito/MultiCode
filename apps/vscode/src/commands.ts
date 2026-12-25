@@ -556,7 +556,7 @@ async function resumeQueue(c: MultiCodeController): Promise<void> {
 /** Let newcomers prompt again after the host took someone's prompter role away. */
 async function allowNewcomers(c: MultiCodeController): Promise<void> {
   const result = report(await c.actions.allowNewcomers());
-  if (result) void vscode.window.showInformationMessage(result.allowed ? "Newcomers can prompt again. Whoever you stopped from prompting still can't, but could rejoin as someone new." : "Newcomers can already prompt.");
+  if (result) void notify.info(result.allowed ? "Newcomers can prompt again. Whoever you stopped from prompting still can't, but could rejoin as someone new." : "Newcomers can already prompt.");
 }
 
 /**

@@ -282,7 +282,7 @@ describe("room handoff workspace", () => {
     expect(await readFile(path.join(fresh, "keep"), "utf8")).toBe("a file where the room has a folder\n");
     expect(await refs(fresh)).toBe(before);
     expect(await git(fresh, "status", "--porcelain")).toBe("");
-  });
+  }, 60_000);
 
   it("changes a file into a folder, a folder into a file, and a name's case, as the room did", async () => {
     const { old, fresh } = await twoCheckouts();

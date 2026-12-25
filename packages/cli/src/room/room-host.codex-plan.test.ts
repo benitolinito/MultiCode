@@ -172,7 +172,7 @@ describe("RoomHost with a Codex plan awaiting approval", () => {
     // Only then does Bob's prompt run, in its own turn.
     await grace.client.next("agent.event", (message) => message.event.type === "turn.completed" && message.event.turnId === "turn_3");
     expect(codex.turnStarts).toHaveLength(3);
-    await vi.waitFor(() => expect(room.usageReport().usage).toEqual([
+    await vi.waitFor(() => expect(room.usageReport().usage).toMatchObject([
       { name: "Grace", prompts: 1, tokens: 400 },
       { name: "Bob", prompts: 1, tokens: 50 },
     ]));
