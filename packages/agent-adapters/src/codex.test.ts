@@ -2230,6 +2230,28 @@ describe("CodexAppServerAdapter permission profile", () => {
       await room.adapter.stop();
     });
 
+    it("asks again to run an approved command outside the sandbox once its access leads elsewhere", async () => {
+      const room = await linked();
+      const out = path.join(room.workspace, "out");
+      const request = (id: number, item: string, extra: Record<string, unknown> = {}) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: "thr_p", turnId: "turn_1", itemId: item, command: "touch out/x", cwd: room.workspace, additionalPermissions: { network: null, fileSystem: { read: null, write: [out], entries: null } }, ...extra } });
+      const send = async (message: ReturnType<typeof request>) => { room.fake.send(message); await vi.waitFor(() => expect(room.asked(message.id) ?? room.answer(message.id)).toBeDefined()); };
+      await symlink(room.elsewhere, out);
+      for (const [id, item] of [[240, "cmd_a"], [241, "cmd_b"]] as const) {
+        await send(request(id, item));
+        await room.adapter.resolveApproval(id, "accept");
+      }
+      await send(request(242, "cmd_a", { approvalId: "retry-a" }));
+      expect(room.answer(242)).toEqual({ decision: "accept" });
+      const other = path.join(path.dirname(room.workspace), "other");
+      await mkdir(other);
+      await rm(out);
+      await symlink(other, out);
+      await send(request(243, "cmd_b", { approvalId: "retry-b" }));
+      expect(room.answer(243)).toBeUndefined();
+      expect(room.asked(243)?.request).toMatchObject({ permissions: [`Write: ${other}`] });
+      await room.adapter.stop();
+    });
+
     it("shows where a patch really lands, and declines one that lands in a credential store in every mode", async () => {
       const room = await linked({ permissionMode: "ask" });
       await symlink(room.elsewhere, path.join(room.workspace, "docs"));

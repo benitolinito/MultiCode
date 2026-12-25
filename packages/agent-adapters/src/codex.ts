@@ -454,7 +454,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * (see retryOfApproved); each entry answers one retry and is dropped when
    * its turn ends. Newest last, at most 32.
    */
-  private readonly approvedRuns = new Map<string, { key: string; turnId: string | undefined }>();
+  private readonly approvedRuns = new Map<string, { key: string; targets: string; turnId: string | undefined }>();
   /** The plan the running plan-mode Codex turn has written, from its plan item. */
   private latestPlan: { turnId: string; text: string } | undefined;
   /**
@@ -1800,7 +1800,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       try { this.write({ id: approval.requestId, result: approvalResponse({ kind, params: approval.details }, "accept") }); } catch { /* Codex is gone; its exit tells the room. */ }
       return;
     }
-    if (this.retryOfApproved(kind, approval.details)) {
+    if (this.retryOfApproved(kind, approval.details, targets)) {
       try { this.write({ id: approval.requestId, result: approvalResponse({ kind, params: approval.details }, "accept") }); } catch { return; }
       const turnId = string(approval.details.turnId);
       const command = approval.request?.kind === "command" ? approval.request.command : undefined;
@@ -1930,7 +1930,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const itemId = string(approval.params.itemId);
     if (!key || !itemId || string(approval.params.approvalId)) return;
     this.approvedRuns.delete(itemId);
-    this.approvedRuns.set(itemId, { key, turnId: string(approval.params.turnId) });
+    this.approvedRuns.set(itemId, { key, targets: JSON.stringify(approval.targets ?? []), turnId: string(approval.params.turnId) });
     for (const oldest of this.approvedRuns.keys()) {
       if (this.approvedRuns.size <= 32) break;
       this.approvedRuns.delete(oldest);
@@ -1941,16 +1941,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * Whether this command approval is Codex asking again to run, outside its
    * sandbox, a command the room approved and the sandbox blocked: a callback
    * of its own (approvalId) on the approved item, asking for exactly what the
-   * room approved (same thread, turn, command, folder and extra access).
+   * room approved (same thread, turn, command, folder and extra access, which
+   * lead where they did: the run in the sandbox can have changed that).
    * Anything else, such as a retry of a command that ran without asking or a
    * sub-command of an approved script, goes to the room. Each approval
    * answers one retry.
    */
-  private retryOfApproved(kind: string, params: JsonObject): boolean {
+  private retryOfApproved(kind: string, params: JsonObject, targets: NonNullable<PendingApproval["targets"]>): boolean {
     const itemId = string(params.itemId);
     if (!itemId || !string(params.approvalId)) return false;
     const key = approvedRun(kind, params);
-    if (!key || this.approvedRuns.get(itemId)?.key !== key) return false;
+    const approved = this.approvedRuns.get(itemId);
+    if (!key || approved?.key !== key || approved.targets !== JSON.stringify(targets)) return false;
     this.approvedRuns.delete(itemId);
     return true;
   }
