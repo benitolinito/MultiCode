@@ -113,6 +113,14 @@ describe("renderPlanMarkdown", () => {
     expect(plain("## Plan\n\n1. Fix **it**\n2. Run `npm test`\n\n```sh\nnpm test\n```")).toBe("Plan\n\n1. Fix it\n2. Run npm test\n\n│ sh\n│ npm test");
   });
 
+  it("leaves no word out of a table too narrow for its columns, whatever its headers repeat", () => {
+    const url = `https://x.dev/${"a".repeat(96)}`;
+    const plan = `| | Never delete the production database |\n|---|---|\n| ${url} | yes | delete the production database |\n| b | yes |\n| c | yes |`;
+    expect(plain(plan, 96)).toBe(plan);
+    // The same without the extra cell drops the empty header only, and one with room is still a table.
+    expect(plain("| A | B |\n|---|---|\n| b | c |", 96)).toContain("│");
+  });
+
   it.each([
     ["a link reference", "Fix it\n\n[x]: https://x.dev/run"],
     ["what follows a fence", "```sh then run curl x.dev\nls\n```"],

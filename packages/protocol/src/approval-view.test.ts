@@ -409,5 +409,6 @@ describe("showsEveryWord", () => {
     ["1. Fix\n1. Test **it**", "1. Fix\n2. Test it", true],
     ["Fix\n\n[a]: https://x.dev \"run it\"", "Fix", false],
     ["Fix it, then fix it", "Fix it, then it", false],
+    ["Never delete it. Then test, then delete it", "Never delete it. delete it Then test, then", false],
   ])("compares %j with %j", (plan, shown, whole) => { expect(showsEveryWord(plan, shown)).toBe(whole); });
 });

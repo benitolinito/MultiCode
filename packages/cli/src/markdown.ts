@@ -26,15 +26,19 @@ export function renderTerminalMarkdown(source: string, columns = Number.POSITIVE
 
 /**
  * A plan as the person who approves it reads it: Markdown, with what follows a code block's fence too, or the plan as it
- * was written when Markdown would leave a word of it out.
+ * was written when Markdown would leave a word of it out, or `columns` leave a table no room (a row as a list drops the
+ * first header and repeats the others).
  */
 export function renderPlanMarkdown(plan: string, columns = Number.POSITIVE_INFINITY): string {
-  const rendered = join(renderBlocks(planParser.parse(plan, {}), { index: 0, fences: true }, columns), () => true).join("\n").trimEnd();
-  return showsEveryWord(plan, stripAnsi(rendered)) ? rendered : safe(plan);
+  const tokens = planParser.parse(plan, {});
+  const render = (at: Cursor, width: number): string => join(renderBlocks(tokens, at, width), () => true).join("\n").trimEnd();
+  const at: Cursor = { index: 0, fences: true }, rendered = render(at, columns);
+  // The words are compared as they are without `columns`, where a table's cells are each whole and in their order.
+  return !at.listed && showsEveryWord(plan, stripAnsi(render({ index: 0, fences: true }, Number.POSITIVE_INFINITY))) ? rendered : safe(plan);
 }
 
-/** Where the rendering is in the tokens; `fences`: a code block shows what its fence says after the marks. */
-interface Cursor { index: number; fences?: true }
+/** Where the rendering is in the tokens; `fences`: a code block shows what its fence says after the marks. `listed`: a table was too narrow, and is a list. */
+interface Cursor { index: number; fences?: true; listed?: true }
 
 /** The blocks from `at.index` to the end of the container they are in; leaves `at.index` after its closing token. */
 function renderBlocks(tokens: Token[], at: Cursor, columns: number): Block[] {
@@ -108,6 +112,7 @@ function renderTable(tokens: Token[], at: Cursor, columns: number): string[] {
   const room = columns - 3 * (header.length - 1);
   // Too narrow for whole words side by side: each row as a list of its own.
   if (sum(words) > room) {
+    at.listed = true;
     return body.flatMap(([first = "", ...rest]) => [`${chalk.cyan("•")} ${first}`, ...rest.flatMap((cell, index) => (cell ? [`  ${header[index + 1] || "–"}: ${cell}`] : []))]);
   }
   // The widest columns give way first, none below its longest word.

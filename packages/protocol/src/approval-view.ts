@@ -303,14 +303,15 @@ export function fileText(file: ApprovalFileView): string {
 }
 
 /**
- * Whether `shown`, the text a plan was rendered to, still has every word of it as often as the plan does. Markdown leaves
- * some of its text out (reference definitions, link titles, a row's extra cells), and a reviewer has to know of all of it.
+ * Whether `shown`, the text a plan was rendered to, still has every word of it, in its order; it may have more between them.
+ * Markdown leaves some of its text out (reference definitions, link titles, a row's extra cells), and a reviewer has to
+ * know of all of it. `shown` must not repeat what the plan says once: a repeat could stand in for a word left out.
  */
 export function showsEveryWord(plan: string, shown: string): boolean {
-  const words = (value: string) => value.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [], counts = new Map<string, number>();
-  for (const word of words(shown)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  const words = (value: string) => value.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [], drawn = words(shown);
+  let at = 0;
   // A list is numbered anew when it is drawn.
-  return words(plan.replace(/^([ \t>]*)\d+[.)]/gm, "$1")).every((word) => { const left = counts.get(word) ?? 0; counts.set(word, left - 1); return left > 0; });
+  return words(plan.replace(/^([ \t>]*)\d+[.)]/gm, "$1")).every((word) => { while (at < drawn.length && drawn[at] !== word) at += 1; at += 1; return at <= drawn.length; });
 }
 
 /** "Edit: src/a.ts", "Delete: old.ts", "Edit: a.ts → b.ts", "Edit notebook: a.ipynb (delete cell c1)": what a file change does, in one line. */
