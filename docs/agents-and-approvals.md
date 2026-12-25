@@ -53,6 +53,10 @@ When a room stops or pauses, MultiCode stops Codex and waits for it to exit, kil
 
 Codex rooms paused by an older MultiCode resume in Sandboxed mode, which keeps the policy they had, and the room is told once that it can now be changed with `/mode`.
 
+## What an approval shows
+
+An approval shows everything that allowing it does: the whole command, every path and permission, the text a file change writes, and the plan, including what Markdown would leave out. When part of it can't be shown (it was too large to send, or the agent didn't say what a change writes), or it holds invisible or direction-changing characters, the approval says so and allowing it takes a second step. So does allowing a long file or plan before you open all of it.
+
 ## Allow for this session
 
 For a plain shell command, the host or a reviewer can pick **Allow for this session** (`/approve <request> accept-session` in a terminal) instead of **Allow**. MultiCode then allows that exact command, with the same text in the same directory, every time the agent asks again, without asking the room. It is never a prefix or a pattern: `npm test -- -u` or the same command in another directory still asks. The grant is MultiCode's own and is never written into the agent's settings, so Codex's "accept for session" is never used. Everyone in the room is told when a grant is made and when grants are revoked. A request that a grant answers isn't shown to the room as a question, only as a line naming whose grant allowed it.
