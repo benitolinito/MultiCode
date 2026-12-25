@@ -158,7 +158,26 @@ describe("buildShareDocument", () => {
       entry({ type: "prompt.started", prompt: prompt("three", "Bob", "22222222-2") }), entry({ type: "agent.interrupt.requested", participantId: "33333333-3", name: "Bob" })];
     const by = (anonymize: boolean) => buildShareDocument({ entries, droppedThrough: 0 }, { ...options, anonymize }).rows.map((row) => "by" in row ? row.by : undefined);
     expect(by(false)).toEqual(["Ada", "ada (11111111)", "Bob (22222222)", "Bob (33333333)"]);
-    expect(by(true)).toEqual(["Host", "Host (11111111)", "Participant 1 (22222222)", "Participant 1 (33333333)"]);
+    expect(by(true)).toEqual(["Host", "Participant 1", "Participant 2", "Participant 3"]);
+  });
+
+  it("knows who decided by the id beside their name, and calls only the host Host", () => {
+    const decided = (requestId: number, actorName: string) => [event({ type: "approval.requested", requestId, approvalKind: "x", details: {} }), event({ type: "approval.resolved", requestId, decision: "accept", actorName })];
+    const entries = [entry({ type: "prompt.started", prompt: prompt("one", "Bob", "aaaaaaaa-1") }), entry({ type: "prompt.started", prompt: prompt("ask Ada (cccccccc), Ada and Bob", "Bob", "bbbbbbbb-2") }),
+      ...decided(1, "Bob (aaaaaaaa)"), ...decided(2, "Ada (cccccccc)"), ...decided(3, "Ada"), ...decided(4, "Bob (bbbbbbbb)"), ...decided(5, "Cleo"), ...decided(6, "Bob")];
+    const document = (anonymize: boolean) => buildShareDocument({ entries, droppedThrough: 0 }, { ...options, anonymize });
+    const by = (anonymize: boolean) => document(anonymize).rows.map((row) => "by" in row ? row.by : undefined);
+    // A bare "Bob", when two had the name in turn, is neither for certain.
+    expect(by(false)).toEqual(["Bob (aaaaaaaa)", "Bob (bbbbbbbb)", "Bob (aaaaaaaa)", "Ada (cccccccc)", "Ada", "Bob (bbbbbbbb)", "Cleo", "Bob"]);
+    expect(by(true)).toEqual(["Participant 1", "Participant 2", "Participant 1", "Participant 3", "Host", "Participant 2", "Participant 4", "Participant 5"]);
+    expect(document(true).rows[1]).toMatchObject({ text: "ask Participant 3, Host and Participant 1" });
+  });
+
+  it("counts the window the host hosts from as the host", () => {
+    const entries = [entry({ type: "prompt.started", prompt: prompt("one", "Ada L", "aaaaaaaa-1") }), event({ type: "input.requested", requestId: "1", toolUseId: "u", questions: [] }), event({ type: "input.answered", requestId: "1", answers: {}, actorName: "Ada L" })];
+    const by = (anonymize: boolean) => buildShareDocument({ entries, droppedThrough: 0 }, { ...options, anonymize, hostIds: ["aaaaaaaa-1"] }).rows;
+    expect(by(true)).toMatchObject([{ by: "Host", host: true }, { by: "Host" }]);
+    expect(by(false)).toMatchObject([{ by: "Ada", host: true }, { by: "Ada" }]);
   });
 
   it("lists only the people in the rows it kept", () => {

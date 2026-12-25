@@ -1,6 +1,6 @@
 import { headerStart, redactSecrets } from "@multicode/agent-adapters";
 import type { AgentPlanItem, AgentQuestion, TranscriptEntry, WorkspaceDiffFile } from "@multicode/protocol";
-import { promptAuthorText, sameParticipantName, shortParticipantId } from "@multicode/protocol";
+import { participantLabel, promptAuthorText, shortParticipantId } from "@multicode/protocol";
 import type { TranscriptSnapshot } from "./transcript.js";
 
 /**
@@ -52,6 +52,8 @@ export interface ShareOptions {
   patches?: boolean;
   /** Replace people's names with "Host" and "Participant 1", "Participant 2"…, in the text too. */
   anonymize?: boolean;
+  /** The ids the host has in the room besides "host": the VS Code windows they host from. */
+  hostIds?: readonly string[];
   /** Everyone in the room, so a name that only appears in the text is replaced too when anonymizing. */
   names?: readonly string[];
   /** Shown as `.` wherever it appears. */
@@ -70,6 +72,8 @@ export const maxSharePatch = 200_000;
 /** The most all rows together take, as JSON; the oldest go first past it. */
 export const maxShareRowsBytes = 3 * 1024 * 1024;
 const maxNameLength = 60;
+/** Before a name whose owner's id the transcript doesn't have, where an id would be. */
+const nameOnly = "name:";
 
 const redacted = "[REDACTED]";
 /** Variables whose names say they hold a secret: their values are redacted wherever they appear. */
@@ -180,27 +184,46 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
   };
   const name = (value: string): string => clipText(redactShareText(value, options).replace(/\s+/g, " ").trim(), maxNameLength);
   const host = name(options.host) || "Host";
-  const aliases = new Map<string, string>();
-  const alias = (shown: string): string => {
-    const key = shown.toLowerCase();
-    if (key === host.toLowerCase()) return "Host";
-    if (!aliases.has(key)) aliases.set(key, `Participant ${aliases.size + 1}`);
-    return aliases.get(key) as string;
-  };
-  const person = (value: string | undefined, isHost = false): string => {
-    const shown = name(value ?? "") || (isHost ? host : "Someone");
-    if (!options.anonymize) return shown;
-    return isHost ? "Host" : alias(shown);
-  };
-  /** Everyone who prompted, edited a prompt or stopped a turn, to tell apart those of one name; the host keeps theirs. */
+  const isHost = (id: string): boolean => id === "host" || Boolean(options.hostIds?.includes(id));
+  /** Everyone the transcript names, by id: who prompted, edited a prompt or stopped a turn, then who only decided something. */
   const everyone = new Map<string, string>([["host", options.host]]);
-  for (const { message } of transcript.entries as TranscriptEntry[]) {
+  /** The names the host goes by, one for each window they host from. */
+  const hostNames = new Set([options.host]);
+  const meet = (id: string, own: string): void => { if (isHost(id)) hostNames.add(own); else everyone.set(id, own); };
+  /**
+   * Who an event says decided. It has only the name as the room showed it (`participantLabel`): the host's alone, or a
+   * name with the start of its id, which tells them from everyone of that name. A name alone stands for the one person who
+   * has it, or for nobody in particular when several had it in turn.
+   */
+  const decider = (shown: string): string => {
+    if (hostNames.has(shown)) return "host";
+    const [, own = shown, short] = /^(.*) \(([0-9a-f]{8})\)$/s.exec(shown) ?? [];
+    const matches = [...everyone.keys()].filter((id) => id !== "host" && everyone.get(id) === own && (!short || id.startsWith(short)));
+    return (matches.length === 1 ? matches[0] : undefined) ?? short ?? `${nameOnly}${own}`;
+  };
+  const entries = transcript.entries as TranscriptEntry[];
+  for (const { message } of entries) {
     if (message.type === "prompt.started" || message.type === "prompt.steered") {
-      for (const { participantId, participantName } of [message.prompt, ...(message.prompt.editedBy ?? [])]) everyone.set(participantId, participantName);
-    } else if (message.type === "agent.interrupt.requested") everyone.set(message.participantId, message.name);
+      for (const { participantId, participantName } of [message.prompt, ...(message.prompt.editedBy ?? [])]) meet(participantId, participantName);
+    } else if (message.type === "agent.interrupt.requested") meet(message.participantId, message.name);
   }
-  const shared = (id: string, own: string): boolean => [...everyone].some(([other, theirs]) => other !== id && sameParticipantName(theirs, own));
-  const personById = (id: string, own: string): string => id === "host" || !shared(id, own) ? person(own, id === "host") : `${person(own)} (${shortParticipantId(id)})`;
+  for (const { message } of entries) {
+    if (message.type !== "agent.event" || (message.event.type !== "approval.resolved" && message.event.type !== "input.answered") || !message.event.actorName) continue;
+    const shown = message.event.actorName, id = decider(shown);
+    if (!everyone.has(id)) meet(id, shown.replace(id.startsWith(nameOnly) ? "" : ` (${id})`, ""));
+  }
+  const people = [...everyone].map(([id, own]) => ({ id, name: own, host: id === "host" }));
+  const aliases = new Map<string, string>();
+  const alias = (id: string): string => {
+    if (!aliases.has(id)) aliases.set(id, `Participant ${aliases.size + 1}`);
+    return aliases.get(id) as string;
+  };
+  /** Someone's name, with their id where the room would add it. */
+  const labelled = (id: string): string => {
+    const own = everyone.get(id) ?? "", id8 = !id.startsWith(nameOnly) && participantLabel({ participants: people }, { id, name: own }) !== own;
+    return `${name(own) || "Someone"}${id8 ? ` (${shortParticipantId(id)})` : ""}`;
+  };
+  const person = (id: string): string => isHost(id) ? options.anonymize ? "Host" : host : options.anonymize ? alias(id) : labelled(id);
 
   const rows: ShareRow[] = [];
   const keyed = new Map<string, ShareRow>();
@@ -219,20 +242,19 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
   const questions = new Map<string, AgentQuestion[]>();
   let diff: ShareDocument["diff"];
 
-  for (const entry of transcript.entries as TranscriptEntry[]) {
+  for (const entry of entries) {
     const { message, at } = entry;
     switch (message.type) {
       case "prompt.started":
       case "prompt.steered": {
         const prompt = message.prompt;
-        const isHost = prompt.participantId === "host";
         const images = prompt.attachments?.filter((attachment) => attachment.kind === "image").length ?? 0;
-        const by = promptAuthorText(prompt, ({ id, name: own }) => personById(id, own));
-        keep(undefined, { at, kind: message.type === "prompt.steered" ? "steer" : "prompt", by, ...(isHost ? { host: true as const } : {}), text: clean(prompt.text), ...(images ? { images } : {}) });
+        const by = promptAuthorText(prompt, ({ id }) => person(id));
+        keep(undefined, { at, kind: message.type === "prompt.steered" ? "steer" : "prompt", by, ...(isHost(prompt.participantId) ? { host: true as const } : {}), text: clean(prompt.text), ...(images ? { images } : {}) });
         break;
       }
       case "agent.interrupt.requested":
-        keep(undefined, { at, kind: "interrupt", by: personById(message.participantId, message.name) });
+        keep(undefined, { at, kind: "interrupt", by: person(message.participantId) });
         break;
       case "workspace.diff": {
         const files = (message.diff.files ?? []).map((file) => ({ path: clean(file.path, 500), additions: file.additions, deletions: file.deletions, ...(file.binary ? { binary: true } : {}) }));
@@ -284,7 +306,7 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
             break;
           case "approval.resolved": {
             const row = keyed.get(`approval:${event.requestId}`);
-            const by = event.withdrawn || !event.actorName ? undefined : person(event.actorName, name(event.actorName).toLowerCase() === host.toLowerCase());
+            const by = event.withdrawn || !event.actorName ? undefined : person(decider(event.actorName));
             // A plan sent back carries what the reviewer asked to change: room text, cleaned (and anonymized) as a prompt is.
             const feedback = !event.withdrawn && event.decision === "decline" && typeof event.feedback === "string" && event.feedback.trim() ? clean(event.feedback.trim(), 4_000) : undefined;
             const text = event.withdrawn ? "The request was withdrawn." : event.decision === "accept" ? (event.scope === "session" ? "Approved for the session." : "Approved.") : feedback ? `Sent back with changes: ${feedback}` : event.decision === "decline" ? "Declined." : "Cancelled.";
@@ -306,7 +328,7 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
               const answer = Array.isArray(value) ? value.join(", ") : value;
               return label && asked.length > 1 ? `${label}: ${answer}` : answer;
             }).join("\n"), 4_000);
-            if (event.actorName) row.by = person(event.actorName, name(event.actorName).toLowerCase() === host.toLowerCase());
+            if (event.actorName) row.by = person(decider(event.actorName));
             break;
           }
           case "input.cancelled": {
@@ -340,8 +362,10 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
 
   if (options.anonymize) {
     // Everyone in the room gets a pseudonym, also those who only appear in the text.
-    for (const known of options.names ?? []) { const shown = name(known); if (shown) alias(shown); }
-    const replace = pseudonymize([[host, "Host"], ...[...aliases].map(([key, pseudonym]) => [key, pseudonym] as [string, string])]);
+    for (const known of options.names ?? []) if (known !== options.host && ![...everyone.values()].includes(known)) { everyone.set(`${nameOnly}${known}`, known); alias(`${nameOnly}${known}`); }
+    // A name with its id is one person's; a name alone is the host's, or its first owner's.
+    const hidden = [...aliases].map(([id, pseudonym]) => [everyone.get(id) ?? "", labelled(id), pseudonym] as const);
+    const replace = pseudonymize([[host, "Host"], ...hidden.map(([, label, pseudonym]) => [label, pseudonym] as [string, string]), ...hidden.map(([own, , pseudonym]) => [name(own), pseudonym] as [string, string])]);
     for (const row of rows) {
       if ("text" in row) row.text = replace(row.text);
       if (row.kind === "question" && row.answer !== undefined) row.answer = replace(row.answer);
@@ -356,10 +380,10 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
     size -= jsonBytes(rows.shift() as ShareRow);
     truncated = true;
   }
-  const people: string[] = [];
+  const named: string[] = [];
   for (const row of rows) {
     const by = "by" in row ? row.by : undefined;
-    if (by && !people.includes(by)) people.push(by);
+    if (by && !named.includes(by)) named.push(by);
   }
   const first = rows[0]?.at;
   return {
@@ -370,7 +394,7 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
     ...(first !== undefined ? { startedAt: first } : {}),
     truncated,
     shortened,
-    people,
+    people: named,
     rows,
     ...(diff ? { diff } : {}),
   };
