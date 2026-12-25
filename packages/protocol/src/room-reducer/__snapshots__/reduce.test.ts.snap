@@ -13,7 +13,7 @@ exports[`golden conversation > yields the same facts and view as before 1`] = `
     "kind": "joined",
     "others": [
       "Ada",
-      "Grace",
+      "Grace (p_1)",
       "Ben",
     ],
     "reconnect": false,
@@ -42,6 +42,7 @@ exports[`golden conversation > yields the same facts and view as before 1`] = `
   },
   {
     "at": 500,
+    "author": "Ada",
     "kind": "promptStarted",
     "prompt": {
       "participantId": "host",
@@ -124,6 +125,7 @@ exports[`golden conversation > yields the same facts and view as before 1`] = `
   },
   {
     "at": 2100,
+    "author": "You",
     "kind": "promptStarted",
     "prompt": {
       "participantId": "p_2",
@@ -287,6 +289,7 @@ exports[`golden conversation > yields the same facts and view as before 1`] = `
   {
     "at": 2600,
     "kind": "interruptRequested",
+    "label": "Grace",
     "name": "Grace",
     "participantId": "p_2",
     "replayed": false,
@@ -503,9 +506,32 @@ exports[`golden conversation > yields the same facts and view as before 3`] = `
     {
       "canPrompt": true,
       "canReview": false,
+      "connection": {
+        "count": 2,
+        "index": 1,
+      },
       "host": false,
       "ids": [
         "p_1",
+      ],
+      "name": "Grace",
+      "synced": true,
+      "usage": {
+        "costUsd": 0.02,
+        "name": "Grace",
+        "prompts": 2,
+        "tokens": 3000,
+      },
+    },
+    {
+      "canPrompt": true,
+      "canReview": false,
+      "connection": {
+        "count": 2,
+        "index": 2,
+      },
+      "host": false,
+      "ids": [
         "p_2",
       ],
       "name": "Grace",

@@ -1,6 +1,7 @@
 import { canCompactAgent, canRewindConversation as agentCanRewindConversation } from "../agent-config.js";
 import type { AlertContext } from "../alerts.js";
 import { currentHostFeatures } from "../features.js";
+import { nameLook } from "../names.js";
 import type { ParticipantUsage, RoomParticipant } from "../index.js";
 import { usageTotals } from "../usage.js";
 import type { RoomView } from "./types.js";
@@ -25,28 +26,26 @@ export const selfUsage = (view: RoomView): ParticipantUsage | undefined => { con
 
 /** `connection`: which of several entries under one name this is, for a client to tell them apart. */
 export interface ParticipantGroup { name: string; host: boolean; synced: boolean; ids: string[]; canPrompt: boolean; canReview: boolean; self?: true; connection?: { index: number; count: number }; usage?: ParticipantUsage }
-/** A name as it looks: case, compatibility forms and characters that draw as nothing don't tell two apart. */
-const lookOf = (name: string): string => name.normalize("NFKC").replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}]/gu, "").trim().toLocaleLowerCase();
 /**
- * Who is here, the host first, then by name. Guests see one entry per person: connections under the same name, ignoring
- * case, merged. The host changes roles from this list, and anyone can join under anyone's name, so the host's view never
- * merges on a name: it has one entry per connection, and only the host's own window joins the host's entry.
+ * Who is here, the host first, then by name: one entry per connection, since anyone can join under anyone's name. Only
+ * the window the host hosts from joins the host's entry, which the host's own view knows as its own and a guest's by
+ * `hostWindow`.
  */
 export function participantGroups(view: RoomView): ParticipantGroup[] {
-  const groups = new Map<string, ParticipantGroup>(), selfName = self(view)?.name.toLocaleLowerCase(), hosting = view.localRole === "host";
+  const groups = new Map<string, ParticipantGroup>(), hosting = view.localRole === "host";
   for (const participant of view.participants) {
-    const own = participant.host || participant.id === view.selfId, name = participant.name.toLocaleLowerCase();
-    const key = !hosting ? name : own ? "host" : `id:${participant.id}`, current = groups.get(key), host = Boolean(current?.host || participant.host || (hosting && own));
+    const own = participant.id === view.selfId, hosts = participant.host || participant.hostWindow === true || (hosting && own);
+    const key = hosts ? "host" : `id:${participant.id}`, current = groups.get(key);
     const ids = [...(current?.ids ?? []), participant.id], usage = usageOf(view, participant.name, ids);
     groups.set(key, {
-      name: hosting && current && !participant.host ? current.name : participant.name, host, synced: Boolean(current?.synced || participant.synced), ids,
-      canPrompt: Boolean(current?.canPrompt || host || participant.capabilities.includes("prompter")),
-      canReview: Boolean(current?.canReview || host || participant.capabilities.includes("reviewer")),
-      ...((hosting ? own : name === selfName) ? { self: true as const } : {}), ...(usage ? { usage } : {}),
+      name: current && !participant.host ? current.name : participant.name, host: hosts, synced: Boolean(current?.synced || participant.synced), ids,
+      canPrompt: Boolean(current?.canPrompt || hosts || participant.capabilities.includes("prompter")),
+      canReview: Boolean(current?.canReview || hosts || participant.capabilities.includes("reviewer")),
+      ...(current?.self || own || (hosting && hosts) ? { self: true as const } : {}), ...(usage ? { usage } : {}),
     });
   }
   const sorted = [...groups.values()].sort((a, b) => Number(b.host) - Number(a.host) || a.name.localeCompare(b.name));
-  const looks = sorted.map((group) => lookOf(group.name));
+  const looks = sorted.map((group) => nameLook(group.name));
   return sorted.map((group, at) => {
     const count = looks.filter((look) => look === looks[at]).length;
     return count > 1 ? { ...group, connection: { index: looks.slice(0, at + 1).filter((look) => look === looks[at]).length, count } } : group;

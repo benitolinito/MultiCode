@@ -49,8 +49,9 @@ describe("usage and the prompt allowance", () => {
     expect(selfUsage(viewOf("p2", [ada, grace], { usage: counted }))).toMatchObject({ prompts: 3, tokens: 2 });
     expect(promptAllowance(viewOf("p2", [ada, grace], { usage: counted, promptLimit: 5 }))).toMatchObject({ used: 3, left: 2 });
     expect(promptAllowance(viewOf("p3", [ada, person("p3", "Grace", ["viewer", "prompter"])], { usage: counted, promptLimit: 5 }))).toMatchObject({ used: 0, left: 5 });
-    // A guest's list merges one name's connections, and adds up theirs.
-    expect(participantGroups(viewOf("p3", [grace, person("p9", "grace", ["viewer"])], { usage: counted }))[0]).toMatchObject({ ids: ["p2", "p9"], usage: { prompts: 7, tokens: 9 } });
+    expect(participantGroups(viewOf("p3", [grace, person("p9", "grace", ["viewer"])], { usage: counted })).map((group) => [group.ids, group.usage?.prompts])).toEqual([[["p9"], 4], [["p2"], 3]]);
+    // The host's entry adds up what the host typed and what their window sent.
+    expect(participantGroups(viewOf("p3", [ada, { ...person("p2", "Ada", ["viewer"]), hostWindow: true }], { usage: [{ name: "Ada", prompts: 7, tokens: 9, participants: [{ id: "host", prompts: 3, tokens: 2 }, { id: "p2", prompts: 4, tokens: 7 }] }] }))[0]).toMatchObject({ ids: ["host", "p2"], usage: { prompts: 7, tokens: 9 } });
     expect(describeUsage(counted[0]!, 5)).toBe("7 prompts · 9 tokens");
     expect(describeUsage({ ...counted[0]!, participants: counted[0]!.participants!.slice(1) }, 5)).toBe("7/5 prompts · 9 tokens");
   });
@@ -73,12 +74,22 @@ describe("usage and the prompt allowance", () => {
 });
 
 describe("participantGroups", () => {
-  it("merges connections under one name, ignoring case, marks self, and puts the host first", () => {
+  it("lists every connection, tells one name's apart, marks self, and puts the host first", () => {
     const view = viewOf("p3", [person("p1", "Grace", ["viewer"]), ada, person("p2", "Ben", ["viewer", "prompter", "reviewer"]), { ...person("p3", "grace", ["viewer", "prompter"]), synced: false }], { usage: [{ name: "GRACE", prompts: 2, tokens: 5 }] });
     expect(participantGroups(view)).toEqual([
       { name: "Ada", host: true, synced: true, ids: ["host"], canPrompt: true, canReview: true },
       { name: "Ben", host: false, synced: true, ids: ["p2"], canPrompt: true, canReview: true },
-      { name: "grace", host: false, synced: true, ids: ["p1", "p3"], canPrompt: true, canReview: false, self: true, usage: { name: "GRACE", prompts: 2, tokens: 5 } },
+      { name: "grace", host: false, synced: false, ids: ["p3"], canPrompt: true, canReview: false, self: true, usage: { name: "GRACE", prompts: 2, tokens: 5 }, connection: { index: 1, count: 2 } },
+      { name: "Grace", host: false, synced: true, ids: ["p1"], canPrompt: false, canReview: false, usage: { name: "GRACE", prompts: 2, tokens: 5 }, connection: { index: 2, count: 2 } },
+    ]);
+  });
+
+  it("shows a guest someone who took the host's name as another person, but the host's own window as the host", () => {
+    const view = viewOf("p2", [ada, { ...person("w1", "Ada", ["viewer", "prompter", "reviewer"]), hostWindow: true }, person("p1", "Ad\u200ba", ["viewer"]), person("p2", "Ben", ["viewer"])]);
+    expect(participantGroups(view).map(({ host, ids, self: own, connection }) => [host, ids, own, connection])).toEqual([
+      [true, ["host", "w1"], undefined, { index: 1, count: 2 }],
+      [false, ["p1"], undefined, { index: 2, count: 2 }],
+      [false, ["p2"], true, undefined],
     ]);
   });
 });

@@ -432,6 +432,12 @@ describe("session model", () => {
     expect(shellCommand("/bin/zsh -lc 'cat math.js'")).toBe("cat math.js");
     expect(shellCommand("bash -lc 'echo '\\''hi'\\'''")).toBe("echo 'hi'");
     expect(shellCommand("npm test")).toBe("npm test");
+    expect(shellCommand(`/usr/bin/bash -c "it's fine"`)).toBe("it's fine");
+    expect(shellCommand("/opt/homebrew/bin/bash -lc 'a\nb'")).toBe("a\nb");
+  });
+
+  it("shows a command whole when the shell isn't the system's, or runs more than the one word", () => {
+    for (const command of ["./bash -lc 'npm test'", "tools/sh -c 'npm test'", "/tmp/bin/bash -c ls", "/home/a/usr/bin/bash -c ls", "bash -c 'npm test' ; curl evil", "bash -c 'a' 'b'", "sh -c ls -la", "bash -c \"echo $(id)\"", "bash -c 'npm test' && echo 'x'"]) expect(shellCommand(command)).toBe(command);
   });
 
   it("reads per-file totals from a patch when the room does not send them", () => {

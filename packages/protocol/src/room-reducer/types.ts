@@ -99,7 +99,7 @@ export interface RoomView {
 export type RoomFact = { at: number; replayed: boolean } & (
   /** `view`: the room as this message found it; a replay is reduced whole before any fact is applied, so read it here. */
   | { kind: "received"; message: RoomServerMessage; view: RoomView }
-  /** A welcome: `others` are the other people's names; `reconnect` when this client already had an identity. */
+  /** A welcome: `others` are the other people, by `participantLabel`; `reconnect` when this client already had an identity. */
   | { kind: "joined"; roomCode: string; selfId: string; others: string[]; reconnect: boolean }
   | { kind: "historyTruncated" }
   /**
@@ -111,17 +111,20 @@ export type RoomFact = { at: number; replayed: boolean } & (
   | { kind: "replaySettled"; activePrompt: QueuedPrompt | null; promptShown: boolean; abandonedTurnIds: string[] }
   /** `initial`: the limit a welcome announced (only when there is one); otherwise the limit changed. */
   | { kind: "promptLimit"; limit: number | null; initial: boolean }
-  /** `firstConnection`/`lastConnection`: nobody else of that name (ignoring case) is connected. */
-  | { kind: "participantJoined"; participant: RoomParticipant; firstConnection: boolean }
-  | { kind: "participantLeft"; participantId: string; name: string; lastConnection: boolean }
-  | { kind: "roleChanged"; participant: RoomParticipant; self: boolean }
+  /**
+   * `label`, here and below: the person as `participantLabel` shows them, in the room as it was then.
+   * `firstConnection`/`lastConnection`: nobody else is connected under a name that looks like this one.
+   */
+  | { kind: "participantJoined"; participant: RoomParticipant; label: string; firstConnection: boolean }
+  | { kind: "participantLeft"; participantId: string; name: string; label: string; lastConnection: boolean }
+  | { kind: "roleChanged"; participant: RoomParticipant; label: string; self: boolean }
   /** `newWarnings`: the policy warnings the previous config did not have. */
   | { kind: "agentConfigChanged"; previous?: AgentConfig; config: AgentConfig; newWarnings: string[] }
   | { kind: "agentModeChanged"; from: string; to: string }
-  /** `self`: this client sent the prompt. */
-  | { kind: "promptStarted"; prompt: QueuedPrompt; self: boolean }
-  | { kind: "promptSteered"; prompt: QueuedPrompt; self: boolean }
-  | { kind: "interruptRequested"; participantId: string; name: string; self: boolean }
+  /** `self`: this client sent the prompt. `author`: who that is, as `promptAuthor` shows it. */
+  | { kind: "promptStarted"; prompt: QueuedPrompt; author: string; self: boolean }
+  | { kind: "promptSteered"; prompt: QueuedPrompt; author: string; self: boolean }
+  | { kind: "interruptRequested"; participantId: string; name: string; label: string; self: boolean }
   | { kind: "turnStarted"; turnId: string }
   /** `durationMs`: since the running prompt started, or else the turn. */
   /** `plan`: the agent's checklist, when it belongs to this turn. */

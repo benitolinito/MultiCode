@@ -218,7 +218,7 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
         const prompt = message.prompt;
         const isHost = prompt.participantId === "host";
         const images = prompt.attachments?.filter((attachment) => attachment.kind === "image").length ?? 0;
-        const by = promptAuthorText({ participantName: person(prompt.participantName, isHost), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map((editor) => ({ ...editor, participantName: person(editor.participantName, editor.participantId === "host") })) } : {}) });
+        const by = promptAuthorText({ participantId: prompt.participantId, participantName: person(prompt.participantName, isHost), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map((editor) => ({ ...editor, participantName: person(editor.participantName, editor.participantId === "host") })) } : {}) });
         keep(undefined, { at, kind: message.type === "prompt.steered" ? "steer" : "prompt", by, ...(isHost ? { host: true as const } : {}), text: clean(prompt.text), ...(images ? { images } : {}) });
         break;
       }

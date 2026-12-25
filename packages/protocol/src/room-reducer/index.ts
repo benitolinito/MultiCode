@@ -28,9 +28,10 @@
  * - Re-exporting the reducer from the main entry: clients import this subpath,
  *   so their bundles exercise its resolution.
  */
-export { activeTurnIds, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, hostingView, isTurnRunning, isWorking, livePlan, newPolicyWarnings, planView, promptLimitNotice, reduceRoom, roleName, sameParticipantName, undoAuthor, undoableTurnId, unwrapShellCommand, welcomeLimitNotice, workspaceActionSummary, workspaceActionText } from "./reduce.js";
+export { activeTurnIds, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, hostingView, isTurnRunning, isWorking, livePlan, newPolicyWarnings, planView, promptLimitNotice, reduceRoom, roleName, undoAuthor, undoableTurnId, unwrapShellCommand, welcomeLimitNotice, workspaceActionSummary, workspaceActionText } from "./reduce.js";
 export { alertContext, can, canCompact, canRewindConversation, contextView, participantGroups, promptAllowance, self, selfUsage, type ParticipantGroup } from "./selectors.js";
 export { maxStreamedText, newestText } from "./streamed-text.js";
 export type { DecisionExpiry, LocalRole, OpenStream, PendingApproval, PendingQuestion, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
 export { approvalOutcome, approvalText, approvalView, decisionKey, planFeedbackText, decisionTransition, trackDecisions, type ApprovalKind, type ApprovalView, type DecisionKey } from "../approval-view.js";
+export { nameLook, participantLabel, promptAuthor, promptAuthorText, sameParticipantName, shortParticipantId } from "../names.js";
 export { reasoningHeadline } from "../reasoning.js";

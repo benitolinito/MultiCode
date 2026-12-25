@@ -16,10 +16,6 @@ export function plainLine(text: string, maxLength: number): string {
   return characters.length > maxLength ? `${characters.slice(0, maxLength - 1).join("")}…` : line;
 }
 
-/** Enough of a participant's id to pick them with (`/handoff`), and to tell people of one name apart. */
-export const shortParticipantIdLength = 8;
-export const shortParticipantId = (id: string): string => id.slice(0, shortParticipantIdLength);
-
 const maxNameLength = 64;
 const maxPathLength = 200;
 const maxListedPaths = 1_000;

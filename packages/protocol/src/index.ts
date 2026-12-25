@@ -521,6 +521,8 @@ export interface RoomParticipant {
   protocolCapabilities?: ProtocolCapability[];
   /** The participant's MultiCode version, when its client says. Informational only; see features.ts. */
   version?: string;
+  /** The VS Code window the host hosts from, by the key it proved itself with (`own-window`); hosts before it omit it. */
+  hostWindow?: true;
 }
 
 export type Capability = "viewer" | "prompter" | "reviewer" | "host";
@@ -563,11 +565,6 @@ export interface QueuedPrompt {
 export function promptOwner(prompt: Pick<QueuedPrompt, "participantId" | "participantName" | "editedBy">): { id: string; name: string } {
   const editor = prompt.editedBy?.at(-1);
   return editor ? { id: editor.participantId, name: editor.participantName } : { id: prompt.participantId, name: prompt.participantName };
-}
-
-/** The author as shown with a prompt: "Ada", or "Ada (edited by Grace)" once someone else changed it. */
-export function promptAuthorText(prompt: Pick<QueuedPrompt, "participantName" | "editedBy">): string {
-  return prompt.editedBy?.length ? `${prompt.participantName} (edited by ${[...new Set(prompt.editedBy.map((editor) => editor.participantName))].join(", ")})` : prompt.participantName;
 }
 
 export interface WorkspaceDiff {
@@ -705,7 +702,7 @@ export type RoomServerMessage = { seq?: number } & (
   | ({ type: "room.usage" } & UsageReport)
   | { type: "participant.joined"; participant: RoomParticipant }
   | { type: "participant.left"; participantId: string; name: string }
-  | { type: "participant.capabilities"; participantId: string; capabilities: Capability[] }
+  | { type: "participant.capabilities"; participantId: string; capabilities: Capability[]; hostWindow?: true }
   | { type: "participant.syncing"; participantId: string; sequence: number }
   | { type: "prompt.queued"; prompt: QueuedPrompt; position: number }
   | { type: "prompt.updated"; prompt: QueuedPrompt }
@@ -736,12 +733,14 @@ export type RoomServerMessage = { seq?: number } & (
 
 export * from "./alerts.js";
 export * from "./approval-view.js";
+export * from "./diff-header.js";
 export * from "./diff-hunks.js";
 export * from "./features.js";
 export * from "./fit.js";
 export * from "./handoff-receive.js";
 export * from "./host-command.js";
 export * from "./lines.js";
+export * from "./names.js";
 export * from "./pipe.js";
 export * from "./relay-rules.js";
 export * from "./reasoning.js";

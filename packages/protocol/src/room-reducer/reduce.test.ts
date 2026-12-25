@@ -54,7 +54,7 @@ describe("reduceRoom scaffold", () => {
       { kind: "received", message: history, view, at: 99, replayed: false },
       { kind: "received", message: first, view, at: 10, replayed: true },
       { kind: "received", message: second, view, at: 20, replayed: true },
-      { kind: "interruptRequested", participantId: "p_2", name: "Grace", self: false, at: 20, replayed: true },
+      { kind: "interruptRequested", participantId: "p_2", name: "Grace", label: "Grace", self: false, at: 20, replayed: true },
     ]);
   });
 
@@ -244,7 +244,7 @@ describe("reduceRoom family 2: queue, prompts, interrupts and turns", () => {
     ]);
     expect(view.queue).toEqual([{ ...mine("B"), text: "edited" }]);
     expect(view).toMatchObject({ activePrompt: prompt("A"), activePromptStartedAt: 30 });
-    expect(facts.filter((fact) => fact.kind === "promptStarted")).toEqual([{ kind: "promptStarted", prompt: prompt("A"), self: false, at: 30, replayed: false }]);
+    expect(facts.filter((fact) => fact.kind === "promptStarted")).toEqual([{ kind: "promptStarted", prompt: prompt("A"), author: expect.any(String), self: false, at: 30, replayed: false }]);
     expect(run([[{ type: "prompt.removed", promptId: "B" }]], view).view.queue).toEqual([]);
   });
 
@@ -257,12 +257,12 @@ describe("reduceRoom family 2: queue, prompts, interrupts and turns", () => {
   it("takes a steered prompt out of the queue and says whose it was", () => {
     const { view, facts } = run([[welcomeWith({ queue: [mine("B")] })], [{ type: "prompt.steered", prompt: mine("B") }, 4]]);
     expect(view.queue).toEqual([]);
-    expect(facts.at(-1)).toEqual({ kind: "promptSteered", prompt: mine("B"), self: true, at: 4, replayed: false });
+    expect(facts.at(-1)).toEqual({ kind: "promptSteered", prompt: mine("B"), author: "You", self: true, at: 4, replayed: false });
   });
 
   it("says who asked for an interrupt", () => {
     const { facts } = run([[welcome()], [{ type: "agent.interrupt.requested", participantId: "p_1", name: "Grace" }, 3]]);
-    expect(facts.at(-1)).toEqual({ kind: "interruptRequested", participantId: "p_1", name: "Grace", self: true, at: 3, replayed: false });
+    expect(facts.at(-1)).toEqual({ kind: "interruptRequested", participantId: "p_1", name: "Grace", label: "Grace", self: true, at: 3, replayed: false });
   });
 
   it("starts the clock on a turn that has no prompt, once", () => {
@@ -490,6 +490,11 @@ describe("reduceRoom family 4: plan, undo target, workspace actions and diffs", 
     expect(run([[diff("t10:1")]], running).facts[0]).not.toHaveProperty("turnId");
     expect(run([[diff("t1", [{ path: "x", additions: 9, deletions: 0 }])]], running).facts[0]).toMatchObject({ files: [{ path: "x", additions: 9 }] });
     expect(filesFromPatch("diff --git a/i.png b/i.png\nBinary files differ\n")).toEqual([{ path: "i.png", additions: 0, deletions: 0, binary: true }]);
+    expect(filesFromPatch('diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"\n+x\n')).toEqual([{ path: "caf\u00e9.txt", additions: 1, deletions: 0 }]);
+    // A long line that is almost a header costs time in step with its length.
+    const time = (count: number) => { const line = `diff --git a/x${" b/".repeat(count)}\u2028`, from = performance.now(); filesFromPatch(line); return performance.now() - from; };
+    time(1_000);
+    expect(time(80_000)).toBeLessThan(500);
   });
 });
 

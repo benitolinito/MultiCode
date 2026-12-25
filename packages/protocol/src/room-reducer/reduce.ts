@@ -1,7 +1,9 @@
 import type { AgentConfig } from "../agent-config.js";
 import type { AgentEvent, AgentPlanItem, QueuedPrompt, RoomParticipant, RoomServerMessage, WorkspaceDiffFile } from "../index.js";
 import { approvalView, decisionKey, decisionTransition, type DecisionKey } from "../approval-view.js";
+import { diffHeaderPath } from "../diff-header.js";
 import { hostFeatures } from "../features.js";
+import { participantLabel, promptAuthor, sameParticipantName } from "../names.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
 import { newestText } from "./streamed-text.js";
@@ -81,19 +83,20 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
     }
     case "participant.joined": {
       const { participant } = message;
-      emit({ kind: "participantJoined", participant, firstConnection: !view.participants.some((other) => sameParticipantName(other.name, participant.name)) });
+      const others = view.participants.filter((other) => other.id !== participant.id), firstConnection = !others.some((other) => sameParticipantName(other.name, participant.name));
+      emit({ kind: "participantJoined", participant, label: participantLabel({ participants: [...others, participant], selfId: view.selfId }, participant), firstConnection });
       const known = view.participants.some((other) => other.id === participant.id);
       return { ...view, participants: known ? view.participants.map((other) => other.id === participant.id ? participant : other) : [...view.participants, participant] };
     }
     case "participant.left": {
       const participants = view.participants.filter((participant) => participant.id !== message.participantId);
-      emit({ kind: "participantLeft", participantId: message.participantId, name: message.name, lastConnection: !participants.some((participant) => sameParticipantName(participant.name, message.name)) });
+      emit({ kind: "participantLeft", participantId: message.participantId, name: message.name, label: participantLabel(view, { id: message.participantId, name: message.name }), lastConnection: !participants.some((participant) => sameParticipantName(participant.name, message.name)) });
       return { ...view, participants };
     }
     case "participant.capabilities": {
-      const next = updateParticipant(view, message.participantId, { capabilities: [...(message.capabilities ?? [])] });
+      const next = updateParticipant(view, message.participantId, { capabilities: [...(message.capabilities ?? [])], ...(message.hostWindow ? { hostWindow: true as const } : {}) });
       const participant = next.participants.find((candidate) => candidate.id === message.participantId);
-      if (participant) emit({ kind: "roleChanged", participant, self: participant.id === view.selfId });
+      if (participant) emit({ kind: "roleChanged", participant, label: participantLabel(next, participant), self: participant.id === view.selfId });
       return next;
     }
     case "participant.synced":
@@ -110,15 +113,15 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
       return { ...rest, activePrompt: null };
     }
     case "prompt.steered":
-      emit({ kind: "promptSteered", prompt: message.prompt, self: message.prompt.participantId === view.selfId });
+      emit({ kind: "promptSteered", prompt: message.prompt, author: promptAuthor(view, message.prompt), self: message.prompt.participantId === view.selfId });
       return { ...view, queue: withoutPrompt(view.queue, message.prompt.promptId) };
     case "prompt.started": {
-      emit({ kind: "promptStarted", prompt: message.prompt, self: message.prompt.participantId === view.selfId });
+      emit({ kind: "promptStarted", prompt: message.prompt, author: promptAuthor(view, message.prompt), self: message.prompt.participantId === view.selfId });
       const replay = replayed && view.replay ? { replay: { ...view.replay, startedPromptIds: [...view.replay.startedPromptIds, message.prompt.promptId] } } : {};
       return { ...view, ...replay, queue: withoutPrompt(view.queue, message.prompt.promptId), activePrompt: message.prompt, activePromptStartedAt: at };
     }
     case "agent.interrupt.requested":
-      emit({ kind: "interruptRequested", participantId: message.participantId, name: message.name, self: message.participantId === view.selfId });
+      emit({ kind: "interruptRequested", participantId: message.participantId, name: message.name, label: participantLabel(view, { id: message.participantId ?? "", name: message.name ?? "" }), self: message.participantId === view.selfId });
       return view;
     case "agent.config":
       return setAgentConfig(view, message.config, emit);
@@ -138,7 +141,7 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
   const roomCode = canonicalRoomCode(message.roomId) ?? message.roomId;
   const participants = message.participants ?? [];
   const activePrompt = message.activePrompt ?? null;
-  emit({ kind: "joined", roomCode, selfId: message.selfId, others: participants.filter((participant) => participant.id !== message.selfId).map((participant) => participant.name), reconnect: view.selfId !== undefined });
+  emit({ kind: "joined", roomCode, selfId: message.selfId, others: participants.filter((participant) => participant.id !== message.selfId).map((participant) => participantLabel({ participants, selfId: message.selfId }, participant)), reconnect: view.selfId !== undefined });
   const { activePromptStartedAt: previousStart, replay: _replay, hostFeatures: _previousFeatures, ...rest } = view;
   const features = [...hostFeatures(message)].sort();
   // A reconnect to the same running prompt keeps when it started.
@@ -313,13 +316,19 @@ function settleOutput(view: RoomView, turnId: string | undefined, stopped: boole
   return streams.length || view.tools.length ? { ...view, streams: view.streams.filter((item) => !streams.includes(item)), tools: [] } : view;
 }
 
-/** Codex runs commands through a login shell; show the command itself. */
+/**
+ * Codex runs commands through a login shell; show the command itself. Only for a shell from the system's own folders
+ * (a program in the workspace can be called `bash` too), run with that one command: anything else is shown whole.
+ */
 export function unwrapShellCommand(command: string): string {
-  const wrapped = /^(?:\S*\/)?(?:zsh|bash|sh)\s+-l?c\s+([\s\S]+)$/.exec(command.trim());
-  if (!wrapped) return command;
-  const inner = (wrapped[1] as string).trim();
-  const quoted = /^'([\s\S]*)'$/.exec(inner) ?? /^"([\s\S]*)"$/.exec(inner);
-  return quoted ? (quoted[1] as string).replace(/'\\''/g, "'") : inner;
+  const shell = /^(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)?\/bin\/)?(?:zsh|bash|sh) +-l?c +/.exec(command.trim())?.[0];
+  if (!shell) return command;
+  const inner = command.trim().slice(shell.length);
+  // One word, as `shellCommand` and Codex quote it: another after it would be left out of what runs.
+  if (/^[\w@%+=:,./-]+$/.test(inner)) return inner;
+  if (/^'(?:[^']|'\\''|'"'"')*'$/.test(inner)) return inner.slice(1, -1).replace(/'\\''|'"'"'/g, "'");
+  // In double quotes only what the outer shell leaves alone: with an escape or an expansion, the text shown isn't what runs.
+  return /^"[^"\\$`!]*"$/.test(inner) ? inner.slice(1, -1) : command;
 }
 
 /** A turn end or agent exit closes every open decision, as the host's digest map does: old hosts never resolve them. The
@@ -352,9 +361,6 @@ function updateParticipant(view: RoomView, participantId: string, patch: Partial
   if (!view.participants.some((participant) => participant.id === participantId)) return view;
   return { ...view, participants: view.participants.map((participant) => participant.id === participantId ? { ...participant, ...patch } : participant) };
 }
-
-/** Two connections with these names are one person: case is ignored, accents are not. */
-export const sameParticipantName = (left: string, right: string): boolean => left.localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
 
 // Shared notice text, so the terminal and VS Code say the same thing.
 
@@ -409,8 +415,8 @@ export function filesFromPatch(text: string): WorkspaceDiffFile[] {
   const files: WorkspaceDiffFile[] = [];
   let current: WorkspaceDiffFile | undefined;
   for (const line of text.split("\n")) {
-    const header = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-    if (header) { current = { path: header[2] as string, additions: 0, deletions: 0 }; files.push(current); continue; }
+    const path = diffHeaderPath(line);
+    if (path !== undefined) { current = { path, additions: 0, deletions: 0 }; files.push(current); continue; }
     if (!current || line.startsWith("+++") || line.startsWith("---")) continue;
     if (line.startsWith("Binary files")) current.binary = true;
     else if (line.startsWith("+")) current.additions += 1;
