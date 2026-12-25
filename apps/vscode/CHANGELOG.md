@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- MultiCode is now built against Claude Code 2.1.353 and tested through 2.1.358.
+
 ## 0.8.1
 
 - Security: update if you host Claude rooms on Windows. A search with an unusual file filter could read credential files, such as `.env`, without asking the room. It no longer can.
