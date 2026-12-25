@@ -2,9 +2,9 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.8.1
 
-- Security: on Windows, a Claude search with an unusual file filter no longer reads credential files, such as `.env`, without asking the room.
+- Security: update if you host Claude rooms on Windows. A search with an unusual file filter could read credential files, such as `.env`, without asking the room. It no longer can.
 
 ## 0.8.0
 

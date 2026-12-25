@@ -1,6 +1,8 @@
 <h1>Changelog</h1>
 <p>What changed in MultiCode for VS Code and the terminal.</p>
 <p>For downloads and release dates, visit <a href="https://github.com/benitolinito/MultiCode/releases">GitHub Releases</a>.</p>
+<h2>0.8.1</h2>
+<p><strong>Security:</strong> update if you host Claude rooms on Windows. A search with an unusual file filter could read credential files, such as <code>.env</code>, without asking the room. It no longer can.</p>
 <h2>0.8.0</h2>
 <p><strong>Security:</strong> update if you host rooms with people you don’t fully trust, or join rooms on a relay you don’t run. An invite now identifies its host, an approval counts only for the request you were shown, and taking the prompter role from someone holds even if they rejoin. A project’s own VS Code settings can no longer choose the programs, relay or sign-in MultiCode uses.</p>
 <p>An approval says when part of it isn’t shown. People whose names look alike are told apart, and a queued prompt shows who edited it. Undo leaves files that can hold secrets as they are, and a handoff that fails leaves the checkout as it was.</p>
