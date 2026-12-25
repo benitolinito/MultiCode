@@ -665,9 +665,9 @@ describe("InteractiveCli", () => {
     const content = Array.from({ length: 20 }, (_, index) => `row ${index + 1}`).join("\n");
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 4, approvalKind: "claude.tool.Write", details: { toolName: "Write", summary: "Write file: notes.md" }, request: { kind: "file-change", title: "Write notes.md?", files: [{ path: "notes.md", change: "create", content }] } } } });
     await waitFor(() => expect(instance.lastFrame()).toContain("Create: notes.md"));
-    expect(instance.lastFrame()).toContain("row 12");
-    expect(instance.lastFrame()).not.toContain("row 13");
-    expect(instance.lastFrame()).toContain("… 8 more lines");
+    expect(instance.lastFrame()).toContain("row 16");
+    expect(instance.lastFrame()).not.toContain("row 17");
+    expect(instance.lastFrame()).toContain("… 4 more lines");
     expect(instance.lastFrame()).toContain("Allow without seeing all");
     clock.advance();
     instance.stdin.write("1");
@@ -682,7 +682,7 @@ describe("InteractiveCli", () => {
 
   it("prints a long plan in full on v, which then takes one press, until another request takes its place", async () => {
     const { child, instance, lines, clock } = await startHost();
-    const plan = (last: string) => `${Array.from({ length: 14 }, (_, index) => `- Step ${index + 1}`).join("\n")}\n- ${last}`;
+    const plan = (last: string) => `${Array.from({ length: 22 }, (_, index) => `- Step ${index + 1}`).join("\n")}\n- ${last}`;
     const ask = (last: string) => child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 8, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode" }, request: { kind: "plan", title: "Plan", toolName: "ExitPlanMode", plan: plan(last) } } } });
     ask("Delete the backups");
     await waitFor(() => expect(instance.lastFrame()).toContain("Approve the plan without seeing all"));

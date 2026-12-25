@@ -70,27 +70,46 @@ describe("approvalDisplay with files", () => {
   const approval = (files: ApprovalView["files"], extra: Partial<ApprovalView> = {}): ApprovalView => ({ requestId: 1, approvalKind: "x", kind: "file-change", heading: "Change files?", isPlan: false, truncated: false, ...(files ? { files } : {}), ...extra });
   const lines = (count: number) => Array.from({ length: count }, (_, index) => `line ${index + 1}`).join("\n");
 
-  it("lists each file with its first 12 lines, and asks twice when lines are hidden", () => {
+  it("lists each file with its first 16 lines, and asks twice when lines are hidden", () => {
     const shown = approvalDisplay(approval([
-      { path: "a.ts", change: "create", content: lines(15) },
+      { path: "a.ts", change: "create", content: lines(19) },
       { path: "b.ts", change: "edit", edits: [{ oldText: "x", newText: "y\nz" }] },
       { path: "c.ts", change: "patch", operation: "update", diff: "@@ -1 +1 @@\n-a\n+b", movePath: "d.ts" },
       { path: "n.ipynb", change: "notebook-cell", editMode: "delete" },
       { path: "blob.bin", change: "unknown" },
     ]), 80);
     expect(shown.files).toEqual([
-      { heading: "Create: a.ts", lines: lines(12).split("\n"), hidden: 3, diff: false },
-      { heading: "Edit: b.ts", lines: ["- x", "+ y", "+ z"], hidden: 0, diff: true },
-      { heading: "Edit: c.ts → d.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], hidden: 0, diff: true },
-      { heading: "Edit notebook: n.ipynb (delete a cell)", lines: [], hidden: 0, diff: false },
-      { heading: "Change: blob.bin", lines: [], hidden: 0, diff: false },
+      { heading: "Create: a.ts", lines: lines(16).split("\n").map((text) => ({ text })), hidden: 3 },
+      { heading: "Edit: b.ts", lines: [{ text: "- x", mark: "-" }, { text: "+ y", mark: "+" }, { text: "+ z", mark: "+" }], hidden: 0 },
+      { heading: "Edit: c.ts → d.ts", lines: [{ text: "@@ -1 +1 @@" }, { text: "-a", mark: "-" }, { text: "+b", mark: "+" }], hidden: 0 },
+      { heading: "Edit notebook: n.ipynb (delete a cell)", lines: [], hidden: 0 },
+      { heading: "Change: blob.bin", lines: [], hidden: 0 },
     ]);
     expect(shown).toMatchObject({ hiddenLines: 3, partial: true, hidden: "… 3 more lines not shown" });
     expect(approvalOptions(approval([]), shown.partial)[0]?.label).toBe("Allow without seeing all");
   });
 
+  it("counts the rows a long line takes, in whatever width its characters have", () => {
+    const shown = approvalDisplay(approval([{ path: "a.ts", change: "create", content: "x".repeat(8_000) }]), 80);
+    expect(shown).toMatchObject({ partial: true, unseen: true, hiddenLines: Math.ceil(8_000 / 70) - 16 });
+    expect(shown.files[0]?.lines).toHaveLength(16);
+    expect(approvalDisplay(approval([{ path: "a.ts", change: "patch", operation: "update", diff: `+${"字".repeat(70)}` }]), 80).files[0]?.lines).toEqual([
+      { text: `+${"字".repeat(34)}`, mark: "+" }, { text: "字".repeat(35), mark: "+" }, { text: "字", mark: "+" },
+    ]);
+  });
+
+  it("draws no more rows than it counted", () => {
+    const rows = (request: ApprovalView) => {
+      const instance = render(React.createElement(ApprovalPrompt, { approval: request, selected: 0, actionable: true, sending: false, confirming: false, width: 80 }));
+      const count = (instance.lastFrame() ?? "").split("\n").length;
+      instance.unmount();
+      return count;
+    };
+    expect(rows(approval([{ path: "a.ts", change: "create", content: `${"x".repeat(8_000)}\n\t${"word ".repeat(40)}` }]))).toBe(rows(approval([{ path: "a.ts", change: "create", content: lines(40) }])));
+  });
+
   it("shows a short file whole, with one confirm", () => {
-    expect(approvalDisplay(approval([{ path: "a.ts", change: "overwrite", content: lines(12) }]), 80)).toMatchObject({ hiddenLines: 0, partial: false });
+    expect(approvalDisplay(approval([{ path: "a.ts", change: "overwrite", content: lines(16) }]), 80)).toMatchObject({ hiddenLines: 0, partial: false });
   });
 
   it("labels the options as the request does", () => {
@@ -123,18 +142,27 @@ describe("approvalDisplay with a plan", () => {
   const plan = (lines: number): ApprovalView => ({ requestId: 1, approvalKind: "x", kind: "plan", heading: "Approve this plan?", isPlan: true, truncated: false, plan: Array.from({ length: lines }, (_, index) => `${index + 1}. Step ${index + 1}`).join("\n") });
 
   it("shows a short plan whole, with one confirm", () => {
-    expect(approvalDisplay(plan(12), 80)).toMatchObject({ hiddenLines: 0, partial: false, plan: expect.arrayContaining([expect.stringContaining("Step 12")]) });
+    expect(approvalDisplay(plan(20), 80)).toMatchObject({ hiddenLines: 0, partial: false, plan: expect.arrayContaining([expect.stringContaining("Step 20")]) });
   });
 
   it("counts the lines of a longer one, which takes two confirms until it has been viewed in full", () => {
-    expect(approvalDisplay(plan(15), 80)).toMatchObject({ hiddenLines: 3, partial: true, unseen: true, hidden: "… 3 more lines not shown" });
-    const viewed = approvalDisplay(plan(15), 80, true);
+    expect(approvalDisplay(plan(23), 80)).toMatchObject({ hiddenLines: 3, partial: true, unseen: true, hidden: "… 3 more lines not shown" });
+    const viewed = approvalDisplay(plan(23), 80, true);
     expect(viewed).toMatchObject({ partial: false, unseen: false });
     expect(viewed).not.toHaveProperty("hidden");
   });
 
+  it("counts the rows its paragraphs take", () => {
+    const paragraphs = Array.from({ length: 6 }, () => "word ".repeat(100).trim()).join("\n\n");
+    const shown = approvalDisplay({ ...plan(1), plan: paragraphs }, 80);
+    expect(shown).toMatchObject({ partial: true, unseen: true });
+    expect(shown.plan).toHaveLength(20);
+    expect(shown.plan.every((line) => line.length <= 74)).toBe(true);
+    expect(shown.hiddenLines).toBeGreaterThan(20);
+  });
+
   it("still takes two for what no client was sent, however much was viewed", () => {
-    expect(approvalDisplay({ ...plan(15), truncated: true, incomplete: true, cautions: ["Cut."] }, 80, true)).toMatchObject({ partial: true, unseen: true });
+    expect(approvalDisplay({ ...plan(23), truncated: true, incomplete: true, cautions: ["Cut."] }, 80, true)).toMatchObject({ partial: true, unseen: true });
   });
 });
 

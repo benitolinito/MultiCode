@@ -1,45 +1,68 @@
 import React from "react";
+import stringWidth from "string-width";
 import { Box, Text, type Key } from "ink";
 import { fileLine, fileText, outsideSandboxWarning, type AgentQuestion, type ApprovalFileView, type ApprovalView } from "@multicode/protocol";
 import { renderPlanMarkdown } from "../markdown.js";
 import type { PendingQuestion } from "@multicode/protocol/room-reducer";
-import { outputPreview, sanitizeTerminalOutput } from "./text.js";
+import { outputPreview, sanitizeTerminalOutput, wrapText } from "./text.js";
 import { accent } from "./theme.js";
 
 /** Lines of a pending command, or of a tool's arguments, shown before the rest is summarized. */
 const maxCommandLines = 20;
 
 /** Lines of each file's content shown before the rest is counted. */
-const maxFileLines = 12;
+const maxFileLines = 16;
 
 /** Lines of a plan shown before the rest is counted. */
-const maxPlanLines = 12;
+const maxPlanLines = 20;
 
-/** The session's padding, the box's border and padding, and the indent around the command. */
-const approvalCommandInset = 8;
+/** The session's padding, and the box's border and padding: what is around a plan. A command is indented by 2 more, a file's text by 4. */
+const approvalInset = 6;
 
-/** `diff`: the lines are old/new or patch lines, so a leading "+" or "-" is colored (never a file's own content). */
-interface FileDisplay { heading: string; lines: string[]; hidden: number; diff: boolean }
+/** A row of a file change. `mark`: it is, or goes on from, an added or removed line, which is colored (never a file's own content). */
+interface FileLine { text: string; mark?: "+" | "-" }
+interface FileDisplay { heading: string; lines: FileLine[]; hidden: number }
+
+/** Text as the rows it takes at `columns`, cut wherever they end, so that a row counts as one and nothing in it is moved. */
+function rowsOf(text: string, columns: number): string[] {
+  return text.replaceAll("\t", "    ").split("\n").flatMap((line) => {
+    const rows: string[] = [];
+    let row = "", taken = 0;
+    for (const character of line) {
+      const width = character >= " " && character <= "~" ? 1 : stringWidth(character);
+      if (taken + width > columns) { rows.push(row); row = ""; taken = 0; }
+      row += character;
+      taken += width;
+    }
+    return [...rows, row];
+  });
+}
+
+/** What a file change writes, as the rows it takes; only an edit's or a patch's lines are marked. */
+function fileRows(file: ApprovalFileView, columns: number): FileLine[] {
+  const diff = file.change === "edit" || file.change === "patch";
+  return outputPreview(fileText(file), false, Infinity).lines.flatMap((line) => {
+    const mark = diff && (line.startsWith("+") || line.startsWith("-")) ? { mark: line[0] as "+" | "-" } : {};
+    return rowsOf(line, columns).map((text) => ({ text, ...mark }));
+  });
+}
 
 /**
- * The command and a tool's arguments as they are shown in a box `width` columns wide, each wrapped and cut at 20 lines, each
- * file's and the plan's first 12 lines, and what isn't shown: lines past the cuts, and what the request came without.
+ * The command, a tool's arguments and the plan as they are shown in a box `width` columns wide, each wrapped and cut at 20
+ * lines, each file's first 16, and what isn't shown: lines past the cuts, and what the request came without.
  * `partial` means the user can't see all of the request (`unseen`), or what they see holds hidden characters (shown
  * escaped), so allowing it takes two steps. `viewed`: the lines past the cuts are above, in the scrollback (`v`).
  */
 export function approvalDisplay(approval: ApprovalView, width: number, viewed = false): { lines: string[]; arguments: string[]; files: FileDisplay[]; plan: string[]; hiddenLines: number; partial: boolean; unseen: boolean; hidden?: string } {
-  const columns = Math.max(10, width - approvalCommandInset);
-  const wrapped = (text: string | undefined) => !text ? [] : text.split("\n").flatMap((line) => {
-    const characters = Array.from(line);
-    if (!characters.length) return [""];
-    const chunks: string[] = [];
-    for (let index = 0; index < characters.length; index += columns) chunks.push(characters.slice(index, index + columns).join(""));
-    return chunks;
-  });
+  const columns = Math.max(10, width - approvalInset);
+  const wrapped = (text: string | undefined) => text ? rowsOf(text, columns - 2) : [];
   const all = wrapped(approval.command), allArguments = wrapped(approval.arguments);
   const lines = all.slice(0, maxCommandLines), shownArguments = allArguments.slice(0, maxCommandLines);
-  const files = (approval.files ?? []).map((file) => ({ heading: fileLine(file), ...outputPreview(fileText(file), false, maxFileLines), diff: isDiff(file) }));
-  const allPlan = approval.plan ? renderPlanMarkdown(approval.plan, width - 4).split("\n") : [], plan = allPlan.slice(0, maxPlanLines);
+  const files = (approval.files ?? []).map((file): FileDisplay => {
+    const rows = fileRows(file, columns - 4), shown = rows.slice(0, maxFileLines);
+    return { heading: fileLine(file), lines: shown, hidden: rows.length - shown.length };
+  });
+  const allPlan = approval.plan ? wrapText(renderPlanMarkdown(approval.plan, columns), columns).split("\n") : [], plan = allPlan.slice(0, maxPlanLines);
   const hiddenLines = all.length - lines.length + allArguments.length - shownArguments.length + allPlan.length - plan.length + files.reduce((total, file) => total + file.hidden, 0);
   const parts = [
     ...(hiddenLines && !viewed ? [`${hiddenLines} more ${hiddenLines === 1 ? "line" : "lines"}`] : []),
@@ -49,10 +72,9 @@ export function approvalDisplay(approval: ApprovalView, width: number, viewed = 
   return { lines, arguments: shownArguments, files, plan, hiddenLines, partial: unseen || Boolean(approval.cautions), unseen, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
 }
 
-const isDiff = (file: ApprovalFileView): boolean => file.change === "edit" || file.change === "patch";
-/** One line of a file change under its heading. */
-function FileRow({ line, diff }: { line: string; diff: boolean }): React.JSX.Element {
-  return <Text {...(!diff ? {} : line.startsWith("+") ? { color: "green" as const } : line.startsWith("-") ? { color: "red" as const } : {})}>    {line}</Text>;
+/** One row of a file change under its heading. */
+function FileRow({ line: { text, mark } }: { line: FileLine }): React.JSX.Element {
+  return <Text {...(mark ? { color: mark === "+" ? "green" as const : "red" as const } : {})}>    {text}</Text>;
 }
 
 /** All of what an approval would run or write, for the scrollback: what its box cuts (`v`). */
@@ -67,7 +89,7 @@ export function ApprovalInFull({ approval, width }: { approval: ApprovalView; wi
       {(approval.files ?? []).map((file, index) => (
         <Box key={`file-${index}`} flexDirection="column">
           <Text>  {fileLine(file)}</Text>
-          {sanitizeTerminalOutput(fileText(file)).split("\n").map((line, row) => <FileRow key={row} line={line} diff={isDiff(file)} />)}
+          {fileRows(file, Math.max(10, width - 4)).map((line, row) => <FileRow key={row} line={line} />)}
         </Box>
       ))}
     </Box>
@@ -135,7 +157,7 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       {shown.files.map((file, index) => (
         <Box key={index} flexDirection="column">
           <Text>  {file.heading}</Text>
-          {file.lines.map((line, row) => <FileRow key={row} line={line} diff={file.diff} />)}
+          {file.lines.map((line, row) => <FileRow key={row} line={line} />)}
           {file.hidden ? <Text dimColor>    … {file.hidden} more {file.hidden === 1 ? "line" : "lines"}</Text> : null}
         </Box>
       ))}
