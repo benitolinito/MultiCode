@@ -2309,6 +2309,13 @@ describe("Claude agent policy enforcement", () => {
       await expect(hook("Grep", { pattern: "TOKEN", glob: filter }), filter).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pattern: "TOKEN", glob: once } } });
       await expect(permission("Grep", { pattern: "TOKEN", glob: once }).result, filter).resolves.toMatchObject({ behavior: "allow", updatedInput: { glob: once } });
     }
+    // Only plain patterns come back after the exclusions: a comma or brace could bring another pattern along.
+    await expect(hook("Grep", { pattern: "TOKEN", glob: "!{old,tmp}/** .env.example" })).resolves.toMatchObject({ hookSpecificOutput: { updatedInput: { glob: `!{old,tmp}/** .env.example ${glob} !old/** !tmp/** .env.example` } } });
+    await expect(hook("Grep", { pattern: "TOKEN", glob: "!old/**,{*,y} .env.example" })).resolves.toMatchObject({ hookSpecificOutput: { updatedInput: { glob: `!old/** {*,y} .env.example ${glob} !old/** .env.example` } } });
+    for (const tail of ["!old/**,{*,y}", "!old/**,*", "!{old,*}"]) {
+      const { hookSpecificOutput } = await hook("Grep", { pattern: "TOKEN", glob: `${glob} ${tail}` }) as unknown as { hookSpecificOutput: { updatedInput: { glob: string } } };
+      expect(hookSpecificOutput.updatedInput.glob.endsWith(glob), tail).toBe(true);
+    }
     // Exclusions that something else follows don't count.
     await expect(hook("Grep", { pattern: "TOKEN", glob: `${glob} **` })).resolves.toMatchObject({ hookSpecificOutput: { updatedInput: { glob: `${glob} ** ${glob}` } } });
     await adapter.stop();
@@ -2355,7 +2362,7 @@ describe("Claude agent policy enforcement", () => {
   });
 
   it("tells which Grep file filters are meant for credential-like files", () => {
-    for (const glob of ["*.env*", ".env*", ".env.s*", "*.{pem,crt}", "prod*.pem", "{src/a.ts,config/.env}", "[.]env", "*.KEY", ".npmrc"]) {
+    for (const glob of ["*.env*", ".env*", ".env.s*", "*.{pem,crt}", "prod*.pem", "{src/a.ts,config/.env}", "[.]env", "*.KEY", ".npmrc", "!old,{.env,y}", "*.{ts,tsx},.env", "!old},.env", "!old{,.env"]) {
       expect(grepGlobNamesSensitive(glob), glob).toBe(true);
     }
     // These could match one too, but are asked about by nobody: the search leaves the files out.

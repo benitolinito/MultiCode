@@ -74,7 +74,21 @@ const listTools = new Set(["Glob", "LS"]);
 
 /** The parts of a Grep `glob` filter, as Claude Code splits it: on whitespace, and on commas outside braces. */
 function grepGlobs(glob: string | undefined): string[] {
-  return (glob ?? "").split(/\s+/).flatMap((part) => part.includes("{") && part.includes("}") ? [part] : part.split(",")).filter(Boolean);
+  return (glob ?? "").split(/\s+/).flatMap(splitOutsideBraces).filter(Boolean);
+}
+
+function splitOutsideBraces(part: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < part.length; index += 1) {
+    const character = part[index];
+    if (character === "{") depth += 1;
+    else if (character === "}") depth = Math.max(0, depth - 1);
+    else if (character === "," && depth === 0) { parts.push(part.slice(start, index)); start = index + 1; }
+  }
+  // A brace that never closes groups nothing.
+  return depth > 0 ? part.split(",") : [...parts, part.slice(start)];
 }
 
 /**
@@ -183,11 +197,12 @@ export function grepWithoutSensitiveFiles(policy: AgentPolicy, toolName: string,
   if (toolName !== "Grep") return undefined;
   const globs = grepGlobs(text(input.glob));
   const exclusions = policy.searchExclusions(cwd);
-  // What may follow the exclusions without bringing back a file they leave out.
-  const harmless = (glob: string) => glob.startsWith("!") || isEnvTemplateGlob(glob);
+  // What may follow the exclusions without bringing back a file they leave out: one plain pattern, since in one with a
+  // brace or a comma Claude Code could see another beside it.
+  const harmless = (glob: string) => !/[{},]/.test(glob) && (glob.startsWith("!") || isEnvTemplateGlob(glob));
   const start = globs.lastIndexOf(exclusions[0] as string);
   if (start >= 0 && exclusions.every((glob, index) => globs[start + index] === glob) && globs.slice(start + exclusions.length).every(harmless)) return undefined;
-  const again = globs.flatMap((glob) => glob.startsWith("!") ? [glob] : expandBraces(glob) ?? []).filter(harmless);
+  const again = globs.flatMap((glob) => expandBraces(glob) ?? []).filter(harmless);
   return { ...input, glob: [...globs, ...exclusions, ...(again.some(isEnvTemplateGlob) ? again : [])].join(" ") };
 }
 

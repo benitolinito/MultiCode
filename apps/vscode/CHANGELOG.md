@@ -2,6 +2,10 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Security: on Windows, a Claude search with an unusual file filter no longer reads credential files, such as `.env`, without asking the room.
+
 ## 0.8.0
 
 - Security: update if you host rooms with people you don't fully trust, or join rooms on a relay you don't run. This release tightens security throughout MultiCode; the points below are the ones you may notice.
