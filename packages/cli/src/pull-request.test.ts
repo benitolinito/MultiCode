@@ -278,12 +278,13 @@ describe("pull requests from a room", () => {
   });
 
   it("never repeats the command line when gh fails without saying why", async () => {
+    if (process.platform === "win32") return;
     const { work } = await repository();
     await writeFile(path.join(work, "a.js"), "1\n");
-    const bin = await pathWithGitOnly();
-    if (process.platform === "win32") return;
-    await writeFile(path.join(bin.split(path.delimiter)[0] as string, "gh"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
-    vi.stubEnv("PATH", bin);
+    const bin = await mkdtemp(path.join(tmpdir(), "multicode-pr-bin-"));
+    directories.push(bin);
+    await writeFile(path.join(bin, "gh"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+    vi.stubEnv("PATH", [bin, await pathWithGitOnly()].join(path.delimiter));
     const { note } = await openPullRequest({ cwd: work, prompts });
     expect(note).toBe("The GitHub CLI could not open the pull request: it stopped without saying why (exit code 3)");
   });
