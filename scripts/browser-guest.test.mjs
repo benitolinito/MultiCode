@@ -13,7 +13,7 @@ it.each([true, false])("opens, updates and revokes a browser link (patches %s)",
   const feed = new ViewerFeed();
   const share = new BrowserShare({
     code: "ABCDE-23456", relayUrl: publicRelayUrl, host: "Ben", agent: "Codex", patches,
-    people: () => ["Ben", "Luis"], send: frame => feed.publish(frame),
+    people: () => ["Ben", "Luis"], label: ({ name }) => name, send: frame => feed.publish(frame),
   });
   const text = "<img src=x> Use the message ID.";
   const prompt = { promptId: "1", participantId: "l", participantName: "Luis", text, submittedAt: "now" };
@@ -178,7 +178,7 @@ it("checks a quiet room and a hidden tab less often, without losing touch, and f
   const feed = new ViewerFeed();
   const share = new BrowserShare({
     code: "ABCDE-23456", relayUrl: publicRelayUrl, host: "Ben", agent: "Codex", patches: false,
-    people: () => ["Ben"], send: frame => feed.publish(frame),
+    people: () => ["Ben"], label: ({ name }) => name, send: frame => feed.publish(frame),
   });
   const page = new Window({ url: share.url });
   Object.defineProperty(page, "isSecureContext", { value: true });

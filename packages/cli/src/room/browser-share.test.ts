@@ -112,7 +112,7 @@ describe("browser guests", () => {
     const feed = new ViewerFeed();
     const frame = sent[0]!;
     feed.publish(frame);
-    for (let i = 0; i < 48; i++) expect(feed.read(frame.id, null, "network").status).toBe(200);
+    for (let i = 0; i < 96; i++) expect(feed.read(frame.id, null, "network").status).toBe(200);
     expect(feed.read(frame.id, null, "network").status).toBe(429);
     share.stop();
     feed.publish(sent.at(-1)!);

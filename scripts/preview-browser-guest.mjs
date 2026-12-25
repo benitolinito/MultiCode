@@ -13,7 +13,7 @@ const relayUrl = "ws://127.0.0.1:" + port;
 const transport = new RelayTransport(relayUrl);
 const { code } = await transport.open();
 const share = new BrowserShare({
-  code, relayUrl, host: "Ben", agent: "Codex", patches: true, people: () => ["Ben", "Luis"],
+  code, relayUrl, host: "Ben", agent: "Codex", patches: true, people: () => ["Ben", "Luis"], label: ({ name }) => name,
   send: frame => transport.publishViewer(frame),
   onExpire: () => void stop(),
 });
