@@ -1,6 +1,10 @@
 <h1>Changelog</h1>
 <p>What changed in MultiCode for VS Code and the terminal.</p>
 <p>For downloads and release dates, visit <a href="https://github.com/benitolinito/MultiCode/releases">GitHub Releases</a>.</p>
+<h2>0.8.0</h2>
+<p><strong>Security:</strong> update if you host rooms with people you don’t fully trust, or join rooms on a relay you don’t run. An invite now identifies its host, an approval counts only for the request you were shown, and taking the prompter role from someone holds even if they rejoin. A project’s own VS Code settings can no longer choose the programs, relay or sign-in MultiCode uses.</p>
+<p>An approval says when part of it isn’t shown. People whose names look alike are told apart, and a queued prompt shows who edited it. Undo leaves files that can hold secrets as they are, and a handoff that fails leaves the checkout as it was.</p>
+<p>If you run your own relay behind a proxy, set <code>MULTICODE_TRUST_PROXY</code> before you update it. See <a href="https://github.com/benitolinito/MultiCode/blob/main/docs/self-hosting.md">self-hosting</a>.</p>
 <h2>0.7.12</h2>
 <p><strong>Security:</strong> update if you host rooms, above all with people you don’t fully trust. A role you give in the People panel now goes to one connection, not to everyone using that name. The terminal shows every character of a command you approve. MultiCode’s git checks no longer look inside submodules, and paths and @ mentions can no longer reach files outside the workspace.</p>
 <p>Files the agent names in its answers are links that open at the right line. A prompt sent while Claude replies about a finished background command gets its own answer.</p>

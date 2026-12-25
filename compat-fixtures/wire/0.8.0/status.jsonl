@@ -1,0 +1,6 @@
+{"kind":"workspace","path":"D:\\claude\\tmp\\mc-repo-TregJY","sessionId":"65rdxpxm9j"}
+{"kind":"invite","token":"65RDX-PXM9J.RFHScCALbvpXVtpUSCJ008y9_ufzJuW5YHScSC26cUvKiHbPCrjRkAHDv5Apd5VI66qzCl0-5Sb82fyBZQZqCw","relayUrl":"ws://127.0.0.1:65532","reviewerToken":"65RDX-PXM9J.RFHScCALbvpXVtpUSCJ008y9_ufzJuW5YHScSC26cUvKiHbPCrjRkAHDv5Apd5VI66qzCl0-5Sb82fyBZQZqCw.jb8KR97q6GFk46BdGbe72sFqEojlaRmTB0ACBZKnMdU"}
+{"kind":"agent-version","provider":"codex","version":"0.0.0-fake","status":"older","message":"Codex 0.0.0-fake (D:\\claude\\tmp\\mc-home-y4o7rS\\bin\\codex.cmd) is older than MultiCode supports (minimum 0.157.0). Update it with `npm i -g @openai/codex@latest`."}
+{"kind":"workspace","path":"D:\\claude\\tmp\\mc-repo-TregJY","sessionId":"65rdxpxm9j"}
+{"kind":"invite","token":"65RDX-PXM9J.RFHScCALbvpXVtpUSCJ008y9_ufzJuW5YHScSC26cUvKiHbPCrjRkAHDv5Apd5VI66qzCl0-5Sb82fyBZQZqCw","relayUrl":"ws://127.0.0.1:65532","reviewerToken":"65RDX-PXM9J.RFHScCALbvpXVtpUSCJ008y9_ufzJuW5YHScSC26cUvKiHbPCrjRkAHDv5Apd5VI66qzCl0-5Sb82fyBZQZqCw.jb8KR97q6GFk46BdGbe72sFqEojlaRmTB0ACBZKnMdU","resumed":true}
+{"kind":"agent-version","provider":"codex","version":"0.0.0-fake","status":"older","message":"Codex 0.0.0-fake (D:\\claude\\tmp\\mc-home-y4o7rS\\bin\\codex.cmd) is older than MultiCode supports (minimum 0.157.0). Update it with `npm i -g @openai/codex@latest`."}

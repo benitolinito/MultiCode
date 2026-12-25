@@ -2,6 +2,55 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## 0.8.0
+
+- Security: update if you host rooms with people you don't fully trust, or join rooms on a relay you don't run. This release tightens security throughout MultiCode; the points below are the ones you may notice.
+- **If you run your own relay behind a proxy, act before updating it.** Without `MULTICODE_TRUST_PROXY` the relay now takes no address from a proxy's headers, since anyone could send them. Set it first, usually to `1`, or `cloudflare` behind Cloudflare. See [self-hosting](https://github.com/benitolinito/MultiCode/blob/main/docs/self-hosting.md).
+
+**Rooms and people**
+
+- An invite now identifies its host. An up-to-date client refuses anything in the room that the host didn't send, even when another invitee runs the relay. Invites are longer for it. A room saved by an older version works as before until it ends. Don't go back to an older version with a paused room: it would save the room without its host's identity.
+- An approval or an answer counts only for the request you were shown. If it changed meanwhile, MultiCode shows the new one and asks again.
+- Taking the prompter role from someone holds. They could rejoin with the same invite as someone new and prompt again. Now people the room doesn't recognise start as viewers from then on, until you give the role back or choose **Let newcomers prompt** in the People panel (`/allow-newcomers` in the terminal).
+- The prompt limit and usage go by person, not by name, so changing or sharing a name makes no difference.
+- When someone edits another person's queued prompt, the room is told, the prompt says who edited it, and it counts as the editor's.
+- An approval says when part of it isn't shown, and allowing it then takes a second step (add `--partial` to `/approve` in the plain terminal). In the terminal, `v` prints a long plan, command or file whole. Approvals also name the host a command wants to reach, or say that it sends input to a running command, and plans show link addresses and other text Markdown would hide.
+- People whose names look alike are shown with a short ID, and the room says when someone joins under a name already in use.
+- Once a room reaches its spending cap, nobody can steer the running turn or send a plan back with changes. Both kept a capped room spending.
+
+**Agents**
+
+- `.npmrc`, `.envrc`, `.netrc`, `.git-credentials` and `.pypirc` count as credential files. Claude's searches leave credential files and git data out whatever they ask for, and Codex's commands can't read them inside `dist` and `node_modules` either.
+- An edit of `CLAUDE.md`, `AGENTS.md`, `.cursor` or `.windsurf` asks the room first, since they instruct agents.
+- "Allow for this session" asks again when a file became a link to elsewhere, the folder changed, or the reviewer who allowed it lost the role.
+- On Windows, an agent can no longer make the host contact another computer through a file path.
+- Codex rooms: a sub-agent's turn no longer ends the room's turn, its steps show in the room, and **Stop** stops it too. A stop or a mode change made while a turn starts is no longer lost. Files in the workspace can no longer keep Codex from starting.
+- On Linux, Codex rooms work when `CLAUDE.md`, `AGENTS.md`, `.claude` or another protected path is a link. When a command makes such a link lead elsewhere, MultiCode stops Codex after the turn, tells the room why and keeps queued prompts until the host restarts the room.
+- MultiCode no longer calls Codex's sandbox working when no sandboxed command can run.
+- Your own Codex network and write-folder settings no longer widen a room that runs without the sandbox profile: such commands ask.
+
+**VS Code**
+
+- A project's `.vscode/settings.json` can no longer choose the programs, relay, sign-in, name, MCP servers or sandbox MultiCode uses, nor loosen the approval mode or the limits. Set these in your user settings. MultiCode says so once for each value it ignores.
+- The warning about changed editor, agent and git files in a shared workspace also shows in the window that trusts it.
+- A paused room stays paused when your settings no longer match it, instead of ending, and resumes on the relay it was opened on.
+- The chat stays responsive when a room sends messages quickly, and one endless reply can't use up memory: its newest part is kept.
+
+**Handoff, undo and pull requests**
+
+- A room is handed to one connection, chosen by its ID. A name gives an error with the IDs to choose from. The new host sees what they are taking on before accepting, access and sandbox first.
+- Reviewer roles and reviewer invites don't travel with a handoff. The new host grants them again.
+- Taking a room over never overwrites ignored files, a newer Claude conversation or other work in the checkout, and a handoff that fails leaves the checkout as it was. A sparse checkout that leaves out files the room changed is refused, and the message names them.
+- Undo, revert and rewind leave files that can hold secrets, such as `.env`, as they are, and say how many. Discarding a file git ignores is refused, since nothing could bring it back.
+- A pull request lists and checks every commit it pushes, also when the base branch has no copy in your clone. If it can't tell which commits are new, it says what to run instead of pushing. Mentions and issue numbers in other people's prompts no longer notify anyone or close issues in your name; those in your own still work.
+
+**Terminal, transcripts and relays**
+
+- File names, git errors and other people's text can no longer act on your terminal, whichever command prints them.
+- Saved transcripts leave out more kinds of secrets: `Authorization` and `Cookie` headers, signed links, webhook addresses, and passwords in more commands. Claude's error messages leave out cloud, gateway and custom header credentials.
+- `multicode export` no longer writes a patch through a link the agent left in its place.
+- On an updated relay, taking a room back or over cancels every other copy of its access. Connections that never prove they have the invite no longer keep invited people out, and slow connections and abandoned rooms no longer fill a self-hosted relay.
+
 ## 0.7.12
 
 - Security: update if you host rooms, above all with people you don't fully trust. This release closes five ways a guest, or text the agent reads, could get around the room's limits:

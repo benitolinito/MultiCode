@@ -1,0 +1,78 @@
+[
+  {
+    "kind": "approval",
+    "requestId": "approval-10760-1",
+    "digest": "1UfdkAARInHAdDeW5P0VVBSqAzK3SxGj1nm3lnwHrJg",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "approval-10760-1",
+      "approvalKind": "item/commandExecution/requestApproval",
+      "details": {
+        "threadId": "thr-10760-1",
+        "turnId": "turn-10760-3",
+        "itemId": "cmd-turn-10760-3",
+        "command": "echo approved",
+        "cwd": "D:\\claude\\tmp\\mc-repo-TregJY",
+        "reason": "e2e approval"
+      },
+      "request": {
+        "kind": "command",
+        "title": "Allow Codex to run a command?",
+        "command": "echo approved",
+        "cwd": "D:\\claude\\tmp\\mc-repo-TregJY",
+        "reason": "e2e approval",
+        "options": [
+          {
+            "id": "accept",
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "accept-session",
+            "decision": "accept",
+            "label": "Allow for this session",
+            "description": "This exact command in D:\\claude\\tmp\\mc-repo-TregJY, until the session ends or the host revokes it"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "kind": "approval",
+    "requestId": "approval-10760-1",
+    "digest": "1UfdkAARInHAdDeW5P0VVBSqAzK3SxGj1nm3lnwHrJg",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "approval-10760-1",
+      "approvalKind": "item/commandExecution/requestApproval",
+      "details": {
+        "threadId": "thr-10760-1",
+        "turnId": "turn-10760-3",
+        "itemId": "cmd-turn-10760-3",
+        "command": "echo approved",
+        "cwd": "D:\\claude\\tmp\\mc-repo-TregJY",
+        "reason": "e2e approval"
+      },
+      "request": {
+        "kind": "command",
+        "title": "Allow Codex to run a command?",
+        "command": "echo approved",
+        "cwd": "D:\\claude\\tmp\\mc-repo-TregJY",
+        "reason": "e2e approval",
+        "options": [
+          {
+            "id": "accept",
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "accept-session",
+            "decision": "accept",
+            "label": "Allow for this session",
+            "description": "This exact command in D:\\claude\\tmp\\mc-repo-TregJY, until the session ends or the host revokes it"
+          }
+        ]
+      }
+    }
+  }
+]
