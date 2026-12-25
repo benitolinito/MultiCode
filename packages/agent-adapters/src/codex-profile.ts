@@ -430,9 +430,12 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   const denied = [...policy.hostControlPaths(), ...policy.credentialPaths(), ...(input.denied ?? [])].map((target) => path.resolve(target));
   for (const target of denied) for (const resolved of entryPaths(target, await lead(target), policy)) add(resolved, "none");
   /** The paths to make read-only for `target`. */
-  const readPaths = async (file: string): Promise<string[]> => {
+  const readPaths = async (file: string, nested = false): Promise<string[]> => {
     const target = path.resolve(file);
     const found = await lead(target);
+    // On macOS Codex follows an entry's link itself, so one back to the workspace would make all of it read-only. In a
+    // subfolder the globs, and the look after each command, still guard the name.
+    if (nested && found.real !== undefined && policy.isWithin(found.real, workspace)) return [];
     return entryPaths(target, found, policy).filter((entry) => entry === target
       // What a link leads to stays hidden if it was: a `read` below a `none` would open it to commands.
       || (![...fixed].some(([hidden, access]) => access === "none" && policy.isWithin(hidden, entry))
@@ -503,7 +506,7 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   warnings.push(...sensitive.warnings);
   for (const file of sensitive.listed) add(file, "none", found);
 
-  const nested = (await Promise.all([...input.repositories ?? [], ...input.nestedProtected ?? []].map((file) => readPaths(path.resolve(workspace, file))))).flat();
+  const nested = (await Promise.all([...input.repositories ?? [], ...input.nestedProtected ?? []].map((file) => readPaths(path.resolve(workspace, file), true)))).flat();
   const { unnamed } = codexTable([...[...fixed].filter(([, access]) => access === "read"), ...nested.map((target) => [target, "read"] as const)], [], policy);
   // A path Codex can't be given goes by the nearest folder it can.
   const nameable = (target: string): string => globCharacters.test(path.relative(workspace, target)) ? nameable(path.dirname(target)) : target;

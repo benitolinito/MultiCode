@@ -242,7 +242,8 @@ describe("AgentPolicy.evaluate", () => {
     expect(policy.evaluateCommand("cat ../.vscode/tasks.json", cwd)).toMatchObject({ decision: "ask" });
   });
 
-  it("refuses another machine's paths and Windows device paths by their text", async () => {
+  // Elsewhere these are ordinary file names in the workspace.
+  it.skipIf(process.platform !== "win32")("refuses another machine's paths and Windows device paths by their text", async () => {
     const paths = await fixture();
     const policy = await policyFor(paths, { platform: "win32" });
     for (const file of ["\\\\server.invalid\\share\\a", "//server.invalid/share/a", "\\\\?\\C:\\a", "\\\\.\\pipe\\a"]) {
@@ -1151,6 +1152,19 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(mac.nestedGuarded).toEqual([".git", ".claude", ".codex", ".agents", ".vscode", ".envrc", ".gitattributes"]);
     expect(mac.globs).toEqual(expect.arrayContaining(["{d,di,dis}/[.]git", "{[!Dd],d[!Ii],di[!Ss],dis[!Tt],dist?,dist/}*/**/.git"]));
     expect(mac.globs).not.toContain("*/**/.git");
+  });
+
+  it("lists no nested name that links back to the workspace, which Codex would make read-only as a whole", async () => {
+    const { workspace, home } = await fixture();
+    await mkdir(path.join(workspace, "pkg"));
+    await symlink(workspace, path.join(workspace, "pkg", ".vscode"), "junction");
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const policy = await AgentPolicy.create({ workspace, home, platform });
+      const profile = await codexRoomProfile({ policy, nestedProtected: ["pkg/.vscode"] });
+      const targets = profile.filesystem.map(([target]) => target);
+      expect(targets, platform).not.toContain(policy.workspace);
+      expect(targets, platform).not.toContain(path.join(policy.workspace, "pkg", ".vscode"));
+    }
   });
 
   it("leaves new copies of a plain existing nested name to the rename on Linux and Windows, as the README and CHANGELOG say", async () => {
