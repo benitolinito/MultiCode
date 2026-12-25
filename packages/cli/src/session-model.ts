@@ -3,7 +3,7 @@ import {
   approvalOutcome,
   besideCommand,
   joinedUnderSameName,
-  promptAuthor,
+  promptByline,
   planFeedbackText,
   sessionGrantText,
   canRun,
@@ -43,7 +43,8 @@ export type TranscriptItem = Distribute<
   | { kind: "log"; level: LogLevel; text: string }
   | { kind: "invite"; token: string; command: string; invite: string; localOnly?: boolean; expanded?: boolean }
   /** `images`: how many images came with the prompt; only the host and the agent see them. */
-  | { kind: "prompt"; author: string; self: boolean; by?: string; text: string; steered?: boolean; images?: number }
+  /** `edited`: "edited by Grace", when someone else changed it. */
+  | { kind: "prompt"; author: string; self: boolean; by?: string; edited?: string; text: string; steered?: boolean; images?: number }
   | { kind: "message"; text: string }
   /** A finished thought: one line with its headline, or the whole text when `full` (from /thinking). */
   | { kind: "thinking"; text: string; headline?: string; durationMs?: number; full?: boolean }
@@ -121,7 +122,7 @@ export interface SessionState {
 }
 
 export interface TurnPrompt { author: string; self: boolean; by?: string; text: string }
-/** Who a prompt is shown as from: `by` when that is more than a name (an id beside it, or who edited it), else "You" or the name. */
+/** Who a prompt is shown as from: `by` when that is more than a name (an id beside it), else "You" or the name. */
 export const promptBy = ({ author, self, by }: Pick<TurnPrompt, "author" | "self" | "by">): string => by ?? (self ? "You" : author);
 /** A turn that ended: who prompted it and with what, and how many files changed in the diff it ended with (0 for none). */
 export interface ChangedTurn extends TurnPrompt { turnId: string; files: number }
@@ -182,7 +183,7 @@ export function findInTranscript(transcript: readonly TranscriptItem[], query: s
   const pattern = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
   const searched = (item: TranscriptItem): Array<[source: string, text: string]> => {
     switch (item.kind) {
-      case "prompt": return [[promptBy(item), item.text]];
+      case "prompt": return [[promptBy(item), item.edited ? `${item.text}\n${item.edited}` : item.text]];
       case "message": return [[agentName, item.text]];
       case "thinking": return [[`${agentName} (thinking)`, item.text]];
       case "tool": return [[item.name, `${item.detail}\n${item.output}`]];
@@ -433,7 +434,7 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return append(state, { kind: "event", tone: "muted", text: historyTruncatedNotice });
     case "replaySettled":
       // A truncated replay can lose the running prompt's start; a reconnect has already shown it.
-      return fact.activePrompt && !fact.promptShown ? append({ ...state, turnPrompt: turnPrompt({ prompt: fact.activePrompt, author: promptAuthor(state.room, fact.activePrompt), self: fact.activePrompt.participantId === state.room.selfId }) }, promptItem({ prompt: fact.activePrompt, author: promptAuthor(state.room, fact.activePrompt), self: fact.activePrompt.participantId === state.room.selfId })) : state;
+      return fact.activePrompt && !fact.promptShown ? append({ ...state, turnPrompt: turnPrompt({ prompt: fact.activePrompt, ...promptByline(state.room, fact.activePrompt), self: fact.activePrompt.participantId === state.room.selfId }) }, promptItem({ prompt: fact.activePrompt, ...promptByline(state.room, fact.activePrompt), self: fact.activePrompt.participantId === state.room.selfId })) : state;
     case "promptStarted":
       return append({ ...state, turnPrompt: turnPrompt(fact) }, promptItem(fact));
     case "promptSteered":
@@ -520,10 +521,10 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
   }
 }
 
-/** `author`: the prompt's, as `promptAuthor` shows it. */
-interface PromptFrom { prompt: QueuedPrompt; author: string; self: boolean }
+/** `author` and `editors`: the prompt's, as `promptByline` gives them. */
+interface PromptFrom { prompt: QueuedPrompt; author: string; editors?: string; self: boolean }
 const turnPrompt = ({ prompt, author: by, self }: PromptFrom): TurnPrompt => ({ author: prompt.participantName, self, ...(by !== (self ? "You" : prompt.participantName) ? { by } : {}), text: prompt.text });
-const promptItem = (from: PromptFrom, steered = false, { prompt } = from): NewItem => ({ kind: "prompt", ...turnPrompt(from), ...(steered ? { steered } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
+const promptItem = (from: PromptFrom, steered = false, { prompt } = from): NewItem => ({ kind: "prompt", ...turnPrompt(from), ...(from.editors ? { edited: from.editors } : {}), ...(steered ? { steered } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
 
 /** What no reducer family decides: room errors and the agent's status. */
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"]): SessionState {

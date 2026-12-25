@@ -33,5 +33,5 @@ export { alertContext, can, canCompact, canRewindConversation, contextView, part
 export { maxStreamedText, newestText } from "./streamed-text.js";
 export type { DecisionExpiry, LocalRole, OpenStream, PendingApproval, PendingQuestion, RoomFact, RoomReduction, RoomView, RunningTool } from "./types.js";
 export { approvalOutcome, approvalText, approvalView, decisionKey, planFeedbackText, decisionTransition, trackDecisions, type ApprovalKind, type ApprovalView, type DecisionKey } from "../approval-view.js";
-export { joinedUnderSameName, nameLook, participantLabel, promptAuthor, promptAuthorText, sameParticipantName, shortParticipantId } from "../names.js";
+export { joinedUnderSameName, nameLook, participantLabel, promptAuthor, promptAuthorText, promptByline, sameParticipantName, shortParticipantId } from "../names.js";
 export { reasoningHeadline } from "../reasoning.js";

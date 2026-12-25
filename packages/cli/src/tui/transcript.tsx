@@ -63,14 +63,21 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
       );
     case "prompt": {
       const color = colorFor(item.author);
-      const name = promptBy(item);
+      const name = promptBy(item), author = <Text color={color} bold>{name}</Text>;
+      // Beside its author, or under a name that would leave the text too little room.
       return (
         <Box marginTop={1} flexDirection="column">
-          <Box>
-            <Gutter symbol="›" color={color} />
-            <Box flexShrink={0} marginRight={2}><Text color={color} bold>{name}</Text></Box>
-            <Box flexGrow={1}><Text>{wrapText(item.text, width - 4 - stringWidth(name))}</Text></Box>
-          </Box>
+          {stringWidth(name) <= Math.max(16, width / 3)
+            ? <Box>
+              <Gutter symbol="›" color={color} />
+              <Box flexShrink={0} marginRight={2}>{author}</Box>
+              <Box flexGrow={1}><Text>{wrapText(item.text, width - 4 - stringWidth(name))}</Text></Box>
+            </Box>
+            : <>
+              <Box><Gutter symbol="›" color={color} />{author}</Box>
+              <Box paddingLeft={2}><Text>{wrapText(item.text, width - 2)}</Text></Box>
+            </>}
+          {item.edited ? <Box paddingLeft={2}><Text dimColor>↳ {item.edited}</Text></Box> : null}
           {item.images ? <Box paddingLeft={2}><Text dimColor>↳ {item.images === 1 ? "1 image attached" : `${item.images} images attached`}</Text></Box> : null}
           {item.steered ? <Box paddingLeft={2}><Text dimColor>↳ steered this turn</Text></Box> : null}
         </Box>

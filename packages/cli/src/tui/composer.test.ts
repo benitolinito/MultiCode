@@ -1,7 +1,24 @@
+import React from "react";
+import { render } from "ink-testing-library";
 import { describe, expect, it } from "vitest";
-import { editDraft, emptyDraft, insertText, selection, verticalCursor, wordEnd, wordStart, type Draft } from "./composer.js";
+import { initialSession } from "../session-model.js";
+import { QueueTray, editDraft, emptyDraft, insertText, selection, verticalCursor, wordEnd, wordStart, type Draft } from "./composer.js";
 
 const at = (text: string, cursor = text.length): Draft => ({ text, cursor });
+
+describe("QueueTray", () => {
+  it("keeps a prompt's text and its author's id in view beside long names, and says below who edited it", () => {
+    const state = initialSession(), name = "N".repeat(64);
+    const queue = [{ promptId: "q", participantId: "aaaaaaaa-1", participantName: name, text: "Fix the tests", submittedAt: "", editedBy: [{ participantId: "bbbbbbbb-2", participantName: name }] }];
+    const participants = ["aaaaaaaa-1", "bbbbbbbb-2"].map((id) => ({ id, name, joinedAt: "", host: false, synced: true, capabilities: ["viewer" as const] }));
+    const instance = render(React.createElement(QueueTray, { state: { ...state, room: { ...state.room, participants, queue } }, width: 80 }));
+    const rows = (instance.lastFrame() ?? "").split("\n").filter((row) => row.trim());
+    instance.unmount();
+    expect(rows).toHaveLength(3);
+    expect(rows[1]).toMatch(/^ {2}1\. N+… \(aaaaaaaa\) {2}Fix the tests$/);
+    expect(rows[2]).toMatch(/^ +↳ edited by N+/);
+  });
+});
 
 describe("editDraft", () => {
   it("types at the cursor", () => {

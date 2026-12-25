@@ -15,6 +15,17 @@ describe("TranscriptEntry", () => {
   it("shows a prompt from who really sent it: an id beside a copied name, and who edited it", () => {
     expect(frame({ id: 1, kind: "prompt", author: "Ada", self: true, text: "Fix it" })).toContain("› You  Fix it");
     expect(frame({ id: 2, kind: "prompt", author: "You", self: false, by: "You (3f2a9c1b)", text: "Fix it" })).toContain("› You (3f2a9c1b)  Fix it");
+    const rows = frame({ id: 3, kind: "prompt", author: "Ada", self: false, edited: "edited by Grace, Bob", text: "Fix it" }).split("\n").map((row) => row.trim());
+    expect(rows).toEqual(expect.arrayContaining(["› Ada  Fix it", "↳ edited by Grace, Bob"]));
+  });
+
+  it("leaves a prompt its room beside the longest names", () => {
+    const text = "word ".repeat(60).trim(), name = "N".repeat(64);
+    const rows = frame({ id: 1, kind: "prompt", author: name, self: false, by: `${name} (3f2a9c1b)`, edited: `edited by ${name}, ${"M".repeat(64)} (aaaaaaaa)`, text }, 78).split("\n").filter((row) => row.trim());
+    // The name, the text's 300 characters, and who edited it.
+    expect(rows.length).toBeLessThanOrEqual(8);
+    expect(rows.filter((row) => row.includes("word")).every((row) => row.length <= 78)).toBe(true);
+    expect(rows[0]).toContain(`${name} (3f2a9c1b)`);
   });
 
   it("marks a skipped question with a quiet dash, not a failure's ✗", () => {

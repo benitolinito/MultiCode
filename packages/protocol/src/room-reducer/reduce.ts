@@ -3,7 +3,7 @@ import type { AgentEvent, AgentPlanItem, QueuedPrompt, RoomParticipant, RoomServ
 import { approvalView, decisionKey, decisionTransition, type DecisionKey } from "../approval-view.js";
 import { diffHeaderPath } from "../diff-header.js";
 import { hostFeatures } from "../features.js";
-import { participantLabel, promptAuthor, sameParticipantName } from "../names.js";
+import { participantLabel, promptByline, sameParticipantName } from "../names.js";
 import { canonicalRoomCode } from "../pipe.js";
 import { promptCount } from "../usage.js";
 import { newestText } from "./streamed-text.js";
@@ -115,10 +115,10 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
       return { ...rest, activePrompt: null };
     }
     case "prompt.steered":
-      emit({ kind: "promptSteered", prompt: message.prompt, author: promptAuthor(view, message.prompt), self: message.prompt.participantId === view.selfId });
+      emit({ kind: "promptSteered", prompt: message.prompt, ...promptByline(view, message.prompt), self: message.prompt.participantId === view.selfId });
       return { ...view, queue: withoutPrompt(view.queue, message.prompt.promptId) };
     case "prompt.started": {
-      emit({ kind: "promptStarted", prompt: message.prompt, author: promptAuthor(view, message.prompt), self: message.prompt.participantId === view.selfId });
+      emit({ kind: "promptStarted", prompt: message.prompt, ...promptByline(view, message.prompt), self: message.prompt.participantId === view.selfId });
       const replay = replayed && view.replay ? { replay: { ...view.replay, startedPromptIds: [...view.replay.startedPromptIds, message.prompt.promptId] } } : {};
       return { ...view, ...replay, queue: withoutPrompt(view.queue, message.prompt.promptId), activePrompt: message.prompt, activePromptStartedAt: at };
     }

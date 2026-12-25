@@ -120,6 +120,14 @@ export function truncatePath(path: string, max: number): string {
   return `${path.slice(0, max - name.length - 2)}…/${name}`;
 }
 
+/** A name with the id that tells it from another's (`participantLabel`), cut to `max` columns before the id, never in it. */
+export function truncateName(name: string, max: number): string {
+  const id = / \([0-9a-f]{8}\)$/.exec(name)?.[0] ?? "", own = Array.from(name.slice(0, name.length - id.length));
+  if (stringWidth(name) <= max) return name;
+  while (own.length && stringWidth(own.join("")) + 1 + id.length > max) own.pop();
+  return `${own.join("").trimEnd()}…${id}`;
+}
+
 /** The first or last few lines of tool output, with a count of what was left out. */
 export function outputPreview(output: string, fromEnd: boolean, limit = 3): { lines: string[]; hidden: number } {
   const lines = sanitizeTerminalOutput(output).trimEnd().split("\n").filter((line, index, all) => line.trim() || (index > 0 && index < all.length - 1));

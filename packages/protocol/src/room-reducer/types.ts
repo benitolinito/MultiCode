@@ -115,15 +115,16 @@ export type RoomFact = { at: number; replayed: boolean } & (
    * `label`, here and below: the person as `participantLabel` shows them, in the room as it was then.
    * `firstConnection`/`lastConnection`: nobody else is connected under a name that looks like this one.
    */
+  /** `firstConnection`: nobody else here has a name like theirs. The host's own window counts as the host, not as someone. */
   | { kind: "participantJoined"; participant: RoomParticipant; label: string; firstConnection: boolean }
   | { kind: "participantLeft"; participantId: string; name: string; label: string; lastConnection: boolean }
   | { kind: "roleChanged"; participant: RoomParticipant; label: string; self: boolean }
   /** `newWarnings`: the policy warnings the previous config did not have. */
   | { kind: "agentConfigChanged"; previous?: AgentConfig; config: AgentConfig; newWarnings: string[] }
   | { kind: "agentModeChanged"; from: string; to: string }
-  /** `self`: this client sent the prompt. `author`: who that is, as `promptAuthor` shows it. */
-  | { kind: "promptStarted"; prompt: QueuedPrompt; author: string; self: boolean }
-  | { kind: "promptSteered"; prompt: QueuedPrompt; author: string; self: boolean }
+  /** `self`: this client sent the prompt. `author` and `editors`: who wrote and changed it, see `promptByline`. */
+  | { kind: "promptStarted"; prompt: QueuedPrompt; author: string; editors?: string; self: boolean }
+  | { kind: "promptSteered"; prompt: QueuedPrompt; author: string; editors?: string; self: boolean }
   | { kind: "interruptRequested"; participantId: string; name: string; label: string; self: boolean }
   | { kind: "turnStarted"; turnId: string }
   /** `durationMs`: since the running prompt started, or else the turn. */
