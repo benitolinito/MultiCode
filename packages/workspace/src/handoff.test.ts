@@ -139,7 +139,8 @@ describe("room handoff workspace", () => {
     const index = path.join(await temp("multicode-handoff-index-"), "index");
     const withIndex = async (args: string[], input = "") => {
       const child = run("git", ["-C", old, "-c", "core.protectNTFS=false", ...args], { env: { ...process.env, GIT_INDEX_FILE: index } });
-      child.child.stdin?.end(input);
+      // A git that reads no input can be done before this is written.
+      child.child.stdin?.on("error", () => undefined).end(input);
       return (await child).stdout.trim();
     };
     await withIndex(["read-tree", base]);

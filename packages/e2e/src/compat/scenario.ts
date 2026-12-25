@@ -217,6 +217,8 @@ export async function runProcessScenario(options: ProcessScenarioOptions): Promi
   if (has("pause-resume")) {
     const pausedAt = everyone.map((who) => who.messages.items.length);
     const paused = host;
+    // On Windows a signal kills the host outright, so give the save that follows the last change time to reach the disk.
+    if (process.platform === "win32") await new Promise((resolve) => setTimeout(resolve, 1_000));
     paused.signal("SIGTERM");
     host = startHost([...hostArgs, "--resume", "--resume-room-only"]);
     await paused.exited;
