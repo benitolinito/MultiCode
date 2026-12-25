@@ -611,6 +611,49 @@ async function searchesLeaveSecretsOut(binary: BinaryInfo): Promise<void> {
   expect(seen).not.toContain("OUTSIDE-NAME");
 }
 
+/** Filters put together from pieces that Claude Code and MultiCode could split differently, the same ones each run. */
+function unusualFilters(count: number): string[] {
+  const pieces = ["!", "{", "}", ",", " ", "*", "**/", ".env", ".env.example", "zz", "!old", "[.]", "\\\\", "\t", ".npmrc", "}{", ",,", "y}"];
+  let seed = 7;
+  const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648;
+  const made = Array.from({ length: count }, () => Array.from({ length: 2 + Math.floor(next() * 7) }, () => pieces[Math.floor(next() * pieces.length)]).join(""));
+  // Half also name a template, which goes after the exclusions.
+  return made.map((filter, index) => index % 2 ? filter : `${filter} .env.example`);
+}
+
+/** No filter a search comes with, however it is written, brings back a file the room would be asked about. */
+async function unusualFiltersLeaveSecretsOut(binary: BinaryInfo): Promise<void> {
+  const filters = ["!zz,{.env,y} .env.example", "!{old,*} .env.example", "!old/**,* .env.example", "{.env,y .env.example", "!zz},.env .env.example", "!{a,{b,.env}} .env.example", ...unusualFilters(120)];
+  const server = await fakeServer({ anthropic: [
+    { content: filters.map((glob) => ({ type: "tool_use" as const, name: "Grep", input: { pattern: "MARKER", glob, output_mode: "content" } })) },
+    { content: [{ type: "text", text: "done" }] },
+  ] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  await writeFile(path.join(workspace.cwd, "a.txt"), "MARKER plain\n");
+  await writeFile(path.join(workspace.cwd, ".env.example"), "MARKER template\n");
+  for (const file of [".env", ".env.local", ".npmrc"]) await writeFile(path.join(workspace.cwd, file), `MARKER-SECRET ${file}\n`);
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable });
+  cleanups.push(agent.cleanup);
+  await agent.adapter.start({ cwd: workspace.cwd });
+  const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+  // The room turns down whatever it is asked about, so a secret in an answer got there unasked.
+  const declined = new Set<string>();
+  const declining = setInterval(() => {
+    for (const event of agent.events.all) {
+      if (event.type !== "approval.requested" || declined.has(String(event.requestId))) continue;
+      declined.add(String(event.requestId));
+      void agent.adapter.resolveApproval(event.requestId, "decline").catch(() => undefined);
+    }
+  }, 20);
+  try { await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId, 100_000); } finally { clearInterval(declining); }
+  const results = agent.events.all.flatMap((event) => event.type === "tool.completed" && event.toolName === "Grep" ? [String(event.output ?? "")] : []);
+  expect(results).toHaveLength(filters.length);
+  expect(JSON.stringify(server.anthropic.mainRequests().at(-1))).not.toContain("MARKER-SECRET");
+  // The searches did run, wherever Claude Code offers them.
+  if (offeredToolNames(server.anthropic.mainRequests()[0]!).includes("Grep")) expect(results.filter((output) => output.includes("MARKER")).length).toBeGreaterThan(10);
+}
+
 function isolationChecks(binary: () => BinaryInfo): void {
   for (const mode of ["ask", "auto-edit", "plan"] as const) {
     it(`asks the room about read-only shell commands in ${mode} mode`, () => shellCommandsAskTheRoom(binary(), mode, false), timeout);
@@ -644,6 +687,7 @@ describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?
   it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(floor!), timeout);
   it("refuses a path outside the workspace with a space before it", () => trimmedPathsStayInside(floor!), timeout);
   it("leaves secrets out of its searches, from whatever folder it is in", () => searchesLeaveSecretsOut(floor!), timeout);
+  it("leaves secrets out of its searches whatever filter they come with", () => unusualFiltersLeaveSecretsOut(floor!), timeout);
   it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(floor!), timeout);
   it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(floor!, "steer"), timeout);
   it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(floor!, "stop"), timeout);
@@ -657,6 +701,7 @@ describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.versio
   it("keeps Claude in the room: no other sessions, schedules or worktrees", () => staysInTheRoom(latest!), timeout);
   it("refuses a path outside the workspace with a space before it", () => trimmedPathsStayInside(latest!), timeout);
   it("leaves secrets out of its searches, from whatever folder it is in", () => searchesLeaveSecretsOut(latest!), timeout);
+  it("leaves secrets out of its searches whatever filter they come with", () => unusualFiltersLeaveSecretsOut(latest!), timeout);
   it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(latest!), timeout);
   it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(latest!, "steer"), timeout);
   it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(latest!, "stop"), timeout);
