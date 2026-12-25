@@ -67,7 +67,9 @@ export function withoutReferences(text: string): string {
 }
 
 /** Escapes the characters that would make text into markdown (emphasis, strikethrough, code, links, HTML, `&#64;` for an @), and breaks its references. */
-const markdownText = (text: string): string => withoutReferences(text).replace(/[\\`*_~[\]<>]|&(?=#?[a-z0-9]+;)/gi, "\\$&");
+const markdownText = (text: string): string => ownMarkdownText(withoutReferences(text));
+/** The same for what the host wrote, whose references are theirs to make. */
+const ownMarkdownText = (text: string): string => text.replace(/[\\`*_~[\]<>]|&(?=#?[a-z0-9]+;)/gi, "\\$&");
 /** Everyone who prompted or changed someone's prompt, by the names they chose, each on one line so none can start a paragraph (or trailers) of the commit message. */
 const promptNames = (prompts: PromptRecord[]): string[] => [...new Set(prompts.flatMap((prompt) => [prompt, ...(prompt.editors ?? [])]).map(({ name }) => oneLine(name, 64)))];
 /** "Ada", or "Ada, edited by Grace" for a prompt someone else changed while it waited. */
@@ -83,10 +85,11 @@ export async function readGitAuthor(cwd: string): Promise<GitAuthor | undefined>
   return name && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) ? { name: name.slice(0, 128), email: email.slice(0, 256) } : undefined;
 }
 
-/** The pull request title: the one given, as the host wrote it, or the room's first prompt. */
+/** The pull request title: the one given or the room's first prompt; what the host wrote stays as it is. */
 export function pullRequestTitle(prompts: PromptRecord[], title?: string): string {
   if (title?.trim()) return oneLine(title, 72);
-  return withoutReferences(oneLine(prompts[0]?.text.split("\n").find((line) => line.trim()) || "Shared workspace changes", 72));
+  const first = oneLine(prompts[0]?.text.split("\n").find((line) => line.trim()) || "Shared workspace changes", 72);
+  return prompts[0]?.byHost ? first : withoutReferences(first);
 }
 
 /** Co-authors are everyone who prompted (or changed a prompt) and shared a git identity, except the commit's own author. */
@@ -113,7 +116,7 @@ export function pullRequestBody(prompts: PromptRecord[], stats: { files: number;
     lines.push("## Prompts", "");
     const shown = prompts.slice(-50);
     if (shown.length < prompts.length) lines.push(`_${prompts.length - shown.length} earlier prompts not shown._`, "");
-    shown.forEach((prompt, index) => lines.push(`${index + 1}. **${markdownText(promptCredit(prompt))}:** ${markdownText(oneLine(prompt.text, 500))}`));
+    shown.forEach((prompt, index) => lines.push(`${index + 1}. **${markdownText(promptCredit(prompt))}:** ${(prompt.byHost ? ownMarkdownText : markdownText)(oneLine(prompt.text, 500))}`));
     lines.push("");
   }
   lines.push("## Changes", "", `${stats.files} ${stats.files === 1 ? "file" : "files"} changed, +${stats.additions} −${stats.deletions}`);
@@ -158,7 +161,7 @@ async function earlierCommits(root: string, head: string, remote: string, base: 
     const followed = listed.filter((commit) => commit.startsWith("-")).map((commit) => commit.slice(1));
     // One that another of them already holds says nothing more about what the remote has.
     const shared = followed.length ? (await git(root, ["merge-base", "--independent", ...followed])).split("\n").filter(Boolean) : [];
-    if (shared.length !== 1) throw new Error(`MultiCode can't tell which of this branch's commits ${remote} already has. Run "git fetch ${remote}" and "git remote set-head ${remote} --auto", then try again.`);
+    if (shared.length !== 1) throw new Error(`MultiCode can't tell which of this branch's commits ${remote} already has. With the branch you propose to for <base>, run "git fetch ${remote} <base>:refs/remotes/${remote}/<base>" and "git remote set-head ${remote} <base>", then try again.`);
     from = shared[0] as string;
   }
   const subjects = (await git(root, ["log", "--format=%s", ...range])).split("\n").filter(Boolean);

@@ -285,6 +285,8 @@ export class RoomHost {
   /** The older-client warning each reviewer last got, by participant ID, so a reconnect on the same client doesn't repeat it. */
   private readonly warnedReviewers = new Map<string, string>();
   private reviewer: ReviewerVerifier | undefined;
+  /** The participant IDs the host's own VS Code window has had; see `grantOwnWindow`. */
+  private readonly ownWindows = new Set<string>();
   /** Whose prompter role the host took away, by participant ID; see `newcomersView`. */
   private readonly demoted: Set<string>;
   /**
@@ -744,6 +746,7 @@ export class RoomHost {
   grantOwnWindow(rejoinKey: string): void {
     const own = [...this.connections.values()].find((connection): connection is Extract<Connection, { stage: "admitted" }> => connection.stage === "admitted" && connection.rejoinKey === rejoinKey);
     if (!own) throw new Error("This window isn't connected to the room");
+    this.ownWindows.add(own.participant.id);
     // The prompter role too: a window that reloads is a newcomer, who may start as a viewer.
     if (!["prompter", "reviewer"].every((role) => own.participant.capabilities.some((capability) => capability === role))) this.setParticipantCapabilities(own.participant.id, [...own.participant.capabilities, "prompter", "reviewer"]);
   }
@@ -1297,9 +1300,11 @@ export class RoomHost {
    * they shared one.
    */
   recordPlanFeedback(participant: Person = this.host, text: string, author?: GitAuthor): void {
-    this.usage.recordPrompt({ id: participant.id, name: participant.name }, { name: participant.name, text, ...(author ? { author } : {}) });
+    this.usage.recordPrompt({ id: participant.id, name: participant.name }, { name: participant.name, text, ...(this.isHostSelf(participant.id) ? { byHost: true } : {}), ...(author ? { author } : {}) });
     this.broadcastUsage();
   }
+
+  private isHostSelf(participantId: string): boolean { return participantId === this.host.id || this.ownWindows.has(participantId); }
 
   /** Counts a prompt that started (or steered the active turn) against whoever's it is; see `promptOwner`. */
   private recordPrompt(prompt: QueuedPrompt): void {
@@ -1311,7 +1316,7 @@ export class RoomHost {
       const identity = connected(editor.participantId);
       return { name: editor.participantName, ...(identity ? { author: identity } : {}) };
     });
-    this.usage.recordPrompt(promptOwner(prompt), { name: prompt.participantName, text: prompt.text, ...(author ? { author } : {}), ...(editors.length ? { editors } : {}) });
+    this.usage.recordPrompt(promptOwner(prompt), { name: prompt.participantName, text: prompt.text, ...([prompt, ...(prompt.editedBy ?? [])].every(({ participantId }) => this.isHostSelf(participantId)) ? { byHost: true } : {}), ...(author ? { author } : {}), ...(editors.length ? { editors } : {}) });
     this.broadcastUsage();
   }
 

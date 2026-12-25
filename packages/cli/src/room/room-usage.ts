@@ -3,7 +3,8 @@ import type { ParticipantUsage, UsageReport } from "@multicode/protocol";
 export interface GitAuthor { name: string; email: string }
 
 /** A prompt that ran in the room, for the pull request description and co-author credit. `editors`: others who changed it while it waited. */
-export interface PromptRecord { name: string; text: string; author?: GitAuthor; editors?: Array<{ name: string; author?: GitAuthor }> }
+// `byHost`: the host's own words and nobody else's, which a pull request leaves as they are.
+export interface PromptRecord { name: string; text: string; byHost?: boolean; author?: GitAuthor; editors?: Array<{ name: string; author?: GitAuthor }> }
 
 /** Someone in the room: who they are, and the name they chose. */
 export interface Person { id: string; name: string }

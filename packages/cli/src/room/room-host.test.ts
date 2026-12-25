@@ -1198,7 +1198,7 @@ describe("RoomHost over the relay", () => {
 
     // The host's own changes count too.
     room.recordPlanFeedback(undefined, "Keep the API");
-    expect(room.promptHistory()).toEqual([expect.objectContaining({ name: "Grace" }), { name: "Ada", text: "Keep the API" }]);
+    expect(room.promptHistory()).toEqual([expect.objectContaining({ name: "Grace" }), { name: "Ada", byHost: true, text: "Keep the API" }]);
   });
 
   it("sends a too-large approval cut, and allows it remotely only with an acknowledgement", async () => {

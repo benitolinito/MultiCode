@@ -172,7 +172,7 @@ function savedRoomSchema(warnings: string[]) {
   const used = { prompts: z.number(), tokens: z.number(), costUsd: optional(z.number()) };
   // Older builds read the totals by name and ignore who is behind each.
   const usage = z.object({ name: z.string(), ...used, participants: optional(z.array(z.object({ id: z.string(), ...used })), "usage by participant") });
-  const promptRecord = z.object({ name: z.string(), text: z.string(), author: optional(author), editors: optional(z.array(z.object({ name: z.string(), author: optional(author) }))) });
+  const promptRecord = z.object({ name: z.string(), text: z.string(), byHost: optional(z.boolean()), author: optional(author), editors: optional(z.array(z.object({ name: z.string(), author: optional(author) }))) });
   const transcriptEntry = z.object({ seq: z.number().int(), at: z.number(), message: transcriptMessage });
   const turnRecord = z.object({
     before: z.string().regex(objectIdPattern),

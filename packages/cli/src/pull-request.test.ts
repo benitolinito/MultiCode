@@ -70,6 +70,13 @@ describe("pull requests from a room", () => {
     expect(compareUrl("https://gitlab.com/acme/app.git", "main", "b")).toBeUndefined();
   });
 
+  it("leaves what the host wrote as it is", () => {
+    const own = { name: "Ada", text: "Fix #12, cc @acme/team", byHost: true };
+    expect(pullRequestTitle([own])).toBe(own.text);
+    expect(pullRequestBody([own], { files: 1, additions: 1, deletions: 0 })).toContain(own.text);
+    expect(pullRequestTitle([{ ...own, byHost: false }])).not.toContain("#12");
+  });
+
   it("keeps people's text from mentioning anyone or closing issues in the host's name", () => {
     const text = "Fixes #12, acme/app#3 and GH-4, cc @acme/team &#64;ada &commat;ada, see https://github.com/acme/app/issues/5, www.github.com/acme/app/pull/6 and https://example.com/a?b=c&d=e, mail ada@example.com";
     const prompt: PromptRecord = { name: "@grace", text, author: { name: "@acme/team", email: "g@example.com" } };
