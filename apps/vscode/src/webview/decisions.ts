@@ -105,7 +105,7 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   if (approval.arguments && pending) body.append(commandBlock(approval.arguments, 'decision-arguments'));
   // The request's text when nothing above describes it; never under a plan, whose body says it all (an older host's
   // plan has no title, and its text is only the request's kind, such as claude.tool.ExitPlanMode).
-  if (!command && !approval.summary && !approval.title && !approval.reason && !(isPlan && item.planHtml) && pending) body.append(node('div', 'decision-reason', item.text));
+  if (!command && !approval.summary && !approval.title && !approval.reason && !(isPlan && item.planHtml) && pending && item.text !== approval.cautions?.join('\n')) body.append(node('div', 'decision-reason', item.text));
   // What approvalView says a reviewer can't plainly see: a part the host left out, hidden characters. Above the files.
   const cautions = approval.cautions ?? [];
   if (pending) for (const caution of cautions) body.append(node('div', 'decision-truncated', caution));

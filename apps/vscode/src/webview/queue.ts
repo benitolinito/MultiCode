@@ -54,6 +54,8 @@ export function renderQueue() {
     const editing = state.canManageQueue && editingQueuePromptId === item.id;
     const author = node('strong', 'queue-author', by);
     author.title = by;
+    // More than a name (an id, who edited it) takes a line of its own, so the prompt's text keeps its place.
+    if (item.author) row.classList.add('credited');
     row.append(disc, author);
     if (!editing) row.append(text);
     else row.append(node('span', 'queue-text queue-editing', 'Editing prompt'));

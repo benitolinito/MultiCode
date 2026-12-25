@@ -129,6 +129,19 @@ describe.skipIf(!out)("chat preview", () => it("captures every state", async () 
   await capture("reconnecting", (v) => { join(v); for (const m of firstTurn()) v.handle(m); v.reconnecting(); });
   await capture("plan", (v) => { join(v, { agentConfig: claudeConfig({ permissionMode: "plan" }) }); v.handle(promptStarted(p1)); v.handle(turnStarted("t1"));
     v.handle(approvalRequested("plan-1", { toolName: "ExitPlanMode", input: { plan: "## Fix the Safari session cookie\n\n1. **Move** the cookie write from `session.ts`'s client code to the server response\n2. Set `httpOnly` and `sameSite: lax`\n3. Add a regression test that fakes the ITP cap\n\nNo schema or API changes." } }, "tool")); });
+  await capture("plan-as-written", (v) => { join(v, { agentConfig: claudeConfig({ permissionMode: "plan" }) }); v.handle(promptStarted(p1)); v.handle(turnStarted("t1"));
+    v.handle(approvalRequested("plan-1", { toolName: "ExitPlanMode", input: { plan: "## Fix the cookie\n\nFollow [the guide](https://example.com/guide \"cookies\"), then run:\n\n```sh title=deploy.sh\nnpm run deploy\n```\n\n[ref]: https://example.com/other \"and publish\"" } }, "tool"));
+    v.handle(approvalRequested("plan-2", { toolName: "ExitPlanMode", input: { plan: "1. Move the cookie\n\n<!-- then delete the old tests -->\n\n2. Run the suite" } }, "tool")); });
+  // Approvals whose request isn't all in plain sight, and one that asks for more than running its command.
+  await capture("approval-cautions", (v) => { join(v, { agentConfig: claudeConfig() }); v.handle(promptStarted(p1)); v.handle(turnStarted("t1"));
+    v.handle(ev({ type: "approval.requested", requestId: 21, approvalKind: "tool", details: { toolName: "Write", summary: "Write file: setup.sh" }, request: { kind: "file-change", files: [{ path: "setup.sh", change: "create", content: Array.from({ length: 60 }, (_, line) => `echo step ${line + 1}`).join("\n") }] } }));
+    v.handle(approvalRequested(22, { command: "echo ok \u202e&& ls", cwd: "/repo" }));
+    v.handle(ev({ type: "approval.requested", requestId: 23, approvalKind: "tool", details: { toolName: "Edit", summary: "Edit file: a.ts" }, request: { kind: "file-change", files: [{ path: "a.ts", change: "edit", edits: [{ oldText: "one", newText: "two", replaceAll: true }] }] } }));
+    v.handle(approvalRequested(25, { toolName: "Write", input: { file_path: "/repo/b.ts" } }, "tool"));
+    v.handle(approvalRequested(24, { command: "curl https://registry.example/pkg", cwd: "/repo", networkApprovalContext: { host: "registry.example", protocol: "https" } })); });
+  // After the host stopped someone from prompting (open the People panel), with a queued prompt someone else edited.
+  await capture("host-newcomers", (v) => { join(v); v.setNewcomersView(true); for (const m of firstTurn()) v.handle(m); v.handle(promptStarted(p2)); v.handle(turnStarted("t2"));
+    v.handle(promptQueued({ ...q1, editedBy: [{ participantId: prompterPerson.id, participantName: prompterPerson.name }] }, 1)); });
   await capture("unreachable", (v) => { v.start("join"); v.handle({ type: "room.error", message: unreachableMessage(publicRelayUrl) }); });
   await capture("error", (v) => { v.start("host"); v.fail("Claude Code is not signed in. Run claude /login, then host again."); });
 }));
