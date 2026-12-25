@@ -416,9 +416,9 @@ export function statusPaths(status: string): string[] {
   });
 }
 
-/** "a, b, c and 4 more": a list for a message, cut at `shown`. */
+/** "a, b, c and 4 more": a list of files for a message, cut at `shown`. A name with a control character is quoted, so it can't add a line to the message. */
 export function listForMessage(items: readonly string[], shown = 5, total = items.length): string {
-  const listed = items.slice(0, shown);
+  const listed = items.slice(0, shown).map((item) => /[\u0000-\u001f\u007f-\u009f]/.test(item) ? JSON.stringify(item) : item);
   const more = total - listed.length;
   if (more <= 0) return listed.length > 1 ? `${listed.slice(0, -1).join(", ")} and ${listed[listed.length - 1]}` : listed.join("");
   return `${listed.join(", ")} and ${more} more`;

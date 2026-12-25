@@ -1,6 +1,7 @@
 import chalk, { chalkStderr } from "chalk";
 import { approvalText, approvalView, canonicalRoomCode, planFeedbackText, promptAuthorText, describeAgentStatus, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "./markdown.js";
+import { writeTerminal } from "./terminal-output.js";
 import { sanitizeTerminalValue } from "./terminal-text.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 import { historyTruncatedNotice, promptLimitNotice, welcomeLimitNotice, workspaceActionSummary } from "@multicode/protocol/room-reducer";
@@ -33,9 +34,9 @@ const streamingAssistantItems = new Map<string, { turnId: string; text: string }
 function finishAssistantMessage(itemId: string, completedText?: string): void {
   const buffered = streamingAssistantItems.get(itemId);
   streamingAssistantItems.delete(itemId);
-  if (!buffered) process.stdout.write(`\n${chalk.green("●")} ${chalk.bold(activeAgentDisplayName)}\n`);
+  if (!buffered) writeTerminal(`\n${chalk.green("●")} ${chalk.bold(activeAgentDisplayName)}\n`);
   const rendered = renderTerminalMarkdown(completedText || buffered?.text || "", process.stdout.columns);
-  if (rendered) process.stdout.write(`${rendered}\n`);
+  if (rendered) writeTerminal(`${rendered}\n`);
 }
 
 /** The transient status last printed, so a repeated one prints once. */
@@ -56,20 +57,20 @@ function writeAgentEvent(event: AgentEvent): void {
     case "agent.reasoning.delta":
       if (!streamingReasoningItems.has(event.itemId)) {
         streamingReasoningItems.add(event.itemId);
-        process.stdout.write(`\n${chalk.cyan("◆")} ${chalk.bold("Thinking")}\n`);
+        writeTerminal(`\n${chalk.cyan("◆")} ${chalk.bold("Thinking")}\n`);
       }
-      process.stdout.write(chalk.dim(event.text));
+      writeTerminal(chalk.dim(event.text));
       break;
     case "agent.reasoning.completed":
       if (streamingReasoningItems.delete(event.itemId)) {
-        process.stdout.write("\n");
+        writeTerminal("\n");
       } else if (event.text) {
-        process.stdout.write(`\n${chalk.cyan("◆")} ${chalk.bold("Thinking")}\n${chalk.dim(event.text)}\n`);
+        writeTerminal(`\n${chalk.cyan("◆")} ${chalk.bold("Thinking")}\n${chalk.dim(event.text)}\n`);
       }
       break;
     case "agent.message.delta": {
       if (!streamingAssistantItems.has(event.itemId)) {
-        process.stdout.write(`\n${chalk.green("●")} ${chalk.bold(activeAgentDisplayName)}\n`);
+        writeTerminal(`\n${chalk.green("●")} ${chalk.bold(activeAgentDisplayName)}\n`);
       }
       const current = streamingAssistantItems.get(event.itemId);
       streamingAssistantItems.set(event.itemId, { turnId: event.turnId, text: `${current?.text ?? ""}${event.text}` });
@@ -79,7 +80,7 @@ function writeAgentEvent(event: AgentEvent): void {
       finishAssistantMessage(event.itemId, event.text);
       break;
     case "command.output":
-      process.stdout.write(event.text);
+      writeTerminal(event.text);
       break;
     case "plan.updated":
       if (!event.items.length) break;

@@ -17,7 +17,11 @@ import { err, out } from "./output.js";
 import { defaultRelayUrl } from "./room-common.js";
 import { defaultShareDirectory } from "./room/share-html.js";
 import { cleanupRoomWorkspace, exportRoom, listConversations, serveRelay } from "./session-commands.js";
+import { guardConsole } from "./terminal-output.js";
 import { sanitizeTerminalText } from "./terminal-text.js";
+
+// Before anything is printed: names and messages from a repository, an agent or another person never reach the terminal raw.
+guardConsole();
 
 // Before anything is spawned: on Windows, a program named without a path (git, gh, node, an agent) is otherwise looked
 // for first in the folder it runs in, which is the room's workspace or a mirror another person's host writes.

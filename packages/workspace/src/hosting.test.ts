@@ -12,6 +12,7 @@ describe("statusPaths", () => {
 describe("listForMessage", () => {
   it("joins a short list and counts the rest", () => {
     expect(listForMessage(["a"])).toBe("a");
+    expect(listForMessage(["a\n\u001b[2Jb", "c d"])).toBe("\"a\\n\\u001b[2Jb\" and c d");
     expect(listForMessage(["a", "b"])).toBe("a and b");
     expect(listForMessage(["a", "b", "c", "d", "e", "f", "g"])).toBe("a, b, c, d, e and 2 more");
   });
