@@ -112,31 +112,41 @@ export function runsRepositoryCode(command: string): boolean {
 /** The options with which these programs follow the links they find in a folder (BSD's `grep -S` too). */
 const followsLinks: Readonly<Record<string, RegExp>> = { grep: /^-[^-]*[RS]|^--der/, rg: /^-[^-]*L|^--follow/, ls: /^-[^-]*L|^--dereference/ };
 
+/** The parts of a path below its root; `.` and empty ones left out, and `..` kept. */
+const pathParts = (target: string): string[] => target.slice(path.parse(target).root.length).split(process.platform === "win32" ? /[\\/]/ : "/").filter((part) => part && part !== ".");
+
 /**
- * Where `target` leads once every link on the way is followed; the part that doesn't exist stays as written. Throws when
- * that can't be told, or when a link leads to another machine (isNetworkPath), which is not contacted to find out.
+ * Where `target`, a path from the folder `base`, leads once every link on the way is followed; the part that doesn't exist
+ * stays as written. A `..` goes up from where the link before it led, as when the system opens the path: `docs/../x` is elsewhere
+ * once `docs` is a link. Throws when that can't be told, or when a link leads to another machine (isNetworkPath), which is
+ * not contacted to find out.
  */
 function linkTarget(target: string, base: string): string {
   const { root: baseRoot } = path.parse(base);
+  /** The names to follow from the root of `from`; a rooted path without a drive is on `from`'s. */
+  const named = (from: string, name: string): string[] => {
+    const start = path.resolve(from, path.parse(name).root);
+    done = root = path.parse(start).root;
+    return [...pathParts(start), ...pathParts(name)];
+  };
   let links = 0;
-  let { root } = path.parse(target);
-  let done = root;
-  let left = target.slice(root.length).split(path.sep).filter(Boolean);
+  let root = "", done = "";
+  let left = named(base, target);
   for (let part = left.shift(); part !== undefined; part = left.shift()) {
     if (isNetworkPath(root) && root.toLowerCase() !== baseRoot.toLowerCase()) throw new Error("on another machine");
+    if (part === "..") { done = path.dirname(done); continue; }
     const next = path.join(done, part);
     let link: string | undefined;
     try { link = lstatSync(next).isSymbolicLink() ? readlinkSync(next) : undefined; }
     catch (error) {
-      if (["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "")) return path.join(next, ...left);
+      if (["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "")) return [next, ...left].join(path.sep);
       throw error;
     }
     if (link === undefined) { done = next; continue; }
     if ((links += 1) > 40) throw new Error("too many links");
-    const led = path.resolve(done, link);
-    ({ root } = path.parse(led));
-    left = [...led.slice(root.length).split(path.sep).filter(Boolean), ...left];
-    done = root;
+    // Windows takes `x/..` out of a link's own text without following `x`.
+    if (process.platform === "win32" && pathParts(link).some((part, index, parts) => part === ".." && index > 0 && parts[index - 1] !== "..")) throw new Error("unclear link");
+    left = [...(path.parse(link).root ? named(done, link) : pathParts(link)), ...left];
   }
   return done;
 }
@@ -149,16 +159,19 @@ function commandTargets(command: string, cwd: string): string[] | undefined {
   const names = (simpleCommands(command) ?? []).flatMap((words) => words.slice(1)).flatMap(({ text, redirection }) =>
     redirection ? [] : [text, ...(text.includes("=") ? [text.slice(text.indexOf("=") + 1)] : []), ...(/^-[^-]/.test(text) ? [text.slice(2)] : [])]);
   try {
-    return [cwd, ...new Set(names)].map((name, index) => {
-      if (index > 0 && process.platform === "win32" && name.startsWith("/")) {
+    const here = linkTarget(cwd, cwd);
+    return [here, ...[...new Set(names)].flatMap((name) => {
+      if (process.platform === "win32" && name.startsWith("/")) {
         // Git Bash writes D:\ as /d/; its other rooted paths are in its own install folder.
         if (!/^\/[A-Za-z](?:\/|$)/.test(name)) throw new Error("unknown root");
         name = name.replace(/^\/([A-Za-z])\/?/, "$1:/");
       }
       const target = path.resolve(cwd, name);
       if (isNetworkPath(target) && path.parse(target).root.toLowerCase() !== path.parse(cwd).root.toLowerCase()) throw new Error("on another machine");
-      return linkTarget(target, cwd);
-    });
+      const led = linkTarget(name, here);
+      // Windows itself takes `x/..` away before it opens a path, where Git Bash's programs follow `x` first.
+      return process.platform === "win32" && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(name) ? [led, linkTarget(target, here)] : [led];
+    })];
   } catch { return undefined; }
 }
 

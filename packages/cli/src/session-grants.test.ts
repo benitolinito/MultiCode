@@ -271,6 +271,30 @@ describe("SessionGrants", () => {
     expect(sessionGrantSubject(claudeBash(99, "cat loop", {}, cwd))).toBeUndefined();
   });
 
+  it("goes up from where a link leads, as the system does when it opens a path", async () => {
+    const base = realpathSync(mkdtempSync(path.join(tmpdir(), "multicode-grants-")));
+    const cwd = path.join(base, "ws");
+    for (const folder of [path.join(cwd, "docs"), path.join(cwd, "via"), path.join(base, "home", "sub")]) mkdirSync(folder, { recursive: true });
+    for (const file of [path.join(cwd, "config"), path.join(base, "home", "config"), path.join(base, "x")]) writeFileSync(file, "text\n");
+    symlinkSync(["via", "..", "config"].join(path.sep), path.join(cwd, "link"));
+    const { grants, ask } = harness();
+    let id = 0;
+    const allow = async (command: string) => { ask(claudeBash(id += 1, command, {}, cwd)); await grants.resolve(String(id), "accept", { name: "Ana" }, "session"); };
+    const asks = (command: string) => ask(claudeBash(id += 1, command, {}, cwd)) !== undefined;
+    // Windows reads such a link its own way, so there it can't be granted.
+    if (process.platform === "win32") expect(sessionGrantSubject(claudeBash(99, "cat link", {}, cwd))).toBeUndefined();
+    const commands = ["cat docs/../config", process.platform === "win32" ? "cat via/../config" : "cat link", "cat gone/../config", "cat ../x"];
+    for (const command of commands) await allow(command);
+    expect(commands.map(asks)).toEqual([false, false, false, false]);
+
+    for (const name of ["docs", "via", "gone"]) {
+      rmSync(path.join(cwd, name), { recursive: true, force: true });
+      symlinkSync(path.join(base, "home", "sub"), path.join(cwd, name), "dir");
+    }
+    expect(commands.map(asks)).toEqual([true, true, true, false]);
+    rmSync(base, { recursive: true, force: true });
+  });
+
   it.runIf(process.platform === "win32")("reads Git Bash's drive paths, and grants nothing on another machine or in Git Bash's own folders", () => {
     expect(sessionGrantSubject(claudeBash(1, "cat /d/x/a.txt", {}, "D:\\x"))?.targets).toContain("d:\\x\\a.txt");
     for (const command of ["cat //server.invalid/share/a", "cat /etc/hosts", "ls /"]) expect(sessionGrantSubject(claudeBash(1, command, {}, "D:\\x")), command).toBeUndefined();
