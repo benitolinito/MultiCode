@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { agentPermissionModes, isApprovalDecision, maxPlanFeedbackChars, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, type AgentInputAnswers, type PromptImage, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { agentPermissionModes, diffHeader, isApprovalDecision, maxPlanFeedbackChars, maxPromptImages, promptImageBudgetBytes, promptImageMediaTypes, type AgentInputAnswers, type PromptImage, type AgentPermissionMode, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, UsageReport } from "@multicode/protocol";
 import { ChatModel } from "./chat-model.js";
-import { renderChatMarkdown } from "./markdown.js";
+import { renderChatMarkdown, renderPlanMarkdown } from "./markdown.js";
 import { errorText, notify } from "./notify.js";
 import { renderWorkspaceDiff } from "./syntax-highlight.js";
 import type { ChatSnapshot, TimelineItem } from "./chat-snapshot.js";
@@ -17,7 +17,7 @@ import { iconMarkup } from "./webview/icons.js";
 export function approvalPatchSource(files: ApprovalFileView[] | undefined): string {
   return (files ?? []).flatMap((file) => {
     if (file.change !== "patch" || !file.diff) return [];
-    const header = `diff --git a/${file.path} b/${file.movePath ?? file.path}`;
+    const header = diffHeader(file.path, file.movePath ?? file.path);
     // Only an update is a unified diff: an added or deleted file's content may itself hold "@@ " lines.
     if (file.operation === "update" && /^@@ /m.test(file.diff)) return [`${header}\n${file.diff}`];
     const lines = file.diff.replace(/\n$/, "").split("\n"), count = lines.length;
@@ -64,6 +64,7 @@ export interface ChatActions {
   openPullRequest(): void | Promise<void>;
   setPromptLimit(): void | Promise<void>;
   setSpendLimit(): void | Promise<void>;
+  allowNewcomers(): void | Promise<void>;
   /** `participantIds`: one person's connections, from the People panel; none to pick from everyone. */
   handOff(participantIds?: string[]): void | Promise<void>;
   cancelHandoff(): void | Promise<void>;
@@ -84,6 +85,8 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   private billing: ChatSnapshot["billing"];
   /** A handoff this window is part of, as the extension tracks it (see `setHandoff`). */
   private handoff: Pick<ChatSnapshot, "handoffTo" | "handoffOffer"> = {};
+  /** The room this window hosts makes viewers of people it doesn't recognise. */
+  private newcomersView = false;
   /** A rewound prompt to put back in the message box once the room says the agent forgot its turn. */
   private pendingRefill: { turnId: string; text: string } | undefined;
   /** HTML rendered for the retained timeline, by item and part, with the source it came from. */
@@ -111,7 +114,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   /** `billing`: who pays for a hosted room's prompts, shown to the host. */
-  start(mode: "host" | "join", roomLabel?: string, billing?: ChatSnapshot["billing"]): void { this.billing = mode === "host" ? billing : undefined; this.handoff = {}; this.model.start(mode, roomLabel); this.publish(); }
+  start(mode: "host" | "join", roomLabel?: string, billing?: ChatSnapshot["billing"]): void { this.billing = mode === "host" ? billing : undefined; this.handoff = {}; this.newcomersView = false; this.model.start(mode, roomLabel); this.publish(); }
   ready(roomLabel: string): void { this.model.ready(roomLabel); this.publish(); }
   reconnecting(): void { this.model.reconnecting(); this.publish(); }
   stopping(): void { this.model.stopping(); this.publish(); }
@@ -119,6 +122,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
   stopped(message?: string, continuing = false): void { this.pendingRefill = undefined; this.handoff = {}; this.model.stopped(message, continuing); this.publish(); }
   continued(): void { this.model.continued(); this.publish(); }
   reset(): void { this.pendingRefill = undefined; this.handoff = {}; this.model.reset(); this.publish(); }
+  setNewcomersView(viewing: boolean): void { this.newcomersView = viewing; this.publish(); }
   /** The handoff under way from this host (`handoffTo`), or the offer made to this window (`handoffOffer`); `{}` when none. */
   setHandoff(handoff: Pick<ChatSnapshot, "handoffTo" | "handoffOffer">): void { this.handoff = handoff; this.publish(); }
   /** A line in the conversation from MultiCode itself, such as how a handoff went. */
@@ -216,8 +220,9 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "openPullRequest": await this.actions.openPullRequest(); break;
       case "setPromptLimit": await this.actions.setPromptLimit(); break;
       case "setSpendLimit": await this.actions.setSpendLimit(); break;
+      case "allowNewcomers": await this.actions.allowNewcomers(); break;
       case "handOff": {
-        const ids = Array.isArray(message.participantIds) ? message.participantIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).slice(0, 16) : [];
+        const ids = Array.isArray(message.participantIds) ? message.participantIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0) : [];
         await (ids.length ? this.actions.handOff(ids) : this.actions.handOff());
         break;
       }
@@ -281,7 +286,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         if (agentPermissionModes.includes(message.mode as AgentPermissionMode)) await this.actions.setAgentMode(message.mode as AgentPermissionMode);
         break;
       case "setRole": {
-        const ids = Array.isArray(message.participantIds) ? message.participantIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).slice(0, 16) : [];
+        const ids = Array.isArray(message.participantIds) ? message.participantIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0) : [];
         if (ids.length && (message.capability === "prompter" || message.capability === "reviewer") && typeof message.grant === "boolean") await this.actions.setRole(ids, message.capability, message.grant);
         break;
       }
@@ -320,6 +325,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     const renderedState: WebviewState = {
       ...state,
       ...(this.billing && state.mode === "host" ? { billing: { ...this.billing } } : {}),
+      ...(this.newcomersView && state.mode === "host" ? { newcomersView: true as const } : {}),
       ...(this.handoff.handoffTo && state.mode === "host" ? { handoffTo: this.handoff.handoffTo } : {}),
       ...(this.handoff.handoffOffer && state.mode === "join" ? { handoffOffer: { from: this.handoff.handoffOffer.from } } : {}),
       timeline: state.timeline.map((item) => {
@@ -327,7 +333,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
           return withHtml(item, "markdownHtml", `markdown:${item.id}`, item.text, renderChatMarkdown);
         }
         if (item.kind === "diff") return withHtml(item, "diffHtml", `diff:${item.id}`, item.text, (text) => renderWorkspaceDiff(text));
-        if (item.kind === "approval" && item.approval?.plan) return withHtml(item, "planHtml", `plan:${item.id}`, item.approval.plan, renderChatMarkdown);
+        if (item.kind === "approval" && item.approval?.plan) return withHtml(item, "planHtml", `plan:${item.id}`, item.approval.plan, renderPlanMarkdown);
         // A Codex patch an approval would apply, through the same renderer as the turn's diff; shown while it is open.
         const patches = item.kind === "approval" && item.status === "pending" ? approvalPatchSource(item.approval?.files) : "";
         if (patches) return withHtml(item, "diffHtml", `patch:${item.id}`, patches, (text) => renderWorkspaceDiff(text, Number.MAX_SAFE_INTEGER));

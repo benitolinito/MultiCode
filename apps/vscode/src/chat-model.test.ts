@@ -404,7 +404,7 @@ describe("ChatModel", () => {
     });
   });
 
-  it("does not report the CLI-to-extension connection handoff as leaving and rejoining", () => {
+  it("says that someone left and came back only when they did, by id and not by name", () => {
     const model = new ChatModel();
     model.start("host");
     model.handle(welcome());
@@ -413,30 +413,55 @@ describe("ChatModel", () => {
 
     model.handle({ type: "participant.joined", participant: firstConnection });
     model.handle({ type: "participant.left", participantId: firstConnection.id, name: firstConnection.name });
+    model.handle({ type: "participant.joined", participant: firstConnection });
+    const lines = () => model.snapshot().timeline.filter((item) => /benlin/.test(item.text)).map((item) => item.text);
+    expect(lines()).toEqual(["benlin joined"]);
+    // Whoever comes next under that name may be someone else.
+    model.handle({ type: "participant.left", participantId: firstConnection.id, name: firstConnection.name });
     model.handle({ type: "participant.joined", participant: liveConnection });
+    expect(lines()).toEqual(["benlin joined", "benlin left", "benlin joined"]);
 
     expect(model.snapshot().participants).toMatchObject([
       { name: "Ada", host: true, synced: true, self: true },
       { name: "benlin", host: false, synced: true },
     ]);
-    expect(model.snapshot().timeline.filter((item) => /benlin (joined|left)/.test(item.text))).toEqual([
-      expect.objectContaining({ kind: "system", text: "benlin joined" }),
-    ]);
   });
 
-  it("does not announce a transport leaving while the same participant has another connection", () => {
+  it("says who comes and goes under a name that is taken, but not the window the host hosts from", () => {
     const model = new ChatModel();
     model.handle(welcome());
-    const firstConnection = { ...participant, id: "ben-cli", name: "Benlin" };
-    const liveConnection = { ...participant, id: "ben-extension", name: "benlin" };
+    const firstConnection = { ...participant, id: "11111111-1", name: "Benlin" };
+    const liveConnection = { ...participant, id: "22222222-2", name: "ben\u200blin" };
+    const hostWindow = { ...participant, id: "33333333-3", name: "Ada", hostWindow: true as const };
 
     model.handle({ type: "participant.joined", participant: firstConnection });
     model.handle({ type: "participant.joined", participant: liveConnection });
     model.handle({ type: "participant.left", participantId: firstConnection.id, name: firstConnection.name });
 
-    expect(model.snapshot().timeline.filter((item) => /benlin|Benlin/.test(item.text))).toEqual([
-      expect.objectContaining({ kind: "system", text: "Benlin joined" }),
+    model.handle({ type: "participant.joined", participant: hostWindow });
+    model.handle({ type: "participant.left", participantId: hostWindow.id, name: hostWindow.name });
+
+    expect(model.snapshot().timeline.slice(-3).map((item) => item.text)).toEqual([
+      "Benlin joined",
+      "ben\u200blin (22222222) joined; someone here already has that name",
+      "Benlin (11111111) left",
     ]);
+  });
+
+  it("tells people of one name apart in the queue, the running prompt and the People panel, with who edited a prompt", () => {
+    const model = new ChatModel();
+    model.handle(welcome());
+    for (const id of ["11111111-1", "22222222-2"]) model.handle({ type: "participant.joined", participant: { ...participant, id, name: "Grace" } });
+    const prompt = { promptId: "p1", participantId: "22222222-2", participantName: "Grace", text: "Fix it", submittedAt: "2026-01-01T00:00:00.000Z", editedBy: [{ participantId: "11111111-1", participantName: "Grace" }] };
+    model.handle({ type: "prompt.queued", prompt, position: 1 });
+    const author = "Grace (22222222) (edited by Grace (11111111))";
+    expect(model.snapshot().queue).toMatchObject([{ name: "Grace", author }]);
+    model.handle({ type: "prompt.started", prompt });
+    expect(model.snapshot()).toMatchObject({ activePrompt: { name: "Grace", author } });
+    expect(model.snapshot().timeline.at(-1)).toMatchObject({ kind: "user", title: author, authorName: "Grace", authorId: "22222222-2" });
+    expect(model.snapshot().participants.flatMap((person) => person.shortId ?? [])).toEqual(["11111111", "22222222"]);
+    model.handle({ type: "agent.interrupt.requested", participantId: "11111111-1", name: "Grace" });
+    expect(model.snapshot().timeline.at(-1)?.text).toBe("Grace (11111111) stopped the turn");
   });
 
   it("tracks queued and active prompts without duplicating the transcript", () => {

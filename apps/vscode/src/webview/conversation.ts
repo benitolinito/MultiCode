@@ -185,7 +185,7 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
       return wrap;
     }
     const byline = node('div', 'byline');
-    byline.append(whoDisc(name), node('strong', '', name));
+    byline.append(whoDisc(item.authorName ?? name), node('strong', '', name));
     if (item.status === 'steered') {
       const steer = node('span', 'steered', 'Steered ' + agentName());
       steer.prepend(icon('steer'));
@@ -396,7 +396,7 @@ export function renderConversation() {
       const lastTimeline = timeline[timeline.length - 1];
       const streaming = lastTimeline?.kind === 'assistant' && lastTimeline.status !== 'completed';
       // The timeline already names the step that is running; this row speaks for the whole turn.
-      const label = streaming ? 'Writing' : state.activePrompt?.name ? 'Working on ' + state.activePrompt.name + '’s prompt' : 'Working';
+      const label = streaming ? 'Writing' : state.activePrompt?.name ? 'Working on ' + (state.activePrompt.author ?? state.activePrompt.name) + '’s prompt' : 'Working';
       statusRow = { label: label.endsWith('…') ? label : label + '…', status: agentStatus() };
     }
   }

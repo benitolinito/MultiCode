@@ -7,7 +7,7 @@ import { AgentSignIn, agentLoginFailure, type HostBilling } from "./agent-sign-i
 import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, CliTimeoutError, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
-import { askContinueConversation, askRoomToken, cancelHandoff, copyInvite, doctor, handOffRoom, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, saveTranscript, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
+import { allowNewcomers, askContinueConversation, askRoomToken, cancelHandoff, copyInvite, doctor, handOffRoom, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, saveTranscript, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
 import { filesNamed, parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
@@ -146,6 +146,7 @@ export class MultiCodeController implements vscode.Disposable {
       revokeGrants: () => { void vscode.commands.executeCommand("multicode.revokeSessionGrants"); },
       openChangedFile: (file) => this.openChangedFile(file),
       openWorkspaceFile: (reference) => this.openWorkspaceFile(reference),
+      allowNewcomers: () => allowNewcomers(this),
       handOff: (participantIds) => handOffRoom(this, participantIds),
       cancelHandoff: () => cancelHandoff(this),
       acceptHandoff: () => this.acceptHandoff(),
@@ -766,6 +767,8 @@ export class MultiCodeController implements vscode.Disposable {
       if (event.state !== "connected") this.chat.handle({ type: "room.error", message: event.state === "lost" ? "The relay closed the room, so participants can't reach it." : "Participants can't reach the room; reconnecting to the relay." });
     } else if (event.kind === "error") {
       state.failure = agentLoginFailure(this.agentProvider, event.message);
+    } else if (event.kind === "newcomers") {
+      this.chat.setNewcomersView(event.viewing);
     } else if (event.kind === "handoff") {
       this.hostHandoffStatus(event);
     } else if (event.kind === "resume-failed") {

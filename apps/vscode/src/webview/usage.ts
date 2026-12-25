@@ -72,7 +72,7 @@ function renderUsagePanel() {
   if (state.promptLimit) head.append(node('span', 'usage-limit', state.promptLimit + ' prompts per participant'));
   const rows = node('div', 'usage-rows');
   if (!people.length) rows.append(node('div', 'mention-empty', 'No prompts have run in this room yet.'));
-  for (const person of people) rows.append(usageRow('usage-row', person.name + (person.self ? ' (you)' : ''), person.usage));
+  for (const person of people) rows.append(usageRow('usage-row', person.name + (person.self ? ' (you)' : person.shortId ? ' (' + person.shortId + ')' : ''), person.usage));
   if (state.contextSummary) rows.append(usageRow('usage-row total', 'Context', state.contextSummary));
   if (state.usageSummary && people.length > 1) rows.append(usageRow('usage-row total', 'Room', state.usageSummary));
   if (state.spendLimit) rows.append(usageRow('usage-row total', 'Spending cap', state.spendLimit));

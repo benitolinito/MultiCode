@@ -53,7 +53,7 @@ const actions: ChatActions = {
   openOutput: () => undefined,
   reviewChanges: () => undefined,
   openChangedFile: () => undefined,
-  openWorkspaceFile: () => undefined, openPullRequest: () => undefined, setPromptLimit: () => undefined, setSpendLimit: () => undefined, handOff: () => undefined, cancelHandoff: () => undefined, acceptHandoff: () => undefined, declineHandoff: () => undefined,
+  openWorkspaceFile: () => undefined, openPullRequest: () => undefined, setPromptLimit: () => undefined, setSpendLimit: () => undefined, allowNewcomers: () => undefined, handOff: () => undefined, cancelHandoff: () => undefined, acceptHandoff: () => undefined, declineHandoff: () => undefined,
 };
 
 describe("MultiCodeChatView", () => {
@@ -315,6 +315,8 @@ describe("MultiCodeChatView", () => {
       { path: "x.ts", change: "create", content: "c" },
     ])).toBe("diff --git a/gone.ts b/gone.ts\n@@ -1,2 +0,0 @@\n-a\n-b");
     expect(approvalPatchSource(undefined)).toBe("");
+    // A name can't end the header line and start another file's.
+    expect(approvalPatchSource([{ path: 'a\ndiff --git a/ok b/ok', change: "patch", operation: "delete", diff: "x" }]).split("\n")[0]).toBe('diff --git "a/a\\012diff --git a/ok b/ok" "b/a\\012diff --git a/ok b/ok"');
     // A new file whose content looks like a hunk is still shown as added lines.
     expect(approvalPatchSource([{ path: "fix.patch", change: "patch", operation: "add", diff: "@@ -1 +1 @@\n-a" }])).toBe("diff --git a/fix.patch b/fix.patch\n@@ -0,0 +1,2 @@\n+@@ -1 +1 @@\n+-a");
   });

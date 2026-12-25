@@ -63,6 +63,7 @@ export type WebviewMessage =
   | { type: "setPromptLimit" }
   | { type: "setSpendLimit" }
   /** Host: hand the room to one of these connections (one person's), or pick whom when there are none. */
+  | { type: "allowNewcomers" }
   | { type: "handOff"; participantIds?: string[] | undefined }
   | { type: "cancelHandoff" }
   | { type: "acceptHandoff" }

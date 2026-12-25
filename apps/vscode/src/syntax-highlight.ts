@@ -12,7 +12,7 @@ const languageKeywords: Record<string, Set<string>> = {
 const constants = new Set(["false", "null", "none", "true", "undefined", "False", "None", "True"]);
 const commentLanguages = new Set(["python", "shell", "yaml", "toml", "ruby"]);
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
     "<": "&lt;",

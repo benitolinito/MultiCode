@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
-import { describeSpend, describeUsage, extractInvite, parseInvite, parseSpendLimit, promptCount, publicRelayUrl, pullRequestPreviewDetail, shortParticipantId, usageTotals } from "@multicode/protocol";
+import { describeSpend, describeUsage, extractInvite, nameLook, parseInvite, parseSpendLimit, promptCount, publicRelayUrl, pullRequestPreviewDetail, shortParticipantId, usageTotals } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multicode/protocol";
 import { agentExecutable, type CliCommand } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
@@ -448,10 +448,10 @@ function hereSince(joinedAt: string | undefined): string {
 /** The people to hand the room to, for the picker: one entry per connection, those under one name told apart. */
 export function handoffTargetItems(candidates: readonly HandoffCandidate[]): Array<vscode.QuickPickItem & { candidate: HandoffCandidate }> {
   const count = new Map<string, number>();
-  for (const { name } of candidates) count.set(name.toLocaleLowerCase(), (count.get(name.toLocaleLowerCase()) ?? 0) + 1);
+  for (const { name } of candidates) count.set(nameLook(name), (count.get(nameLook(name)) ?? 0) + 1);
   const seen = new Map<string, number>();
   return candidates.map((candidate) => {
-    const key = candidate.name.toLocaleLowerCase(), many = (count.get(key) ?? 0) > 1, index = (seen.get(key) ?? 0) + 1;
+    const key = nameLook(candidate.name), many = (count.get(key) ?? 0) > 1, index = (seen.get(key) ?? 0) + 1;
     seen.set(key, index);
     // A name is the person's own text: $(name) in it must not render as an icon.
     const label = candidate.name.replaceAll("$(", "$\u200b(");
@@ -554,7 +554,7 @@ async function resumeQueue(c: MultiCodeController): Promise<void> {
 }
 
 /** Let newcomers prompt again after the host took someone's prompter role away. */
-async function allowNewcomers(c: MultiCodeController): Promise<void> {
+export async function allowNewcomers(c: MultiCodeController): Promise<void> {
   const result = report(await c.actions.allowNewcomers());
   if (result) void notify.info(result.allowed ? "Newcomers can prompt again. Whoever you stopped from prompting still can't, but could rejoin as someone new." : "Newcomers can already prompt.");
 }

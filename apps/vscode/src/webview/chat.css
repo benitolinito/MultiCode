@@ -141,6 +141,8 @@ footer { grid-row: 5; }
 .person-roles input { margin: 0; accent-color: var(--focus); }
 .person-roles button.person-handoff { min-height: 20px; margin-left: auto; padding: 0 6px; font-size: var(--text-small); }
 .people-foot { margin-top: 6px; color: var(--muted); font-size: var(--text-label); }
+.people-newcomers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.people-newcomers button { min-height: 20px; margin-left: auto; padding: 0 6px; font-size: var(--text-small); }
 .tools { display: flex; align-items: center; gap: 4px; }
 #copy { width: auto; min-height: 26px; padding: 2px 9px; gap: 5px; color: var(--fg); background: var(--fill-control); border: 1px solid var(--hc); border-radius: 6px; font-size: var(--text-small); font-weight: 500; }
 #copy:hover { background: var(--fill-hover); }
@@ -251,6 +253,8 @@ details.thought[open] > summary .chev { transform: rotate(90deg); }
 .markdown blockquote { margin: 8px 0; padding: 0 0 0 10px; border-left: 2px solid var(--vscode-textBlockQuote-border, var(--line)); color: var(--muted); }
 .markdown code { padding: 1px 4px; border-radius: 4px; color: var(--vscode-textPreformat-foreground); background: var(--fill-control); font: var(--text-small)/1.4 var(--mono); }
 .markdown pre { margin: 8px 0 10px; padding: 9px 11px; max-height: 320px; overflow: auto; border: 1px solid var(--hc); border-radius: 8px; background: var(--well); }
+.markdown .fence-info { margin: 8px 0 -4px; color: var(--muted); font: var(--text-small)/1.4 var(--mono); }
+.markdown .plan-source { white-space: pre-wrap; font: var(--text-small)/1.5 var(--mono); }
 .markdown pre code { padding: 0; background: transparent; white-space: pre; color: var(--vscode-editor-foreground, var(--fg)); }
 .markdown a { color: var(--vscode-textLink-foreground); text-decoration: none; }
 .markdown a code { color: inherit; }

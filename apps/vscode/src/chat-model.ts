@@ -1,12 +1,12 @@
 import { approvalOutcome, approvalText, decisionDigest, type DecisionRequest, sessionGrantText, describeSpend, describeUsage, formatCost, formatTokens, hostFeature, projectCommandsOf, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
-import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, newestText, participantGroups, planView, promptAllowance, promptLimitNotice, reduceRoom, sameParticipantName, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
+import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, joinedUnderSameName, newestText, participantGroups, participantLabel, planView, promptAllowance, promptAuthorText, promptLimitNotice, reduceRoom, shortParticipantId, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
 
 // The snapshot types live in chat-snapshot.ts so the webview type program does not compile this file.
 export type { ChatSnapshot } from "./chat-snapshot.js";
 
-type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "changes" | "input" | "images" | "digest" | "replaced">>;
+type TimelineMetadata = Partial<Pick<TimelineItem, "timestamp" | "startedAt" | "finishedAt" | "turnId" | "command" | "durationMs" | "headline" | "authorId" | "authorName" | "changes" | "input" | "images" | "digest" | "replaced">>;
 
 const maxTimelineItems = 300;
 /** The most characters the timeline holds in all, with what its approvals, questions and change lists carry. Every message sends the whole timeline to the panel. */
@@ -17,12 +17,20 @@ const maxThoughts = 2_000, maxThoughtChars = 1_000_000;
 const trimmedMarkerId = "timeline-trimmed";
 const startingLine = { host: "Starting a shared agent room…", join: "Joining the shared agent room…" } as const;
 
-function promptView(prompt: QueuedPrompt, selfId?: string) {
+/** Who wrote a prompt, as text shows them: told apart from anyone of the same name, and with who edited it. */
+const authorText = (room: RoomView, prompt: QueuedPrompt): string => promptAuthorText(prompt, (person) => participantLabel(room, person));
+
+/** The id of the line that says someone left, up to its time. */
+const leftPrefix = (participantId: string): string => `left:${participantId}:`;
+
+function promptView(room: RoomView, prompt: QueuedPrompt) {
+  const author = authorText(room, prompt);
   return {
     id: prompt.promptId,
     name: prompt.participantName,
+    ...(author !== prompt.participantName ? { author } : {}),
     text: prompt.text,
-    owned: Boolean(selfId && prompt.participantId === selfId),
+    owned: Boolean(room.selfId && prompt.participantId === room.selfId),
     ...(prompt.model ? { model: prompt.model } : {}),
     ...(prompt.effort ? { effort: prompt.effort } : {}),
   };
@@ -147,7 +155,7 @@ export class ChatModel {
       case "joined": this.replaceStartingLine(`Connected to room ${fact.roomCode}`, at); break;
       case "historyTruncated": this.add("system", historyTruncatedNotice, undefined, at); break;
       case "promptLimit": this.add("system", fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit), undefined, at); break;
-      case "participantLeft": if (fact.lastConnection) this.add("system", `${fact.name} left`, undefined, at); break;
+      case "participantLeft": if (!this.hostWindow(fact.participantId)) this.upsert(at, `${leftPrefix(fact.participantId)}${at}`, "system", `${fact.label} left`); break;
       case "replaySettled":
         // What the host said is running wins over a replayed turn that looks unfinished.
         if (fact.activePrompt) this.addPrompt(fact.activePrompt, at);
@@ -155,8 +163,9 @@ export class ChatModel {
         if (message.type === "room.welcome" && message.latestDiff) this.handleWorkspaceDiff(at, message.latestDiff, diffTurnId(this.room, message.latestDiff.revision));
         break;
       case "participantJoined":
-        // One person on two connections (the CLI handing over to the extension) is not news.
-        if (fact.firstConnection && !this.removeTrailingLeftMessage(fact.participant.name)) this.add("system", `${fact.participant.name} joined`, undefined, at);
+        // Neither the window the host hosts from nor someone who was away for a moment is news; someone under a name
+        // that is here already is.
+        if (!fact.participant.hostWindow && !this.removeTrailingLeftMessage(fact.participant.id)) this.add("system", `${fact.label} joined${fact.firstConnection ? "" : joinedUnderSameName}`, undefined, at);
         break;
       case "agentConfigChanged":
         // The snapshot's agentConfig carries the policy statement and its warnings as a lasting notice; a new warning is also said once.
@@ -169,7 +178,7 @@ export class ChatModel {
         if (prompt?.kind === "user" && !prompt.turnId && prompt.status !== "steered") prompt.turnId = fact.turnId;
         break;
       }
-      case "interruptRequested": this.add("system", `${fact.name} stopped the turn`, undefined, at); break;
+      case "interruptRequested": this.add("system", `${fact.label} stopped the turn`, undefined, at); break;
       // The turn's streams and tools were settled just before; its thinking is over.
       case "turnEnded": this.agentStatus = undefined; this.renderReasoning(at, fact.turnId, true); break;
       // An agent that dies mid-turn never completes it; the host drops the prompt (as the room view does).
@@ -314,13 +323,13 @@ export class ChatModel {
       ...(this.mode ? { mode: this.mode } : {}),
       ...(room.roomId ? { roomId: room.roomId } : {}),
       ...(this.roomLabel ? { roomLabel: this.roomLabel } : {}),
-      participants: participantGroups(room).map(({ usage, ...group }) => ({ ...group, ...(usage ? { usage: describeUsage(usage, group.host ? null : room.promptLimit) } : {}) })),
+      participants: participantGroups(room).map(({ usage, ...group }) => ({ ...group, ...this.shortId(group), ...(usage ? { usage: describeUsage(usage, group.host ? null : room.promptLimit) } : {}) })),
       ...(totals.prompts ? { usageSummary: describeUsage(totals) } : {}),
       ...(room.promptLimit ? { promptLimit: room.promptLimit } : {}),
       ...(room.spendLimitUsd ? { spendLimit: describeSpend(totals.costUsd ?? 0, room.spendLimitUsd) } : {}),
       ...(usageBadge ? { usageBadge } : {}),
-      queue: room.queue.map((prompt) => promptView(prompt, room.selfId)),
-      ...(room.activePrompt ? { activePrompt: promptView(room.activePrompt, room.selfId) } : {}),
+      queue: room.queue.map((prompt) => promptView(room, prompt)),
+      ...(room.activePrompt ? { activePrompt: promptView(room, room.activePrompt) } : {}),
       ...(room.agentConfig ? { agentConfig: this.cloneAgentConfig(room.agentConfig) } : {}),
       ...(projectCommandsOf(room.agentConfig).length ? { projectCommands: projectCommandsOf(room.agentConfig) } : {}),
       activeTurnIds: activeTurnIds(room),
@@ -377,10 +386,18 @@ export class ChatModel {
     this.add("error", message, undefined, at);
   }
 
-  private removeTrailingLeftMessage(name: string): boolean {
-    const last = this.timeline.at(-1);
-    const suffix = " left";
-    if (last?.kind !== "system" || !last.text.endsWith(suffix) || !sameParticipantName(last.text.slice(0, -suffix.length), name)) return false;
+  /** The start of someone's id, when their name needs it: see participantLabel. */
+  private shortId({ name, host, ids: [id = ""] }: { name: string; host: boolean; ids: string[] }): { shortId?: string } {
+    return !host && participantLabel(this.room, { id, name }) !== name ? { shortId: shortParticipantId(id) } : {};
+  }
+
+  private hostWindow(participantId: string): boolean {
+    return this.room.participants.some((participant) => participant.id === participantId && participant.hostWindow);
+  }
+
+  /** Whether the last line says that this person left; it goes, as they are back. By id: anyone can come under their name. */
+  private removeTrailingLeftMessage(participantId: string): boolean {
+    if (!this.timeline.at(-1)?.id.startsWith(leftPrefix(participantId))) return false;
     this.timeline.pop();
     return true;
   }
@@ -454,8 +471,8 @@ export class ChatModel {
   }
 
   private addPrompt(prompt: QueuedPrompt, at: number, steered = false): void {
-    const id = `prompt:${prompt.promptId}`;
-    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, prompt.participantName, steered ? "steered" : undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId, ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
+    const id = `prompt:${prompt.promptId}`, author = authorText(this.room, prompt);
+    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, author, steered ? "steered" : undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId, ...(author !== prompt.participantName ? { authorName: prompt.participantName } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
   }
 
   /** When the turn started, while the room (as the message being applied found it) has it running. */

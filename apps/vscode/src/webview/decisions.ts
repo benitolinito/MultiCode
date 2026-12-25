@@ -63,18 +63,22 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   const approval: Partial<ApprovalView> = item.approval || {};
   const pending = item.status === 'pending';
   const command = approval.command || '', isPlan = approval.isPlan === true;
+  // Network access or input to a running command, beside its command: only the heading says that allowing it does that.
+  const asked = command && approval.heading && approval.heading !== runHeading ? approval.heading : '';
   // Permission and execution are independent. Keep a receipt even if the
   // approved command never ran or returned an error.
   if (command && !isPlan && item.status === 'approved') {
     const receipt = node('details', 'receipt');
     const summary = node('summary');
     summary.append(icon('shield'), node('span', 'decision-state approved', allowedLabel(item)), chevron());
-    receipt.append(summary, commandBlock(command));
+    receipt.append(summary);
+    if (asked) receipt.append(node('div', 'decision-meta', asked));
+    receipt.append(commandBlock(command));
     // The extra access allowing granted along with the command (Codex's permissions for that run), so the record still shows it.
     if (approval.permissions?.length) receipt.append(permissionList(approval.permissions));
     return receipt;
   }
-  const title = pending && approval.heading ? approval.heading : isPlan ? 'Plan' : command ? 'Command' : (approval.title || (agentName() + ' wants to continue'));
+  const title = pending && approval.heading ? approval.heading : isPlan ? 'Plan' : command ? asked || 'Command' : (approval.title || (agentName() + ' wants to continue'));
   const { wrap, body } = decisionShell(item, isPlan ? 'plan' : command ? 'terminal' : 'shield', title, pending);
   if (item.status !== 'pending' && item.status !== 'resolving') changeDrafts.delete(item.id);
   // A plan sent back: what was asked for, as the agent got it, so the room reads why it is planning again.
@@ -102,17 +106,13 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   // The request's text when nothing above describes it; never under a plan, whose body says it all (an older host's
   // plan has no title, and its text is only the request's kind, such as claude.tool.ExitPlanMode).
   if (!command && !approval.summary && !approval.title && !approval.reason && !(isPlan && item.planHtml) && pending) body.append(node('div', 'decision-reason', item.text));
-  // approvalView spelled out characters that would draw as nothing or reorder the text; allowing takes two clicks, as for a cut request.
-  if (approval.hiddenCharacters === true && pending) body.append(node('div', 'decision-truncated', 'This request contains invisible, control or direction-changing characters: shown as <U+…>, except some in file contents and plans.'));
-  // The host cut part of the request to send it (approvalView reads the flag and size from the event). Above the files.
-  if (approval.truncated === true && pending) {
-    const omitted = approval.omittedBytes;
-    const size = typeof omitted === 'number' && omitted > 0 ? ' (≈' + Math.max(1, Math.round(omitted / 1024)) + ' KB)' : '';
-    body.append(node('div', 'decision-truncated', 'Part of this request' + size + " was too large to show. You haven't seen all of it."));
-  }
-  if (pending && approval.files?.length) body.append(renderFiles(approval.files, item.diffHtml));
-  // Cut, holding hidden characters, or changed under them: the user hasn't plainly seen what they'd allow, so allowing takes two clicks.
-  const twoStep = approval.truncated === true || approval.hiddenCharacters === true || item.replaced === true;
+  // What approvalView says a reviewer can't plainly see: a part the host left out, hidden characters. Above the files.
+  const cautions = approval.cautions ?? [];
+  if (pending) for (const caution of cautions) body.append(node('div', 'decision-truncated', caution));
+  const wholeFiles = wholeFilesOf(item);
+  /** Offers "Allow" again, once a long file is shown whole. */
+  let offerAccept = () => {};
+  if (pending && approval.files?.length) body.append(renderFiles(approval.files, item.diffHtml, wholeFiles, () => offerAccept()));
   if (pending && state.canApprove && item.approval) {
     const requestId = item.approval.requestId;
     const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel', scope?: 'session') => {
@@ -125,14 +125,17 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     const actions = node('div', 'decision-actions');
     const cancel = decide('ghost', label('cancel', 'Stop turn'), 'cancel');
     cancel.title = 'Deny and end this turn';
-    // Why allowing takes two clicks: part of the request is missing, or it only holds hidden characters (shown escaped).
-    const despite = approval.truncated === true ? ' without seeing all…' : approval.hiddenCharacters === true ? ' despite hidden characters…' : ' the changed request…';
-    const choices = [twoStep ? confirmTwice(requestId, '', 'Allow' + despite, 'Click again to allow', true) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept')];
+    // The user hasn't plainly seen what they'd allow: part of it is missing, or still folded away under "Show all", or it
+    // holds hidden characters, or it changed under them. Allowing then takes two clicks.
+    const despite = () => approval.incomplete === true || (approval.files ?? []).some((file, index) => isLong(file) && !wholeFiles.has(index)) ? ' without seeing all…'
+      : cautions.length ? ' despite hidden characters…' : item.replaced === true ? ' the changed request…' : '';
+    const accept = () => despite() ? confirmTwice(requestId, '', 'Allow' + despite(), 'Click again to allow', true) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept');
+    const choices = [accept()];
     // The host offers this exact command for the rest of the session; the description says what that covers. A grant
     // goes on allowing it without asking anyone, so it always takes two clicks.
     const session = approval.sessionOption;
     if (session) {
-      const button = confirmTwice(requestId, 'secondary', 'Allow for session' + (twoStep ? despite : '…'), 'Click again to allow for the session', twoStep, 'session');
+      const button = confirmTwice(requestId, 'secondary', 'Allow for session' + (despite() || '…'), 'Click again to allow for the session', Boolean(despite()), 'session');
       button.title = (session.description ? session.description + '. ' : '') + 'It trusts whatever the command does each time it runs.';
       choices.push(button);
     }
@@ -148,7 +151,9 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     }
     // Numbered like Claude Code's permission prompt: 1, 2, 3 answer it from the keyboard (see answerByKey). A two-click
     // choice still takes two presses.
-    choices.forEach((button, index) => { button.dataset.key = String(index + 1); button.setAttribute('aria-keyshortcuts', String(index + 1)); });
+    const number = (button: HTMLButtonElement, key: string) => { button.dataset.key = key; button.setAttribute('aria-keyshortcuts', key); };
+    choices.forEach((button, index) => number(button, String(index + 1)));
+    offerAccept = () => { const button = accept(); number(button, '1'); actions.querySelector('[data-key="1"]')?.replaceWith(button); };
     // The choices stack as rows (their numbers are the keys); Stop turn sits quietly under them, at the right.
     actions.classList.add('numbered');
     const hints = node('div', 'decision-hints');
@@ -246,8 +251,19 @@ function commandBlock(text: string, extraClass?: 'decision-arguments') {
   return pre;
 }
 
+/** The heading of a command that is only run: approval-view.ts's (the webview imports no protocol values). */
+const runHeading = 'Run this command?';
 /** Lines of a new or overwritten file shown before "Show all". */
 const collapsedFileLines = 40;
+const isLong = (file: ApprovalFileView) => (file.change === 'create' || file.change === 'overwrite') && file.content.split('\n').length > collapsedFileLines;
+/** The long files someone opened with "Show all", by place in the request, for the request each card shows. */
+const openedFiles = new Map<string, { digest: string | undefined; files: Set<number> }>();
+function wholeFilesOf(item: WebviewTimelineItem): Set<number> {
+  if (item.status !== 'pending' && item.status !== 'resolving') { openedFiles.delete(item.id); return new Set(); }
+  let opened = openedFiles.get(item.id);
+  if (!opened || opened.digest !== item.digest) openedFiles.set(item.id, opened = { digest: item.digest, files: new Set() });
+  return opened.files;
+}
 const fileVerbs: Record<string, string> = { create: 'Create', overwrite: 'Overwrite', edit: 'Edit', 'notebook-cell': 'Edit notebook', add: 'Create', delete: 'Delete', update: 'Edit' };
 
 /** One diff row in the turn diff's styling, without line numbers (an edit's position isn't known). */
@@ -258,12 +274,12 @@ function diffRow(kind: 'add' | 'delete', text: string) {
 }
 
 /**
- * What the approval would write: content (collapsed past 40 lines), an edit's old and new text, a notebook cell, and
+ * What the approval would write: content (collapsed past 40 lines, until it is in `whole`), an edit's old and new text, a notebook cell, and
  * Codex patches (pre-rendered by the extension into `diffHtml`). A change this version doesn't know shows its path only.
  */
-function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined) {
+function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined, whole: Set<number>, shown: () => void) {
   const list = node('div', 'decision-files');
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     const entry = node('div', 'decision-file');
     const verb = fileVerbs[file.change === 'patch' ? file.operation : file.change] || 'Change';
     const heading = node('div', 'decision-meta decision-file-path decision-logical', verb + ': ' + file.path + (file.change === 'patch' && file.movePath ? ' → ' + file.movePath : ''));
@@ -271,11 +287,11 @@ function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined) {
     entry.append(heading);
     if (file.change === 'create' || file.change === 'overwrite') {
       const lines = file.content.split('\n');
-      const pre = node('pre', 'decision-command decision-file-content', lines.slice(0, collapsedFileLines).join('\n'));
+      const pre = node('pre', 'decision-command decision-file-content', isLong(file) && !whole.has(index) ? lines.slice(0, collapsedFileLines).join('\n') : file.content);
       entry.append(pre);
-      if (lines.length > collapsedFileLines) {
+      if (isLong(file) && !whole.has(index)) {
         const more = node('button', 'ghost decision-show-all', 'Show all ' + lines.length + ' lines');
-        more.addEventListener('click', () => { pre.textContent = file.content; more.remove(); });
+        more.addEventListener('click', () => { pre.textContent = file.content; more.remove(); whole.add(index); shown(); });
         entry.append(more);
       }
     } else if (file.change === 'edit') {

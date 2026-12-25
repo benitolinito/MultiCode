@@ -202,7 +202,7 @@ function spyActions(overrides: Partial<ChatActions> = {}): Spied<ChatActions> {
     reviewChanges: () => undefined,
     openPullRequest: () => undefined,
     setPromptLimit: () => undefined,
-    setSpendLimit: () => undefined,
+    setSpendLimit: () => undefined, allowNewcomers: () => undefined,
     handOff: () => undefined,
     cancelHandoff: () => undefined,
     acceptHandoff: () => undefined,
@@ -577,7 +577,7 @@ describe("connected room", () => {
     const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson, { ...prompterPerson, id: "impostor", name: prompterPerson.name.toUpperCase() }] } });
     await click(byId("people"));
     const rows = $$(".person", byId("peoplePanel")).filter((row) => /grace/i.test(text($(".person-name", row))));
-    expect(rows.map((row) => text($(".person-detail", row)))).toEqual([expect.stringContaining("connection 1 of 2"), expect.stringContaining("connection 2 of 2")]);
+    expect(rows.map((row) => text($(".person-detail", row)))).toEqual([expect.stringMatching(/connection 1 of 2 · id \w+/), expect.stringMatching(/connection 2 of 2 · id \w+/)]);
     expect(text(byId("peoplePanel"))).toContain("Anyone can join under any name");
     const review = $$<HTMLInputElement>("input", rows[0]!)[1]!;
     review.checked = true;
@@ -585,6 +585,20 @@ describe("connected room", () => {
     await settle();
     expect(m.actions.setRole).toHaveBeenCalledTimes(1);
     expect(vi.mocked(m.actions.setRole).mock.calls[0]?.[0]).toHaveLength(1);
+  });
+
+  it("tells the host that newcomers only watch, with the way back, and nobody else", async () => {
+    const m = await mountRoom({ welcome: { participants: [hostPerson, prompterPerson] } });
+    await click(byId("people"));
+    expect($$(".people-newcomers", byId("peoplePanel"))).toHaveLength(0);
+    m.view.setNewcomersView(true);
+    await settle();
+    expect(text($(".people-newcomers", byId("peoplePanel")))).toContain("Newcomers start as viewers");
+    await click(buttonByText("Let newcomers prompt", byId("peoplePanel")));
+    expect(m.actions.allowNewcomers).toHaveBeenCalledOnce();
+    m.view.setNewcomersView(false);
+    await settle();
+    expect($$(".people-newcomers", byId("peoplePanel"))).toHaveLength(0);
   });
 
   it("puts a role checkbox back when the change fails", async () => {

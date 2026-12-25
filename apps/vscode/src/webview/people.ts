@@ -14,7 +14,7 @@ export const resetPeopleSignature = () => { peopleSignature = ''; };
 export function renderPeople() {
   // A sidebar dragged nearly shut has room for one disc: how many people are here.
   const cap = window.innerWidth <= 260 ? 0 : window.innerWidth <= 370 ? 2 : 4;
-  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName, state.agentConfig?.mcpServers, state.projectCommands, state.handoffTo]);
+  const signature = renderSignature([state.connection, state.mode, state.participants, cap, state.usageSummary, state.agentConfig?.policy, state.agentConfig?.displayName, state.agentConfig?.mcpServers, state.projectCommands, state.handoffTo, state.newcomersView]);
   if (signature === peopleSignature) return;
   peopleSignature = signature;
   elements.people.replaceChildren();
@@ -29,7 +29,7 @@ export function renderPeople() {
   const hidden = state.participants.slice(visible.length);
   if (hidden.length) elements.people.append(node('span', 'who more', (visible.length ? '+' : '') + hidden.length));
   const count = state.participants.length;
-  const label = plural(count, 'person', 'people') + ' in this room: ' + state.participants.map(person => person.name + (person.host ? ' (host)' : '')).join(', ');
+  const label = plural(count, 'person', 'people') + ' in this room: ' + state.participants.map(person => person.name + (person.host ? ' (host)' : person.shortId ? ' (' + person.shortId + ')' : '')).join(', ');
   elements.people.setAttribute('aria-label', label + '. Show people' + (state.mode === 'host' ? ' and roles' : ''));
   elements.people.title = label + (state.usageSummary ? '\nThis room: ' + state.usageSummary : '');
   if (!count) closePeople();
@@ -42,8 +42,11 @@ function roleSummary(person: WebviewState['participants'][number]) {
   if (person.canReview) return person.canPrompt ? 'Can prompt and review' : 'Can review';
   return person.canPrompt ? 'Can prompt' : 'Watching';
 }
-/** "connection 2 of 2", when several people, or one person's windows, are here under one name: a role goes to one of them. */
-const connectionText = (person: WebviewState['participants'][number]) => person.connection ? 'connection ' + person.connection.index + ' of ' + person.connection.count : '';
+/**
+ * "connection 2 of 2 · id 3f9c21aa", when several people, or one person's windows, are here under one name: a role goes
+ * to one of them. The id is the one their prompts and the room's lines show after the name.
+ */
+const connectionText = (person: WebviewState['participants'][number]) => [person.connection ? 'connection ' + person.connection.index + ' of ' + person.connection.count : '', person.shortId ? 'id ' + person.shortId : ''].filter(Boolean).join(' · ');
 function renderPeoplePanel() {
   const isHost = state.mode === 'host' && state.connection === 'connected';
   const head = node('div', 'people-head');
@@ -87,7 +90,16 @@ function renderPeoplePanel() {
     rows.push(row);
   }
   const foot = node('div', 'people-foot', isHost ? 'Changes apply right away. Everyone can watch.' + (state.participants.some(person => person.connection) ? ' Anyone can join under any name: check who is who before you change a role.' : '') : 'The host decides who can prompt and review.');
-  elements.peoplePanel.replaceChildren(head, ...rows, foot, ...policySection());
+  elements.peoplePanel.replaceChildren(head, ...rows, foot, ...(isHost && state.newcomersView ? [newcomersNote()] : []), ...policySection());
+}
+/** That people the room doesn't recognise only watch at first, and the way back to letting them prompt. */
+function newcomersNote() {
+  const note = node('div', 'people-foot people-newcomers');
+  const allow = node('button', 'ghost', 'Let newcomers prompt');
+  allow.title = 'Whoever you stopped from prompting still can’t, but could rejoin as someone new';
+  allow.addEventListener('click', () => post('allowNewcomers'));
+  note.append(node('span', '', 'Newcomers start as viewers, since you stopped someone from prompting.'), allow);
+  return note;
 }
 // What the agent may do without approval, as the host states it. Hosts that predate the statement send
 // none, and then nothing is claimed.

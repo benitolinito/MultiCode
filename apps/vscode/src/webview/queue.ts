@@ -46,13 +46,14 @@ export function renderQueue() {
     entry.setAttribute('role', 'listitem');
     enterOnce(entry, seenQueueItems, item.id);
     const row = node('div', 'queue-row');
-    const text = node('span', 'queue-text', item.text);
+    const text = node('span', 'queue-text', item.text), by = item.author ?? item.name;
     const settings = [item.model, item.effort ? effortLabel(item.effort) : ''].filter(Boolean).join(' · ');
-    text.title = item.name + ': ' + item.text + (settings ? '\n' + settings : '');
+    text.title = by + ': ' + item.text + (settings ? '\n' + settings : '');
     const disc = whoDisc(item.name);
-    disc.title = item.name;
+    disc.title = by;
     const editing = state.canManageQueue && editingQueuePromptId === item.id;
-    const author = node('strong', 'queue-author', item.name);
+    const author = node('strong', 'queue-author', by);
+    author.title = by;
     row.append(disc, author);
     if (!editing) row.append(text);
     else row.append(node('span', 'queue-text queue-editing', 'Editing prompt'));
@@ -65,13 +66,13 @@ export function renderQueue() {
         const steer = node('button', 'steer', 'Steer');
         steer.prepend(icon('steer'));
         steer.title = 'Send this into the turn that is running now';
-        steer.setAttribute('aria-label', 'Steer ' + agentName() + ' with the prompt from ' + item.name);
+        steer.setAttribute('aria-label', 'Steer ' + agentName() + ' with the prompt from ' + by);
         steer.addEventListener('click', () => post('queueSteer', { promptId: item.id }));
         actions.append(steer);
       }
       actions.append(
-        actionButton('icon', 'pencil', 'Edit queued prompt from ' + item.name, 'Edit', () => { closeEditor(); editingQueuePromptId = item.id; queuedPromptDraft = item.text; renderQueue(); }),
-        actionButton('icon', 'x', 'Remove queued prompt from ' + item.name, 'Remove', () => post('queueRemove', { promptId: item.id })),
+        actionButton('icon', 'pencil', 'Edit queued prompt from ' + by, 'Edit', () => { closeEditor(); editingQueuePromptId = item.id; queuedPromptDraft = item.text; renderQueue(); }),
+        actionButton('icon', 'x', 'Remove queued prompt from ' + by, 'Remove', () => post('queueRemove', { promptId: item.id })),
       );
       row.append(actions);
     }

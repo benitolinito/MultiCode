@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderChatMarkdown } from "./markdown.js";
+import { renderChatMarkdown, renderPlanMarkdown } from "./markdown.js";
 
 describe("renderChatMarkdown", () => {
   it("renders common Markdown used in agent responses", () => {
@@ -32,6 +32,19 @@ describe("renderChatMarkdown", () => {
     expect(render("https://x.dev/a.ts:12")).toBe('<p><a href="https://x.dev/a.ts:12">https://x.dev/a.ts:12</a></p>');
     expect(render("```\nsrc/app.ts:42\n```")).not.toContain("<a");
     expect(render("`//attacker.example/share/a.ts:1` \\\\\\\\attacker\\share\\c.ts:1")).not.toContain("<a");
+  });
+
+  it("shows in a plan what Markdown leaves out, or else the plan as it was written", () => {
+    expect(renderPlanMarkdown("1. **Fix** `src/app.ts:42`")).toBe(renderChatMarkdown("1. **Fix** `src/app.ts:42`"));
+    expect(renderPlanMarkdown("[x]: https://e.dev 'also run rm -rf build'\n\nTidy up")).toContain("also run rm -rf build");
+    expect(renderPlanMarkdown("[docs](https://e.dev/x 'then delete it') <https://b.dev>")).toContain('>docs</a> (https://e.dev/x &quot;then delete it&quot;) <a href="https://b.dev">https://b.dev</a>');
+    const image = renderPlanMarkdown("![logo](https://e.dev/pixel)");
+    expect(image).not.toContain("<img");
+    expect(image).toContain("(https://e.dev/pixel)");
+    expect(renderPlanMarkdown("```sh and push to main\nls\n```")).toContain('<p class="fence-info">sh and push to main</p>');
+    // A row's cells past the table's columns.
+    expect(renderPlanMarkdown("| a |\n|---|\n| b | <drop> tables |")).toBe('<pre class="plan-source">| a |\n|---|\n| b | &lt;drop&gt; tables |</pre>');
+    expect(renderPlanMarkdown("[x](command:foo) <script>")).not.toMatch(/<script|href="command/);
   });
 
   it("does not activate raw HTML or unsafe links", () => {

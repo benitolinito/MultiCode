@@ -43,7 +43,7 @@ describe("renderApproval's session grant", () => {
   it("asks twice, and acknowledges, for a cut request", () => {
     state.canApprove = true;
     posted.length = 0;
-    const session = buttons(renderApproval(item({ sessionOption, truncated: true }), false))[1] as HTMLButtonElement;
+    const session = buttons(renderApproval(item({ sessionOption, truncated: true, incomplete: true, cautions: ["Part of this request can't be shown."] }), false))[1] as HTMLButtonElement;
     expect(session.textContent).toBe("Allow for session without seeing all…");
     session.click();
     expect(posted).toEqual([]);
@@ -78,10 +78,11 @@ describe("renderApproval's arguments and hidden characters", () => {
     expect([...card.querySelectorAll(".decision-meta.decision-logical")].map((meta) => meta.textContent)).toEqual(["/w/שלום", "Create: א/ב"]);
   });
 
-  it("warns about hidden characters and asks twice before allowing", () => {
+  it("warns about hidden characters and asks twice before allowing", async () => {
+    const { hiddenCharactersWarning } = await import("@multicode/protocol");
     state.canApprove = true;
     posted.length = 0;
-    const card = renderApproval(item({ command: "echo ok <U+202E>&& ls", hiddenCharacters: true, sessionOption }), false);
+    const card = renderApproval(item({ command: "echo ok <U+202E>&& ls", hiddenCharacters: true, cautions: [hiddenCharactersWarning], sessionOption }), false);
     expect((card.querySelector("pre.decision-command") as HTMLPreElement).dir).toBe("ltr");
     expect(card.querySelector(".decision-truncated")?.textContent).toContain("invisible, control or direction-changing characters");
     expect(buttons(card).map((button) => button.textContent)).toEqual(["Allow despite hidden characters…", "Allow for session despite hidden characters…", "Deny", "Stop turn"]);
@@ -90,6 +91,50 @@ describe("renderApproval's arguments and hidden characters", () => {
     expect(posted).toEqual([]);
     allow.click();
     expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", acknowledgeTruncated: true }]);
+  });
+});
+
+describe("renderApproval's long files", () => {
+  const long = Array.from({ length: 60 }, (_, line) => `line ${line + 1}`).join("\n");
+  const files = [{ path: "a.sh", change: "create", content: long }, { path: "b.sh", change: "overwrite", content: long }];
+  const request = (extra: Partial<WebviewTimelineItem> = {}) => ({ ...item({ kind: "file-change", heading: "Create a.sh?", command: undefined, files }), digest: "d1", ...extra });
+  const allow = (card: HTMLElement) => buttons(card).find((button) => button.dataset.key === "1") as HTMLButtonElement;
+  const showAll = (card: HTMLElement) => (card.querySelector(".decision-show-all") as HTMLButtonElement).click();
+
+  it("allows in one click once every line was shown, and asks twice until then", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const card = renderApproval(request(), false);
+    expect(card.textContent).not.toContain("line 60");
+    expect(allow(card).textContent).toBe("Allow without seeing all…");
+    allow(card).click();
+    expect(posted).toEqual([]);
+    showAll(card);
+    expect(allow(card).textContent).toBe("Allow without seeing all…");
+    showAll(card);
+    expect(allow(card).textContent).toBe("Allow");
+    expect(card.querySelectorAll('[data-key="1"]')).toHaveLength(1);
+    // The card is drawn again when anything in it changes: what was opened stays open, for this request only.
+    const again = renderApproval(request(), false);
+    expect(again.querySelector(".decision-show-all")).toBeNull();
+    expect(again.textContent).toContain("line 60");
+    expect(allow(renderApproval(request({ digest: "d2" }), false)).textContent).toBe("Allow without seeing all…");
+    allow(card).click();
+    expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", digest: "d1" }]);
+  });
+
+  it("asks once for a file of forty lines", () => {
+    state.canApprove = true;
+    expect(allow(renderApproval(item({ kind: "file-change", command: undefined, files: [{ path: "a", change: "create", content: long.split("\n").slice(0, 40).join("\n") }] }), false)).textContent).toBe("Allow");
+  });
+});
+
+describe("renderApproval's command that asks for more than running it", () => {
+  it("keeps saying so once it was allowed", () => {
+    const heading = "Allow Codex to reach x.dev?", asking = item({ kind: "network", heading, title: heading, command: "curl x.dev" });
+    expect(renderApproval(asking, false).querySelector(".decision-title")?.textContent).toBe(heading);
+    for (const status of ["approved", "declined"]) expect(renderApproval({ ...asking, status }, false).textContent, status).toContain(heading);
+    expect(renderApproval({ ...item({}), status: "approved" }, false).textContent).not.toContain("Run this command?");
   });
 });
 

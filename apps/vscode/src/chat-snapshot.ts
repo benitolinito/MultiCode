@@ -25,6 +25,8 @@ export interface TimelineItem {
   /** For thinking: a short headline, such as "Planning the fix". */
   headline?: string;
   authorId?: string;
+  /** For a prompt: its author's name alone, when `title` says more (an id, or who edited it). */
+  authorName?: string;
   /** For a prompt: how many images came with it (only the host and the agent see them). */
   images?: number;
   /** For an approval or question: the `decisionDigest` of the request this card shows, which the answer to it carries. */
@@ -57,6 +59,8 @@ export interface ParticipantView {
   canReview: boolean;
   /** This is you. */
   self?: boolean;
+  /** The start of their id, when their name alone doesn't tell them from someone else here (see participantLabel). */
+  shortId?: string;
   /** "4 prompts · 120k tokens · ≈$0.31" */
   usage?: string;
 }
@@ -76,12 +80,15 @@ export interface ChatSnapshot {
   billing?: { label: string; metered: boolean };
   /** Host only: whom the room is being handed to, from the offer until the handoff ends. */
   handoffTo?: string;
+  /** Host only: people the room doesn't recognise start as viewers, since the host took the prompter role from someone. */
+  newcomersView?: true;
   /** An offer to hand you this room, while it waits for your answer: who offers. The chat says what taking it means. */
   handoffOffer?: { from: string };
   /** The short usage chip in the composer: your prompts against the limit, or what the room has cost. */
   usageBadge?: { text: string; title: string; warn?: boolean };
-  queue: Array<{ id: string; name: string; text: string; owned: boolean; model?: string; effort?: string }>;
-  activePrompt?: { id: string; name: string; text: string };
+  /** `author`: who wrote it as text shows them, when that is more than their name (see promptAuthorText). */
+  queue: Array<{ id: string; name: string; author?: string; text: string; owned: boolean; model?: string; effort?: string }>;
+  activePrompt?: { id: string; name: string; author?: string; text: string };
   agentConfig?: AgentConfig;
   /** The project's commands the host lets the room run, checked (projectCommandsOf); absent when there are none. */
   projectCommands?: ProjectCommand[];
