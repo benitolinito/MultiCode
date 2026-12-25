@@ -1,4 +1,4 @@
-import { redactSecrets } from "@multicode/agent-adapters";
+import { headerStart, redactSecrets } from "@multicode/agent-adapters";
 import type { AgentPlanItem, AgentQuestion, TranscriptEntry, WorkspaceDiffFile } from "@multicode/protocol";
 import { promptAuthorText } from "@multicode/protocol";
 import type { TranscriptSnapshot } from "./transcript.js";
@@ -77,39 +77,71 @@ const secretName = /SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|PRIVATE_?KE
 const minimumSecretLength = 8;
 /** A key or variable name that says its value is a secret: db_password, API_KEY, clientSecret, auth_token… */
 // Bounded on both sides, so a long run of identifier characters (a base64 blob, say) costs little to scan.
-const secretKey = String.raw`[A-Za-z0-9_.-]{0,40}(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|private[_-]?key|access[_-]?key|credentials?)[A-Za-z0-9_.-]{0,40}`;
-/** A value: quoted (spaces allowed), or a bare word with at least one letter, so numeric settings such as max_tokens = 4096 stay. */
-const secretValue = String.raw`(?:"[^"\n]*"|'[^'\n]*'|(?=[^\s"',;}]*[A-Za-z])[^\s"',;}]{3,})`;
+const secretKey = String.raw`[A-Za-z0-9_.-]{0,40}(?:secret|token|passw(?:or)?d|passphrase|(?:api|account|private|access)[_-]?key|credentials?)[A-Za-z0-9_.-]{0,40}`;
+/** A value: quoted (spaces allowed), or a bare word. */
+const secretValue = String.raw`(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;}]{3,})`;
+/** A number that is a setting rather than a secret, such as max_tokens = 4096. */
+const numericSetting = (name: string, value: string) => /^[^"'A-Za-z]*$/.test(value) && !/passw|passphrase/i.test(name);
 const quotedLike = (value: string) => value.startsWith("\"") ? `"${redacted}"` : value.startsWith("'") ? `'${redacted}'` : redacted;
 
+/** Command-line clients that take a password in a short flag, which means something else in other programs. */
+const passwordFlags: Array<[client: RegExp, flag: RegExp]> = [
+  [/\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b/, /(\s-p)("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g],
+  [/\bsshpass\b/, /(\s-p\s?)("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g],
+  [/\bredis-cli\b/, /(\s-a\s)("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g],
+];
+function redactPasswordFlags(line: string): string {
+  let result = line;
+  for (const [client, flag] of passwordFlags) {
+    const at = result.search(client);
+    if (at >= 0) result = result.slice(0, at) + result.slice(at).replace(flag, `$1${redacted}`);
+  }
+  return result;
+}
+
+// Prompts and patches are other people's text, up to 200,000 characters at once, and this runs in the host's own process:
+// every repeat is bounded, or its matches can't overlap, so the time stays in proportion to the text.
 const secretPatterns: Array<[RegExp, string | ((...groups: string[]) => string)]> = [
   // PEM private keys, through their end line (or the end of the text, when it was cut).
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, redacted],
   [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, redacted],
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, redacted],
-  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, redacted],
+  [/\b(?:xox[abeposr]|xapp)-[A-Za-z0-9-]{10,}/g, redacted],
+  // GitLab, Hugging Face, SendGrid, Google OAuth, DigitalOcean, Shopify and PyPI.
+  [/\b(?:gl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|ya29\.[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|do[op]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|pypi-[A-Za-z0-9_-]{50,})/g, redacted],
+  // Webhook addresses: whoever has one can post.
+  [/(\bhooks\.slack\.com\/(?:services|workflows|triggers)\/)[A-Za-z0-9_/-]+/g, `$1${redacted}`],
+  [/(\bdiscord(?:app)?\.com\/api\/(?:v\d{1,2}\/)?webhooks\/)[A-Za-z0-9_/-]+/g, `$1${redacted}`],
   [/\bAIza[0-9A-Za-z_-]{35}/g, redacted],
   [/\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g, redacted],
   [/\bnpm_[A-Za-z0-9]{36}\b/g, redacted],
   // JSON Web Tokens: three base64url parts, the first a JSON header.
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, redacted],
+  [/\beyJ[A-Za-z0-9_-]{10,2000}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, redacted],
   // Credentials in a URL, scheme://user:password@host, up to the last @ before the host: a password may hold an @.
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:]+:[^\s/?#]*@/gi, `$1${redacted}@`],
-  // curl -u user:password (and --user): the user stays.
-  [/((?:^|\s)(?:-u|--user)(?:\s+|=))(["']?)([^\s:"']+):[^\s"']+\2/g, `$1$2$3:${redacted}$2`],
-  // MySQL and MariaDB clients take a password stuck to -p; only after their names, since -p means other things elsewhere.
-  [/(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]*?\s-p)(?=\S)("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, `$1${redacted}`],
-  // Command-line flags: --password=x, --password x, --token "a b", --api-key x…
-  [/(--(?:password|passwd|pass|token|auth-token|api[-_]?key|secret|client-secret|access[-_]?key)(?:=|\s+))(?!-)("[^"\n]*"|'[^'\n]*'|[^\s"']+)/gi, `$1${redacted}`],
+  // A long name with no password is a token.
+  [/(?<=[a-z0-9]:\/\/)(?:[^\s/?#@:]*:[^\s/?#]*|[^\s/?#@:]{20,})@/gi, `${redacted}@`],
+  // The signature or key in a signed link.
+  [/([?&](?:key|sig|signature|x-(?:amz|goog)-signature)=)[^\s&"'#]{16,}/gi, `$1${redacted}`],
+  // curl -u user:password (also --user, --proxy-user, and the end of flags run together, -su): the user stays.
+  [/((?:^|\s)(?:-[A-Za-z]{0,8}[uU]|--user|--proxy-user)(?:\s+|=))(["'])([^:"'\n]+):(?:(?!\2)[^\n])+\2/g, `$1$2$3:${redacted}$2`],
+  [/((?:^|\s)(?:-[A-Za-z]{0,8}[uU]|--user|--proxy-user)(?:\s+|=))([^\s:"']+):[^\s"']+/g, `$1$2:${redacted}`],
+  // Cookies, whole: in a header, and in curl's -b name=value (a -b without one names a file).
+  [new RegExp(String.raw`(${headerStart("cookie")})[^\s"'=;]{1,200}=[^"'\n]*`, "gi"), `$1${redacted}`],
+  [/((?:^|\s)(?:-b|--cookie)(?:\s+|=)["']?)[^\s"'=;]{1,200}=(?:(?<=["'][^\s"'=;]{1,200}=)[^"'\n]*|[^\s"']+)/g, `$1${redacted}`],
+  // Python requests: auth=("user", "password").
+  [/(\bauth\s{0,4}=\s{0,4}\(\s{0,4}(?:"[^"\n]{0,200}"|'[^'\n]{0,200}')\s{0,4},\s{0,4})("[^"\n]*"|'[^'\n]*')/g, (_match, start, value) => `${start}${quotedLike(value ?? "")}`],
+  [/[^\n]+/g, redactPasswordFlags],
+  // Command-line flags: --password=x, --password x, --token "a b", --api-key x, --registry-password x…
+  [/(--(?:[a-z0-9]{1,20}-){0,3}(?:password|passwd|pass|token|auth-token|api[-_]?key|secret|client-secret|access[-_]?key)(?:=|\s+))(?!-)("[^"\n]*"|'[^'\n]*'|[^\s"']+)/gi, `$1${redacted}`],
   // Assignments and keys, any case, quoted or not: export db_password=x, PASSWORD='a b', password: x, "apiKey": "x".
-  [new RegExp(String.raw`(?<![A-Za-z0-9_.-])(["']?)(${secretKey})\1(\s*[=:]\s*)(${secretValue})`, "gi"), (_match, quote, name, separator, value) => `${quote}${name}${quote}${separator}${quotedLike(value ?? "")}`],
+  [new RegExp(String.raw`(?<![A-Za-z0-9_.-])(["']?)(${secretKey})\1(\s*[=:]\s*)(${secretValue})`, "gi"), (match, quote, name, separator, value) => numericSetting(name ?? "", value ?? "") ? match : `${quote}${name}${quote}${separator}${quotedLike(value ?? "")}`],
 ];
 
 /**
  * `text` with credentials replaced by [REDACTED], best effort: the values of
  * the environment's secret-looking variables, keys by their well-known shapes,
- * private keys, URL and curl credentials, password flags, and secret
- * assignments; then the workspace path as `.` and the home directory as `~`.
+ * private keys, URL and curl credentials, Authorization and Cookie headers,
+ * password flags, and secret assignments; then the workspace path as `.` and the home directory as `~`.
  */
 export function redactShareText(text: string, options: Pick<ShareOptions, "environment" | "workspacePath" | "home"> = {}): string {
   const environment = options.environment ?? process.env;
@@ -350,7 +382,8 @@ function pseudonymize(names: Array<[string, string]>): (text: string) => string 
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = ordered.length ? new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${ordered.map(([key]) => escape(key)).join("|")})(?![\p{L}\p{N}_])`, "giu") : undefined;
   return (text) => {
-    const withoutEmail = text.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, "[email]");
+    // Only from the start of a run of these characters: trying each one in turn would take quadratic time.
+    const withoutEmail = text.replace(/(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, "[email]");
     return pattern ? withoutEmail.replace(pattern, (match) => pairs.get(match.toLowerCase()) ?? match) : withoutEmail;
   };
 }

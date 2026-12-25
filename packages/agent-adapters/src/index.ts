@@ -9,7 +9,7 @@ export { commandInvocation, expandProjectCommand, listProjectCommands, parseProj
 export { maxSharedMcpServers, parseMcpServerName, parseMcpServerNames, readClaudeMcpServers } from "./mcp-servers.js";
 export { runMcpResourceFilter } from "./mcp-filter.js";
 export type { CreateAgentAdapterOptions } from "./factory.js";
-export { redactSecrets, type AgentDiagnostic, type AgentDiagnosticSink } from "./diagnostics.js";
+export { headerStart, redactSecrets, type AgentDiagnostic, type AgentDiagnosticSink } from "./diagnostics.js";
 export { agentVersionContracts, checkAgentVersion } from "./versions.js";
 export type { AgentVersionCheck, AgentVersionStatus } from "./versions.js";
 export { killProcessTree, resolveWindowsCommand, windowsLaunch } from "./windows-spawn.js";

@@ -23,6 +23,19 @@ describe("redactSecrets", () => {
 
   it("removes bearer tokens", () => {
     expect(redactSecrets("Authorization: Bearer abc.def.ghi rest", {})).toBe("Authorization: Bearer [REDACTED] rest");
+    expect(redactSecrets("sent bearer 0123456789abcdef0 twice", {})).toBe("sent bearer [REDACTED] twice");
+    expect(redactSecrets("the bearer of this note", {})).toBe("the bearer of this note");
+  });
+
+  it.each([
+    ["curl -H 'authorization: basic dTpw' https://x", "curl -H 'authorization: basic [REDACTED]' https://x"],
+    ["Proxy-Authorization: Basic dXNlcjpwYXNz", "Proxy-Authorization: Basic [REDACTED]"],
+    ["{\\\"Authorization\\\": \\\"Basic dXNlcjpwYXNz\\\"}", "{\\\"Authorization\\\": \\\"Basic [REDACTED]\\\"}"],
+    ["headers['Authorization'] = 'token 0123456789abcdef'", "headers['Authorization'] = 'token [REDACTED]'"],
+    ["req.set(\"Authorization\", \"0123456789abcdef\")", "req.set(\"Authorization\", \"[REDACTED]\")"],
+    ["Authorization: required, see authorization, basics first", "Authorization: required, see authorization, basics first"],
+  ])("removes the credentials of an Authorization header: %s", (text, expected) => {
+    expect(redactSecrets(text, {})).toBe(expected);
   });
 
   it.each(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"])("removes the value of %s", (name) => {

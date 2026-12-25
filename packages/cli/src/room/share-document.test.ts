@@ -214,13 +214,33 @@ describe("redactShareText", () => {
     ["YAML secret", "API_KEY: abcdef123456", "API_KEY: [REDACTED]"],
     ["JSON secret", "{\"apiKey\": \"abcdef123456\"}", "{\"apiKey\": \"[REDACTED]\"}"],
     ["private key", "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\nafter", "[REDACTED]\nafter"],
+    ["Basic credentials", "curl -H \"Authorization: Basic dXNlcjpwYXNz\" https://x", "curl -H \"Authorization: Basic [REDACTED]\" https://x"],
+    ["lower-case bearer token", "-H 'authorization: bearer opaque1'", "-H 'authorization: bearer [REDACTED]'"],
+    ["GitLab token", "glpat-abcdefghij0123456789", "[REDACTED]"],
+    ["Slack webhook", "https://hooks.slack.com/services/T0/B0/abc", "https://hooks.slack.com/services/[REDACTED]"],
+    ["URL password without a user", "redis://:hunter22@h:6379/0", "redis://[REDACTED]@h:6379/0"],
+    ["URL token", "https://0123456789abcdefghij@h/x", "https://[REDACTED]@h/x"],
+    ["signed link", "https://h/x?sig=0123456789abcdef%3D&v=1", "https://h/x?sig=[REDACTED]&v=1"],
+    ["curl -u with quotes and spaces", "curl -u \"admin:two words\" https://x", "curl -u \"admin:[REDACTED]\" https://x"],
+    ["curl flags run together", "curl -sSu admin:hunter22x https://x", "curl -sSu admin:[REDACTED] https://x"],
+    ["curl --proxy-user", "curl --proxy-user admin:hunter22x https://x", "curl --proxy-user admin:[REDACTED] https://x"],
+    ["Cookie header", "-H 'Cookie: sid=abc; theme=dark' https://x", "-H 'Cookie: [REDACTED]' https://x"],
+    ["curl -b", "curl -b \"sid=abc; b=c\" -b d=e https://x", "curl -b \"[REDACTED]\" -b [REDACTED] https://x"],
+    ["Python auth pair", "requests.get(u, auth=('ada', 'hunter22x'))", "requests.get(u, auth=('ada', '[REDACTED]'))"],
+    ["second mysql on the line", "mysqldump -pone db | mysql -ptwo db", "mysqldump -p[REDACTED] db | mysql -p[REDACTED] db"],
+    ["sshpass -p", "sshpass -p hunter22x ssh h", "sshpass -p [REDACTED] ssh h"],
+    ["redis-cli -a", "redis-cli -h h -a hunter22x ping", "redis-cli -h h -a [REDACTED] ping"],
+    ["longer password flag", "tool --registry-password hunter22x", "tool --registry-password [REDACTED]"],
+    ["password of digits", "password: 12345678", "password: [REDACTED]"],
+    ["Azure account key", "AccountName=x;AccountKey=abc123==;", "AccountName=x;AccountKey=[REDACTED];"],
     ["cut-off private key", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz", "[REDACTED]"],
   ])("redacts a %s", (_name, text, expected) => {
     expect(redactShareText(text, { environment: {} })).toBe(expected);
   });
 
   it("leaves ordinary text and numeric settings alone", () => {
-    for (const text of ["MAX_TOKENS = 100000", "max_tokens: 4096", "The token is valid.", "password reset flow", "sk-short", "git push -u origin main", "mysql -h db -P 3306", "author: Grace", "ssh://git@github.com/x/y"]) {
+    for (const text of ["MAX_TOKENS = 100000", "max_tokens: 4096", "The token is valid.", "password reset flow", "sk-short", "git push -u origin main", "mysql -h db -P 3306", "author: Grace", "ssh://git@github.com/x/y",
+      "git checkout -b topic", "sort -u a.txt", "curl -b cookies.txt https://x", "Authorization: required", "cookie: a banner", "https://h/x?key=short"]) {
       expect(redactShareText(text, { environment: {} })).toBe(text);
     }
   });
@@ -228,6 +248,26 @@ describe("redactShareText", () => {
   it("redacts the values of secret-looking variables, wherever they appear", () => {
     const environment = { GITHUB_TOKEN: "plain-looking-value", STRIPE_KEY: "another-value-1", HOME: "/home/ada", SHORT_TOKEN: "abc" };
     expect(redactShareText("a plain-looking-value and another-value-1 and abc", { environment })).toBe("a [REDACTED] and [REDACTED] and abc");
+  });
+
+  it("takes time in proportion to the text, whatever is in it", () => {
+    const size = 60_000;
+    // The shapes that make a pattern try the same characters again from every start.
+    const pieces = ["a.", "a.a:", "eyJ", "-eyJaaaaaaaaaa", "eyJaaaaaaaaaa.", "eyJaaaaaaaaaa.aaaaaaaaaa.", "mysql ", "mysql -", "://", "://a:", "a://a", "a@", "a.b@", "-u a", " -u \"a:", " -u 'a:b \"", " -b a=", "cookie:a=", "cookie ", "auth=(\"", "token ", "token=1;", "secret", "password=\"", "--token ", "--a-a-a-", "-----BEGIN ", "-----BEGIN PRIVATE KEY-----", "bearer ", "Bearer ", "authorization:", "authorization: basic ", "authorization:a ", "SG.aaaaaaaaaaaaaaaa.", "?sig=", " ", "\n", "\"", "a"];
+    const slow: string[] = [];
+    const time = (label: string, run: () => void): void => {
+      const started = performance.now();
+      run();
+      // A few milliseconds each; quadratic ones take seconds.
+      if (performance.now() - started > 500) slow.push(label);
+    };
+    for (const piece of pieces) {
+      const text = piece.repeat(Math.ceil(size / piece.length));
+      time(piece, () => redactShareText(text, { environment: {} }));
+      time(`${piece} then a`, () => redactShareText(piece + "a".repeat(size), { environment: {} }));
+      time(`${piece} anonymized`, () => buildShareDocument({ entries: [entry({ type: "workspace.diff", diff: { revision: "r", text, truncated: false, createdAt: "" } })], droppedThrough: 0 }, { ...options, patches: true, anonymize: true }));
+    }
+    expect(slow).toEqual([]);
   });
 
   it("shows the workspace as . and the home directory as ~", () => {

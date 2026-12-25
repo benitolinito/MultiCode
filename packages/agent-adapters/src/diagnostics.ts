@@ -40,9 +40,19 @@ const credentialVariables = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUD
 const minimumCredentialLength = 8;
 
 /**
+ * An HTTP header's name up to its value, as a request, a shell argument, JSON or code writes it: `Name: `, `"Name": "`,
+ * `["Name"] = "`, `("Name", "`.
+ */
+export const headerStart = (name: string): string => String.raw`${name}(?:["'\\\]]{0,4}\s{0,4}[:=]|["'\\]{1,3}\s{0,4},)\s{0,4}["'\\]{0,3}`;
+/** What follows `basic` or `bearer`, or an opaque value (long, with a digit) under any scheme or none; "authorization: required" stays. */
+const authorizationHeader = new RegExp(String.raw`(${headerStart("authorization")}(?:(?:basic|bearer)\s{1,4}|(?:[a-z][a-z0-9-]{0,30}\s{1,4})?(?=[a-z0-9._~+/=-]{16})(?=[a-z0-9._~+/=-]{0,200}\d)))[^\s"'\\]+`, "gi");
+
+/**
  * Removes credentials from text that leaves the agent process: API keys by
  * shape (Anthropic `sk-ant-…`, OpenAI `sk-…` and `sk-proj-…`), bearer tokens,
- * and the literal values of the credential variables in `environment`.
+ * the credentials of an Authorization header, and the literal values of the
+ * credential variables in `environment`. Takes linear time: other people's
+ * text goes through it, tens of thousands of characters at once.
  */
 export function redactSecrets(text: string, environment: NodeJS.ProcessEnv = process.env): string {
   let redacted = text;
@@ -56,6 +66,8 @@ export function redactSecrets(text: string, environment: NodeJS.ProcessEnv = pro
     // No word boundary for Anthropic keys: they can follow encoded text such as `%3D`.
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, "[REDACTED]")
+    .replace(authorizationHeader, "$1[REDACTED]")
+    .replace(/(\bbearer\s{1,4})[A-Za-z0-9._~+/=-]{16,}/gi, "$1[REDACTED]")
     .replace(/Bearer\s+\S+/g, "Bearer [REDACTED]");
 }
 
