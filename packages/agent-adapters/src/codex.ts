@@ -854,6 +854,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
     const failures: string[] = [];
+    /** Checks that said nothing about the sandbox: no reason to give the profile up for Codex's older one, which lets commands read more. */
+    const notRun: string[] = [];
     const dataDirectory = this.options.policy?.dataDirectory ?? path.join(this.options.policy?.home ?? homedir(), ".multicode");
     // A name of its own, so a second host self-testing at the same time cannot delete it mid-check and pass a broken sandbox.
     const canary = path.join(dataDirectory, `sandbox-canary-${randomBytes(6).toString("hex")}`);
@@ -870,7 +872,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
       if (read.exitCode === 0 || read.output.includes(secret)) failures.push("a sandboxed command read MultiCode's data directory");
     } catch (error) {
-      failures.push(`the read check could not run: ${error instanceof Error ? error.message : String(error)}`);
+      notRun.push(`the read check could not run: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       await rm(canary, { force: true }).catch(() => undefined);
     }
@@ -882,13 +884,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const written = await stat(probe).then(() => true, () => false);
         if (write.exitCode === 0 || written) failures.push("a sandboxed command wrote to .git");
       } catch (error) {
-        failures.push(`the write check could not run: ${error instanceof Error ? error.message : String(error)}`);
+        notRun.push(`the write check could not run: ${error instanceof Error ? error.message : String(error)}`);
       } finally {
         await rm(probe, { force: true }).catch(() => undefined);
       }
     }
-    if (failures.length) {
-      this.degrade("self-test", this.linuxProblem ? `${failures.join("; ")}; bubblewrap can't run on this host` : failures.join("; "));
+    if (failures.length || notRun.length) {
+      this.degrade("self-test", [...failures, ...notRun, ...this.linuxProblem ? ["bubblewrap can't run on this host"] : []].join("; "), { keepProfile: !failures.length });
       return;
     }
     // Reads and the root's protected paths are enforced, so these are gaps of the kind nestedUnguardedWarning names, not partial enforcement.

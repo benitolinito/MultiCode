@@ -2191,13 +2191,31 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
-  it("reports partial when a self-test command never answers, and removes the canary", async () => {
+  it("reports partial, under the profile, when a self-test command never answers, and removes the canary", async () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths, { handlers: { "command/exec": () => null }, probeTimeoutMs: 50 });
-    expect(sent(fake, "thread/start")[0]?.params).not.toHaveProperty("permissions");
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room" });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("did not answer command/exec") });
     expect(await readdir(paths.dataDirectory)).toEqual(["sessions"]);
     await adapter.stop();
+  });
+
+  it("gives the profile up only for a self-test command that ran and got through, not for one that couldn't run", async () => {
+    for (const readable of [false, true]) {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, {
+        handlers: {
+          "command/exec": async (params) => {
+            const command = params.command as string[];
+            if (!readsCanary(params)) return { error: { message: "no room for another process" } };
+            return readable ? { result: { exitCode: 0, stdout: await readFile(command[4] as string, "utf8"), stderr: "" } } : { result: { exitCode: 1, stdout: "", stderr: "denied" } };
+          },
+        },
+      });
+      expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("the write check could not run: no room for another process") });
+      expect(sent(fake, "thread/start")[0]?.params?.permissions).toBe(readable ? undefined : "multicode-room");
+      await adapter.stop();
+    }
   });
 
   it("declines a permissions request for MultiCode's data without asking the room", async () => {
