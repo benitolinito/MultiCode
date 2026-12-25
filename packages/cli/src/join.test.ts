@@ -368,11 +368,31 @@ describe("answers in a plain terminal", () => {
     expect(printed.answer(accept)).toEqual({ ...accept, digest: decisionDigest(ask("rm -rf build")) });
   });
 
-  it("don't ask twice about an ID the agent uses again, and leave the terminal UI's own digest alone", () => {
+  it("print a request again when the one that had its ID closed only a moment ago", () => {
+    vi.useFakeTimers();
+    try {
+      const { printed, say } = room();
+      say(ask("ls"));
+      say({ type: "agent.exited" } as AgentEvent);
+      expect(printed.answer(accept)).toEqual({ error: "Request 7 isn't open." });
+      say(ask("rm -rf build"));
+      expect(printed.answer(accept)).toEqual({ again: ask("rm -rf build") });
+      expect(printed.answer(accept)).toEqual({ ...accept, digest: decisionDigest(ask("rm -rf build")) });
+      // The same request, back after a reconnect, is the one that was read.
+      say({ type: "approval.resolved", requestId: 7, decision: "cancel" });
+      say(ask("rm -rf build"));
+      expect(printed.answer(accept)).toMatchObject({ digest: decisionDigest(ask("rm -rf build")) });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("don't ask twice about an ID the agent uses again later, and leave the terminal UI's own digest alone", () => {
+    vi.useFakeTimers();
     const { printed, say } = room();
     say(ask("echo hi"));
     say({ type: "approval.resolved", requestId: 7, decision: "accept" });
+    vi.advanceTimersByTime(61_000);
     say(ask("npm test"));
+    vi.useRealTimers();
     expect(printed.answer(accept)).toMatchObject({ digest: decisionDigest(ask("npm test")) });
     const digest = "d".repeat(43);
     expect(participantCommand(`/approve 7 --shown=${digest} accept --partial`, createRoomView())).toEqual({ ...accept, acknowledgeTruncated: true, digest });

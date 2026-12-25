@@ -22,22 +22,32 @@ export const outdatedHint = updateHint();
 type AnswerCommand = Extract<RoomClientMessage, { type: "approval.resolve" | "input.resolve" }>;
 const isAnswer = (message: RoomClientMessage): message is AnswerCommand => message.type === "approval.resolve" || message.type === "input.resolve";
 
+/** How long after a request closed an answer to it may still be on its way from someone's fingers. */
+const answeringMs = 60_000;
+
 /**
  * The open requests as a plain terminal printed them. Someone there answers by ID, so what they are answering is the
  * request last printed under it, unless another took its place: that one is printed again before an answer to it counts.
+ * An agent that starts again, with its host or on its own, may count its IDs from the start, so a request that closed a
+ * moment ago counts as well.
  */
 export class PrintedRequests {
   private open = new Map<DecisionKey, { event: DecisionRequest; digest: string; replaced: boolean }>();
+  private readonly closed = new Map<DecisionKey, { digest: string; at: number }>();
 
   /** After each message has been printed. */
   update(view: RoomView): void {
     const events: DecisionRequest[] = [...view.approvals.map((item) => item.event), ...view.questions.map((item) => item.event)];
+    const previous = this.open, now = Date.now();
+    for (const [key, { at }] of this.closed) if (now - at > answeringMs) this.closed.delete(key);
     this.open = new Map(events.map((event) => {
-      const key = decisionKey(event), before = this.open.get(key);
+      const key = decisionKey(event), before = previous.get(key);
       if (before?.event === event) return [key, before];
-      const digest = decisionDigest(event);
-      return [key, { event, digest, replaced: Boolean(before && (before.replaced || before.digest !== digest)) }];
+      const digest = decisionDigest(event), printed = before?.digest ?? this.closed.get(key)?.digest;
+      return [key, { event, digest, replaced: Boolean(before?.replaced) || (printed !== undefined && printed !== digest) }];
     }));
+    for (const key of this.open.keys()) this.closed.delete(key);
+    for (const [key, { digest }] of previous) if (!this.open.has(key)) this.closed.set(key, { digest, at: now });
   }
 
   /** The answer with the digest of what it answers, or the request to print again when it isn't the one first printed. */
