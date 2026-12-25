@@ -55,6 +55,8 @@ A request ID isn't enough to say what someone agreed to: the request behind it c
 
 VS Code gives its host window the reviewer role through the control socket. It names the window by the public key that its connection proved when joining (`own-window`), not by the participant ID, which is only what the other end of the connection said. For a host too old to know the command it uses the ID, but only over loopback, where the other end is the host process.
 
+The host then marks that window's participant (`hostWindow`), so clients count it as the host and don't take it for someone who copied the host's name. Only the host can set the mark: participants are announced by the host, and a client's own claim is never passed on. Clients of a host too old to set it show that window with the start of its id.
+
 ## What stays on the room key
 
 What participants send is not signed. An invitee who carries the traffic can still write a prompt or an approval in the name of someone on a room-key channel, including a reviewer made with `grant`. A reviewer invite gives its holder a channel of their own, which is why it is what we recommend for people who approve.
