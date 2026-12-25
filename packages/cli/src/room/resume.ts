@@ -127,7 +127,9 @@ type ResumePlan = { kind: "resume"; saved: SavedRoom } | { kind: "new"; notResum
  * Carry on the paused room, or start a new one, ending a paused room that will
  * not be carried on and saying why. Refuses when a newer build's room is asked
  * for (never deleting it: that build can still carry it on), and when only a
- * paused room may be resumed (`resumeRoomOnly`) and there is none to carry on.
+ * paused room may be resumed (`resumeRoomOnly`) and there is none these flags
+ * carry on. One they don't match is kept then: VS Code asks this way by itself
+ * after a reload, and a setting changed meanwhile must not end the room.
  */
 export async function planResume(store: RoomStateStore, requested: HostRoomOptions, warn = (line: string) => console.error(err.warning(line)), cwd = process.cwd()): Promise<ResumePlan> {
   const wantsResume = Boolean(requested.resume || requested.resumeClaude);
@@ -146,6 +148,7 @@ export async function planResume(store: RoomStateStore, requested: HostRoomOptio
     for (const warning of loaded.warnings) warn(`Paused room ${loaded.room.code}: ${warning}.`);
     const conflict = wantsResume ? resumeConflict(loaded.room, requested) : "a new room was asked for";
     if (!conflict) return { kind: "resume", saved: loaded.room };
+    if (requested.resumeRoomOnly) return { kind: "refuse", reason: `${conflict}; it is still paused, so run \`multicode host --resume\` to carry it on or \`multicode end\` to end it` };
     notResumed = await endUnresumed(loaded.room, conflict);
   } else if (loaded.status === "newer") {
     const writer = loaded.envelope.writer?.version ? `version ${loaded.envelope.writer.version}` : `format v${loaded.version}`;

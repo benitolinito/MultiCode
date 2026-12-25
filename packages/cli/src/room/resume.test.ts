@@ -205,11 +205,15 @@ describe("planResume", () => {
     expect(plan.kind === "resume" && plan.saved.code).toBe("K7MNP-4XQ2R");
   });
 
-  it("ends a paused room that conflicts, and refuses it when only it may be resumed", async () => {
+  it("ends a paused room that conflicts, but keeps it when only it may be resumed", async () => {
     const { store, file, room } = await pausedLocalRoom();
     const warned: string[] = [];
-    await expect(planResume(store, { ...flags, resume: true, resumeRoomOnly: true, agent: "claude" }, (line) => warned.push(line), room.workspace))
-      .resolves.toEqual({ kind: "refuse", reason: "the paused room runs Codex, not claude" });
+    await expect(planResume(store, { ...flags, resume: true, resumeRoomOnly: true, relay: "wss://other.example" }, (line) => warned.push(line), room.workspace))
+      .resolves.toEqual({ kind: "refuse", reason: expect.stringMatching(/^the paused room uses a different relay; it is still paused, so run/) as string });
+    expect(warned).toEqual([]);
+    await expect(readFile(file, "utf8")).resolves.toContain("K7MNP-4XQ2R");
+    await expect(planResume(store, { ...flags, resume: true, agent: "claude" }, (line) => warned.push(line), room.workspace))
+      .resolves.toEqual({ kind: "new", notResumed: "the paused room runs Codex, not claude" });
     expect(warned).toEqual(["Ended paused room K7MNP-4XQ2R: the paused room runs Codex, not claude."]);
     await expect(readFile(file)).rejects.toThrow();
   });
