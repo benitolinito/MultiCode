@@ -1,6 +1,6 @@
 import chalk from "chalk";
 import { canonicalRoomCode, describeAgentPolicy, sessionStatusFdEnv, type AgentConfig, type AgentEvent, type RoomServerMessage, type SessionStatusEvent } from "@multicode/protocol";
-import { err, out, printAgentEvent, printRoomMessage } from "../output.js";
+import { err, out, printAgentEvent, printRoomMessage, printingAsHost } from "../output.js";
 import { joinInstructionText, type JoinInstructions } from "../room-common.js";
 import { sanitizeTerminalText } from "../terminal-text.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled, type ConnectionState } from "../ui-events.js";
@@ -73,6 +73,7 @@ function reportReady(ready: {
   // Asked for only where it is shown: a resumed room mints a reviewer invite to show (its earlier ones' seeds were never saved).
   if (relayUrl) emitSessionStatus({ kind: "invite", token, relayUrl, ...(process.env[sessionStatusFdEnv] ? { reviewerToken: ready.reviewerToken() } : {}), ...(resumed ? { resumed: true } : {}) });
   if (uiEventsEnabled()) { emitUiEvent({ kind: "invite", token, ...join, ...(relayUrl ? { relayUrl } : { localOnly }) }); return; }
+  printingAsHost(ready.hostName);
   if (resumed) console.log(`\n${out.success(`${out.label("Resumed room")} ${out.value(canonicalRoomCode(code) ?? code)}`)} ${out.muted(resumed.reconnecting ? `${resumed.reconnecting} ${resumed.reconnecting === 1 ? "person is" : "people are"} reconnecting` : "Invites still work.")}`);
   console.log(`\n${out.label("Invite someone with")}`);
   if (relayUrl) console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));

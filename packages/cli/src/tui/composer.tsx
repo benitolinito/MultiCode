@@ -3,7 +3,7 @@ import { Box, Text, type Key } from "ink";
 import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
 import { describeSpend, formatCost, formatTokens, usageTotals } from "@multicode/protocol";
-import { canCompact, contextView, promptAllowance } from "@multicode/protocol/room-reducer";
+import { canCompact, contextView, promptAllowance, promptAuthor } from "@multicode/protocol/room-reducer";
 import { approvalModeLabel, effortLabel, oneLine, policyNotice, type SessionState, type SlashCommand } from "../session-model.js";
 import { colorFor, nextCursor, previousCursor } from "./text.js";
 import { accent } from "./theme.js";
@@ -277,15 +277,15 @@ export function QueueTray({ state, width }: { state: SessionState; width: number
   return (
     <Box flexDirection="column" marginTop={1}>
       <Text dimColor>Up next</Text>
-      {queue.slice(0, 3).map((prompt, index) => (
+      {queue.slice(0, 3).map((prompt, index) => { const author = oneLine(promptAuthor(state.room, prompt)); return (
         <Box key={prompt.promptId}>
           <Box flexShrink={0}><Text dimColor>  {index + 1}. </Text></Box>
-          <Box width={Math.min(Math.floor(width / 3), stringWidth(prompt.participantId === state.room.selfId ? "You" : prompt.participantName))} flexShrink={0}>
-            <Text color={colorFor(prompt.participantName)} wrap="truncate-end">{prompt.participantId === state.room.selfId ? "You" : oneLine(prompt.participantName)}</Text>
+          <Box width={Math.min(Math.floor(width / 3), stringWidth(author))} flexShrink={0}>
+            <Text color={colorFor(prompt.participantName)} wrap="truncate-middle">{author}</Text>
           </Box>
           <Text dimColor wrap="truncate-end">  {oneLine(prompt.text)}</Text>
         </Box>
-      ))}
+      ); })}
       {queue.length > 3 ? <Text dimColor>  … {queue.length - 3} more</Text> : null}
     </Box>
   );

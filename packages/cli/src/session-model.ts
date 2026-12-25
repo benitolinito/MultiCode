@@ -1,6 +1,9 @@
 import {
   agentModesOf,
   approvalOutcome,
+  besideCommand,
+  joinedUnderSameName,
+  promptAuthor,
   planFeedbackText,
   sessionGrantText,
   canRun,
@@ -40,11 +43,13 @@ export type TranscriptItem = Distribute<
   | { kind: "log"; level: LogLevel; text: string }
   | { kind: "invite"; token: string; command: string; invite: string; localOnly?: boolean; expanded?: boolean }
   /** `images`: how many images came with the prompt; only the host and the agent see them. */
-  | { kind: "prompt"; author: string; self: boolean; text: string; steered?: boolean; images?: number }
+  | { kind: "prompt"; author: string; self: boolean; by?: string; text: string; steered?: boolean; images?: number }
   | { kind: "message"; text: string }
   /** A finished thought: one line with its headline, or the whole text when `full` (from /thinking). */
   | { kind: "thinking"; text: string; headline?: string; durationMs?: number; full?: boolean }
   | { kind: "tool"; name: string; detail: string; status: ToolStatus; output: string; durationMs?: number }
+  /** An open approval in full, from its box's "see all of it". */
+  | { kind: "request"; approval: ApprovalView }
   /** `expired`: nobody decided; the turn ended, the agent exited, or the agent withdrew the request. */
   | { kind: "decision"; outcome: "approved" | "denied" | "stopped" | "answered" | "skipped" | "expired"; text: string }
   | { kind: "diff"; files: WorkspaceDiffFile[]; additions: number; deletions: number }
@@ -115,7 +120,9 @@ export interface SessionState {
   refusedDecision?: { kind: "approval" | "input"; requestId: string | number; at: number };
 }
 
-export interface TurnPrompt { author: string; self: boolean; text: string }
+export interface TurnPrompt { author: string; self: boolean; by?: string; text: string }
+/** Who a prompt is shown as from: `by` when that is more than a name (an id beside it, or who edited it), else "You" or the name. */
+export const promptBy = ({ author, self, by }: Pick<TurnPrompt, "author" | "self" | "by">): string => by ?? (self ? "You" : author);
 /** A turn that ended: who prompted it and with what, and how many files changed in the diff it ended with (0 for none). */
 export interface ChangedTurn extends TurnPrompt { turnId: string; files: number }
 /**
@@ -175,7 +182,7 @@ export function findInTranscript(transcript: readonly TranscriptItem[], query: s
   const pattern = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
   const searched = (item: TranscriptItem): Array<[source: string, text: string]> => {
     switch (item.kind) {
-      case "prompt": return [[item.self ? "You" : item.author, item.text]];
+      case "prompt": return [[promptBy(item), item.text]];
       case "message": return [[agentName, item.text]];
       case "thinking": return [[`${agentName} (thinking)`, item.text]];
       case "tool": return [[item.name, `${item.detail}\n${item.output}`]];
@@ -348,7 +355,7 @@ function noteDiff(state: SessionState, diff: { text?: string; truncated?: boolea
 function noteTurn(state: SessionState, turnId: string, files: number): SessionState {
   const known = state.changedTurns.find((entry) => entry.turnId === turnId);
   // A turn keeps the prompt it was first noted with: a diff may arrive after the next prompt has started.
-  const prompt = known ? { author: known.author, self: known.self, text: known.text } : state.turnPrompt ?? { author: "Someone", self: false, text: "" };
+  const prompt = known ? { author: known.author, self: known.self, ...(known.by ? { by: known.by } : {}), text: known.text } : state.turnPrompt ?? { author: "Someone", self: false, text: "" };
   const turn: ChangedTurn = { turnId, ...prompt, files: Math.max(files, known?.files ?? 0) };
   // In place when known, so a late diff doesn't move its turn after later ones.
   if (known) return { ...state, changedTurns: state.changedTurns.map((entry) => entry === known ? turn : entry) };
@@ -426,13 +433,13 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
       return append(state, { kind: "event", tone: "muted", text: historyTruncatedNotice });
     case "replaySettled":
       // A truncated replay can lose the running prompt's start; a reconnect has already shown it.
-      return fact.activePrompt && !fact.promptShown ? append({ ...state, turnPrompt: turnPrompt(fact.activePrompt, fact.activePrompt.participantId === state.room.selfId) }, promptItem(fact.activePrompt, fact.activePrompt.participantId === state.room.selfId)) : state;
+      return fact.activePrompt && !fact.promptShown ? append({ ...state, turnPrompt: turnPrompt({ prompt: fact.activePrompt, author: promptAuthor(state.room, fact.activePrompt), self: fact.activePrompt.participantId === state.room.selfId }) }, promptItem({ prompt: fact.activePrompt, author: promptAuthor(state.room, fact.activePrompt), self: fact.activePrompt.participantId === state.room.selfId })) : state;
     case "promptStarted":
-      return append({ ...state, turnPrompt: turnPrompt(fact.prompt, fact.self) }, promptItem(fact.prompt, fact.self));
+      return append({ ...state, turnPrompt: turnPrompt(fact) }, promptItem(fact));
     case "promptSteered":
-      return append(state, promptItem(fact.prompt, fact.self, true));
+      return append(state, promptItem(fact, true));
     case "interruptRequested":
-      return append(state, { kind: "event", tone: "warning", text: `${fact.self ? "You" : fact.name} stopped the turn` });
+      return append(state, { kind: "event", tone: "warning", text: `${fact.self ? "You" : fact.label} stopped the turn` });
     case "turnEnded":
       // Its streams and tools were settled just before; show its plan, then mark its end.
       return append(endTurn(noteTurn(state, fact.turnId, 0), fact.plan?.items), { kind: "turn", ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}), ...(fact.status && fact.status !== "completed" ? { status: fact.status } : {}) });
@@ -468,11 +475,11 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
     case "promptLimit":
       return append(state, { kind: "event", tone: "muted", text: fact.initial && fact.limit ? welcomeLimitNotice(fact.limit) : promptLimitNotice(fact.limit) });
     case "participantJoined":
-      return append(state, { kind: "event", tone: "muted", text: `${fact.participant.name} joined as ${roleName(fact.participant).replace(/^(the|a) /, "")}` });
+      return append(state, { kind: "event", tone: "muted", text: `${fact.label} joined as ${roleName(fact.participant).replace(/^(the|a) /, "")}${fact.firstConnection ? "" : joinedUnderSameName}` });
     case "participantLeft":
-      return append(state, { kind: "event", tone: "muted", text: `${fact.name} left` });
+      return append(state, { kind: "event", tone: "muted", text: `${fact.label} left` });
     case "roleChanged":
-      return append(state, { kind: "event", tone: "muted", text: `${fact.self ? "You are" : `${fact.participant.name} is`} now ${roleName(fact.participant)}` });
+      return append(state, { kind: "event", tone: "muted", text: `${fact.self ? "You are" : `${fact.label} is`} now ${roleName(fact.participant)}` });
     case "agentModeChanged":
       return append(state, { kind: "event", tone: "muted", text: `Approval mode is now ${approvalModeLabel(fact.to)}` });
     case "agentConfigChanged":
@@ -513,8 +520,10 @@ function applyFact(state: SessionState, fact: RoomFact): SessionState {
   }
 }
 
-const turnPrompt = (prompt: QueuedPrompt, self: boolean): TurnPrompt => ({ author: prompt.participantName, self, text: prompt.text });
-const promptItem = (prompt: QueuedPrompt, self: boolean, steered = false): NewItem => ({ kind: "prompt", author: prompt.participantName, self, text: prompt.text, ...(steered ? { steered } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
+/** `author`: the prompt's, as `promptAuthor` shows it. */
+interface PromptFrom { prompt: QueuedPrompt; author: string; self: boolean }
+const turnPrompt = ({ prompt, author: by, self }: PromptFrom): TurnPrompt => ({ author: prompt.participantName, self, ...(by !== (self ? "You" : prompt.participantName) ? { by } : {}), text: prompt.text });
+const promptItem = (from: PromptFrom, steered = false, { prompt } = from): NewItem => ({ kind: "prompt", ...turnPrompt(from), ...(steered ? { steered } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
 
 /** What no reducer family decides: room errors and the agent's status. */
 function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind: "room" }>["message"]): SessionState {
@@ -536,7 +545,7 @@ function applyRoomMessage(state: SessionState, message: Extract<UiEvent, { kind:
 
 /** " · Ana" after a decision someone made; hosts before decision attribution name nobody. */
 const byActor = (actorName: string | undefined): string => actorName?.trim() ? ` · ${actorName.trim()}` : "";
-const approvalSubject = (view: ApprovalView | undefined): string => view?.isPlan ? "Plan" : view?.command ?? view?.summary ?? view?.heading ?? "Request";
+const approvalSubject = (view: ApprovalView | undefined): string => view?.isPlan ? "Plan" : view && besideCommand(view) ? `${view.heading} ${view.command}` : view?.command ?? view?.summary ?? view?.heading ?? "Request";
 const questionSubject = (question: PendingQuestion | undefined): string => question?.questions.map((item) => item.header || item.question).join(" · ") || "Question";
 
 /** A turn ended, or the agent exited: its status line goes, and its plan is shown. */

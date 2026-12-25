@@ -136,8 +136,11 @@ describe("alertContext", () => {
     ["a viewer", viewOf("p2", [ada, person("p2", "Grace", ["viewer"])])],
     ["a closed room", createRoomView()],
   ])("matches what both clients built for %s", (_label, view) => {
-    expect(alertContext(view)).toEqual(cliBefore(view));
-    expect(alertContext(view)).toEqual(vscodeBefore(view));
+    // `people` only tells names apart in the alert's text.
+    const { people, ...context } = alertContext(view);
+    expect(people).toEqual({ participants: view.participants, selfId: view.selfId });
+    expect(context).toEqual(cliBefore(view));
+    expect(context).toEqual(vscodeBefore(view));
   });
 });
 

@@ -123,7 +123,8 @@ describe("approval with a typed request (approvals:typed-approval-request)", () 
     for (const { message, previous } of requests) {
       // A client before request never reads it: the details-only reading is what it shows.
       const { request: _ignored, ...details } = message.event as Requested;
-      const { requestId: _id, approvalKind: _kind, truncated: _truncated, isPlan: _plan, ...view } = approvalView(details, "Codex");
+      // Nor does it say that a file change came without what it writes.
+      const { requestId: _id, approvalKind: _kind, truncated: _truncated, isPlan: _plan, incomplete: _incomplete, cautions: _cautions, ...view } = approvalView(details, "Codex");
       expect(view, String(details.requestId)).toEqual(previous);
     }
   });

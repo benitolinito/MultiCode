@@ -680,6 +680,31 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("prints a long plan in full on v, which then takes one press, until another request takes its place", async () => {
+    const { child, instance, lines, clock } = await startHost();
+    const plan = (last: string) => `${Array.from({ length: 14 }, (_, index) => `- Step ${index + 1}`).join("\n")}\n- ${last}`;
+    const ask = (last: string) => child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 8, approvalKind: "claude.tool.ExitPlanMode", details: { toolName: "ExitPlanMode" }, request: { kind: "plan", title: "Plan", toolName: "ExitPlanMode", plan: plan(last) } } } });
+    ask("Delete the backups");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Approve the plan without seeing all"));
+    expect(instance.lastFrame()).toContain("v to see all of it");
+    expect(instance.frames.join("")).not.toContain("Delete the backups");
+    clock.advance();
+    instance.stdin.write("v");
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("without seeing all"));
+    expect(instance.frames.join("")).toContain("Delete the backups");
+
+    // The same ID, asked again with another plan: nothing of that one has been seen.
+    ask("Drop the tables");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Approve the plan without seeing all"));
+    clock.advance();
+    instance.stdin.write("v");
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("without seeing all"));
+    clock.advance();
+    instance.stdin.write("1");
+    await waitFor(() => expect(lines).toEqual(["/approve 8 accept"]));
+    instance.cleanup();
+  });
+
   it("shows a tool's arguments, and asks twice for a command with hidden characters", async () => {
     const { child, instance, lines, clock } = await startHost();
     const url = "https://docs.example.org/x?q=1";

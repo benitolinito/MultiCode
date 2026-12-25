@@ -237,7 +237,7 @@ describe("joinRoom", () => {
     host.closeLatest(closeCode.reconnect, "KICK\u001b[2J\u001b]52;c;ZWNobyBoaQ==\u0007");
     await vi.waitFor(() => expect(errors.join("\n")).toContain("KICK"));
     const printed = errors.join("\n");
-    expect(printed).toContain("/approve rq accept --partial");
+    expect(printed).toContain(" accept --partial|decline|cancel");
     expect(printed).toContain("RELAY-NOTICE");
     // Only this CLI's own colours remain.
     expect(printed.replace(/\u001b\[[0-9;]*m/g, "")).not.toMatch(/[\u0007\u001b\u009b]/);

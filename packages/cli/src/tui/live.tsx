@@ -2,7 +2,7 @@ import React from "react";
 import { Box, Text, useAnimation } from "ink";
 import stringWidth from "string-width";
 import { describeAgentStatus, reasoningHeadline, type AgentPlanItem } from "@multicode/protocol";
-import type { OpenStream, RunningTool } from "@multicode/protocol/room-reducer";
+import { promptAuthor, type OpenStream, type RunningTool } from "@multicode/protocol/room-reducer";
 import { oneLine, type SessionState } from "../session-model.js";
 import { formatDuration, outputPreview, spinnerFrames, truncate } from "./text.js";
 import { Blink, Result, ToolLabel } from "./gutter.js";
@@ -62,12 +62,13 @@ export function WorkingLine({ state, canStop, width, thinking }: { state: Sessio
   // Whole seconds, as in Claude Code: tenths flicker on a line that redraws every second.
   const startedAt = activePromptStartedAt ?? thinking?.startedAt, ms = startedAt ? Math.max(0, Date.now() - startedAt) : undefined;
   const elapsed = ms === undefined ? undefined : ms < 1_000 ? "0s" : formatDuration(ms);
-  const self = activePrompt?.participantId === selfId;
-  const author = activePrompt ? oneLine(activePrompt.participantName) : undefined;
+  const author = activePrompt ? oneLine(promptAuthor(state.room, activePrompt)) : undefined;
+  // "your prompt", "Ada's prompt", or "the prompt by Ada (edited by Grace)".
+  const whose = activePrompt?.editedBy?.length ? `the prompt by ${author === undefined ? "" : author.replace(/^You /, "you ")}` : `${activePrompt?.participantId === selfId ? "your" : `${author}'s`} prompt`;
   const agent = state.room.agentConfig?.displayName ?? "Agent";
   const headline = thinking ? reasoningHeadline(thinking.text, true) : undefined;
-  const label = headline ? `${headline}…` : `${agent} is working${author ? ` on ${self ? "your" : author + "'s"} prompt` : ""}…`;
-  const compact = headline ? `${headline}…` : author ? `Working · ${self ? "You" : author}` : "Working…";
+  const label = headline ? `${headline}…` : `${agent} is working${author ? ` on ${whose}` : ""}…`;
+  const compact = headline ? `${headline}…` : author ? `Working · ${author}` : "Working…";
   const detail = [elapsed, canStop ? "esc to stop" : undefined].filter(Boolean).join(" · ");
   const suffix = detail ? ` (${detail})` : "";
   const warning = state.status?.tone === "warning";

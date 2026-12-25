@@ -12,6 +12,11 @@ const frame = (item: TranscriptItem, width = 64): string => {
 };
 
 describe("TranscriptEntry", () => {
+  it("shows a prompt from who really sent it: an id beside a copied name, and who edited it", () => {
+    expect(frame({ id: 1, kind: "prompt", author: "Ada", self: true, text: "Fix it" })).toContain("› You  Fix it");
+    expect(frame({ id: 2, kind: "prompt", author: "You", self: false, by: "You (3f2a9c1b)", text: "Fix it" })).toContain("› You (3f2a9c1b)  Fix it");
+  });
+
   it("marks a skipped question with a quiet dash, not a failure's ✗", () => {
     expect(frame({ id: 1, kind: "decision", outcome: "skipped", text: "Storage · Ada" })).toContain("– Skipped · Storage · Ada");
     expect(frame({ id: 2, kind: "decision", outcome: "denied", text: "npm test · Ada" })).toContain("✗ Denied");

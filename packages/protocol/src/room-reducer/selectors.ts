@@ -60,7 +60,7 @@ export function promptAllowance(view: RoomView): { limited: boolean; used: numbe
 }
 
 /** What roomAlert needs, from the view as it was before the message is applied. */
-export const alertContext = (view: RoomView): AlertContext => ({ selfId: view.selfId, selfName: self(view)?.name, canReview: can(view, "reviewer"), activePrompt: view.activePrompt, activeStartedAt: view.activePromptStartedAt });
+export const alertContext = (view: RoomView): AlertContext => ({ selfId: view.selfId, selfName: self(view)?.name, people: { participants: view.participants, selfId: view.selfId }, canReview: can(view, "reviewer"), activePrompt: view.activePrompt, activeStartedAt: view.activePromptStartedAt });
 
 /** Whether /compact is offered: the agent can compact and this person can prompt. */
 export const canCompact = (view: RoomView): boolean => canCompactAgent(view.agentConfig) && can(view, "prompter");

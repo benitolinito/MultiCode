@@ -11,9 +11,10 @@ import {
   decisionDigest,
   decisionKey,
   fitAgentEvent,
-  foldPolicyCase,
   shortParticipantId,
   shortParticipantIdLength,
+  participantLabel,
+  sameParticipantName,
   trackDecisions,
   SessionKeyError,
   DisplayNameError,
@@ -289,6 +290,8 @@ export class RoomHost {
   private readonly ownWindows = new Set<string>();
   /** Whose prompter role the host took away, by participant ID; see `newcomersView`. */
   private readonly demoted: Set<string>;
+  /** The key the window the host hosts from proved itself with (`grantOwnWindow`). */
+  private ownWindowKey: string | undefined;
   /**
    * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
    * out cut, and whether it offered "Allow for this session" (only then may an accept carry that scope).
@@ -405,7 +408,7 @@ export class RoomHost {
     const match = picked[0];
     if (!match || new Set(picked.map((connection) => connection.participant.id)).size > 1) {
       const people = new Map(admitted.map(({ participant }) => [participant.id, participant]));
-      const named = [...people.values()].filter((participant) => foldPolicyCase(participant.name) === foldPolicyCase(query));
+      const named = [...people.values()].filter((participant) => sameParticipantName(participant.name, query));
       if (!named.length) throw new Error(`No one with the id ${query} is in the room. /participants lists who is.`);
       const line = ({ id, name, joinedAt, capabilities }: RoomParticipant) => `  ${shortParticipantId(id)}  ${name}, connected since ${new Date(joinedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, ${capabilities.includes("prompter") ? "can prompt" : "watching"}${capabilities.includes("reviewer") ? " and review" : ""}`;
       throw new Error(`Anyone can call themselves ${query}, so say who gets the room by id. ${named.length === 1 ? "The one here now is" : "The ones here now are"}:\n${named.map(line).join("\n")}\nThen: /handoff ${shortParticipantId((named[0] as RoomParticipant).id)} full|summary`);
@@ -730,8 +733,8 @@ export class RoomHost {
     // A reconnect with the same rejoin key keeps the role away. The invite still proves itself under any other key.
     const rememberedInvite = this.returning.rolesChanged(participantId, target.participant.capabilities, hadReviewer && !hasReviewer);
     const invited = target.connection.reviewerByInvite === true || rememberedInvite;
-    this.broadcast({ type: "participant.capabilities", participantId, capabilities: target.participant.capabilities });
-    const { name } = target.participant, warnings: string[] = [];
+    this.broadcast({ type: "participant.capabilities", participantId, capabilities: target.participant.capabilities, ...(target.participant.hostWindow ? { hostWindow: true as const } : {}) });
+    const name = this.labelOf(target.participant), warnings: string[] = [];
     // The invite proves itself under any key, so a newcomer who proves it isn't held to viewing either.
     if (invited && ((hadReviewer && !hasReviewer) || (hadPrompter && !hasPrompter))) {
       warnings.push(`${name} joined with the reviewer invite and can ${hadReviewer && !hasReviewer ? "become a reviewer" : "prompt"} again by rejoining with it. To stop that, replace the invite with /reviewer-invite new (multicode reviewer-invite --new) and give the new one to the reviewers you keep.`);
@@ -747,8 +750,13 @@ export class RoomHost {
     const own = [...this.connections.values()].find((connection): connection is Extract<Connection, { stage: "admitted" }> => connection.stage === "admitted" && connection.rejoinKey === rejoinKey);
     if (!own) throw new Error("This window isn't connected to the room");
     this.ownWindows.add(own.participant.id);
+    // So nobody takes it for someone who copied the host's name. Kept for the window's own reconnects.
+    this.ownWindowKey = rejoinKey;
+    const known = own.participant.hostWindow;
+    own.participant.hostWindow = true;
     // The prompter role too: a window that reloads is a newcomer, who may start as a viewer.
     if (!["prompter", "reviewer"].every((role) => own.participant.capabilities.some((capability) => capability === role))) this.setParticipantCapabilities(own.participant.id, [...own.participant.capabilities, "prompter", "reviewer"]);
+    else if (!known) this.broadcast({ type: "participant.capabilities", participantId: own.participant.id, capabilities: own.participant.capabilities, hostWindow: true });
   }
 
   /**
@@ -757,16 +765,16 @@ export class RoomHost {
    * theirs is gone.
    */
   private noteNewcomer(participant: RoomParticipant, wantsToPrompt: boolean): void {
-    const { name, capabilities } = participant, limit = this.usage.promptLimit;
+    const { capabilities } = participant, name = this.labelOf(participant), limit = this.usage.promptLimit;
     if (!wantsToPrompt || capabilities.includes("reviewer")) return;
-    const handle = /^[\p{L}\p{N}._-]+$/u.test(name) && this.participants().filter((other) => other.name === name).length === 1 ? name : participant.id;
+    const handle = /^[\p{L}\p{N}._-]+$/u.test(name) ? name : participant.id;
     if (!capabilities.includes("prompter")) {
       this.options.onWarning?.(`${name} is new to this room and joined as a viewer, because you stopped someone from prompting. To let them prompt: /grant ${handle} prompter. To let every newcomer: /allow-newcomers.`);
       return;
     }
     if (limit === null) return;
     const gone = this.usage.prompters().find((other) => other.id !== this.host.id && !(other.id && (this.findParticipant(other.id) || this.isReviewer(other.id)))
-      && (other.prompts >= limit || other.name.toLocaleLowerCase() === name.toLocaleLowerCase()));
+      && (other.prompts >= limit || sameParticipantName(other.name, participant.name)));
     if (gone) this.options.onWarning?.(`${name} is new to this room and has ${limit === 1 ? "1 prompt" : `${limit} prompts`} of their own. If they are ${gone.name}, who left after ${gone.prompts === 1 ? "1 prompt" : `${gone.prompts} prompts`}, you can stop them with /revoke ${handle} prompter.`);
   }
 
@@ -776,8 +784,8 @@ export class RoomHost {
    * warning this participant already got; losing the reviewer role forgets it, so a later grant warns again.
    */
   private warnOlderReviewer(participant: RoomParticipant, features: ReadonlySet<string>, repeat = true): void {
-    const warning = !features.has(clientFeature.decisionDigest) ? `${participant.name} runs an older MultiCode and can't approve or answer until they update.`
-      : !features.has(clientFeature.approvalViewV2) ? `${participant.name} runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.`
+    const warning = !features.has(clientFeature.decisionDigest) ? `${this.labelOf(participant)} runs an older MultiCode and can't approve or answer until they update.`
+      : !features.has(clientFeature.approvalViewV2) ? `${this.labelOf(participant)} runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.`
       : undefined;
     const already = this.warnedReviewers.get(participant.id) === warning;
     this.warnedReviewers.delete(participant.id);
@@ -926,6 +934,7 @@ export class RoomHost {
       capabilities,
       protocolCapabilities,
       ...(hello.client?.version ? { version: hello.client.version } : {}),
+      ...(rejoinKey && rejoinKey === this.ownWindowKey ? { hostWindow: true as const } : {}),
     };
     if (remembered) this.usage.recognised(participant);
     if (rejoinKey) this.returning.admitted(rejoinKey, participant, reviewerByInvite);
@@ -1064,7 +1073,7 @@ export class RoomHost {
         if (!changed) { this.sendTo(conn, { type: "agent.config", config: before }); return; }
         this.publishAgentConfig({ ...before, model: message.model, effort: message.effort });
         // Everyone's prompts run on the host's account: say who changed what they cost.
-        this.notice("settings-changed", `${participant.name} ${changed}.`, "muted");
+        this.notice("settings-changed", `${this.labelOf(participant)} ${changed}.`, "muted");
         return;
       }
       case "prompt.update":
@@ -1091,7 +1100,7 @@ export class RoomHost {
           this.broadcast({ type: "prompt.updated", prompt: updated });
           // Clients that don't show `editedBy` still show this. Once per editor, not for each change they save.
           if (editors && participant.id !== queued.participantId && !queued.editedBy?.some((editor) => editor.participantId === participant.id)) {
-            this.notice("prompt-edited", `${participant.name} edited ${queued.participantName}'s queued prompt.`, "muted");
+            this.notice("prompt-edited", `${this.labelOf(participant)} edited ${this.labelOf({ id: queued.participantId, name: queued.participantName })}'s queued prompt.`, "muted");
           }
           return;
         }
@@ -1201,6 +1210,9 @@ export class RoomHost {
     this.checkpointSender.cancel(conn);
     this.broadcast({ type: "participant.left", participantId: connection.participant.id, name: connection.participant.name });
   }
+
+  /** Someone's name for a line everyone reads, told apart from anyone here whose name looks the same. */
+  labelOf(person: { id: string; name: string }): string { return participantLabel({ participants: [this.host, ...this.participants()] }, person); }
 
   private findParticipant(participantId: string): { conn: number; participant: RoomParticipant; connection: Extract<Connection, { stage: "admitted" }> } | undefined {
     for (const [conn, connection] of this.connections) {

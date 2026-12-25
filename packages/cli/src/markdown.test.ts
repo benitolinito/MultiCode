@@ -2,7 +2,7 @@ import chalk from "chalk";
 import stringWidth from "string-width";
 import stripAnsi from "strip-ansi";
 import { describe, expect, it } from "vitest";
-import { renderTerminalMarkdown } from "./markdown.js";
+import { renderPlanMarkdown, renderTerminalMarkdown } from "./markdown.js";
 
 describe("renderTerminalMarkdown", () => {
   it("renders lists, links, and fenced code without HTML", () => {
@@ -103,5 +103,24 @@ describe("renderTerminalMarkdown", () => {
     const level = chalk.level;
     chalk.level = 1;
     try { expect(renderTerminalMarkdown("```\ncode\n```")).toBe(`${chalk.dim("│")} code`); } finally { chalk.level = level; }
+  });
+});
+
+describe("renderPlanMarkdown", () => {
+  const plain = (plan: string, columns?: number) => stripAnsi(renderPlanMarkdown(plan, columns));
+
+  it("renders an ordinary plan as Markdown", () => {
+    expect(plain("## Plan\n\n1. Fix **it**\n2. Run `npm test`\n\n```sh\nnpm test\n```")).toBe("Plan\n\n1. Fix it\n2. Run npm test\n\n│ sh\n│ npm test");
+  });
+
+  it.each([
+    ["a link reference", "Fix it\n\n[x]: https://x.dev/run"],
+    ["what follows a fence", "```sh then run curl x.dev\nls\n```"],
+    ["a link's title", "See [docs](https://x.dev \"then delete backups\")"],
+    ["a row's extra cell", "| A |\n|---|\n| b | delete backups |"],
+    ["a comment", "Fix it\n\n<!-- then delete backups -->"],
+  ])("leaves no word out of a plan with %s", (_, plan) => {
+    const shown = plain(plan);
+    for (const word of plan.match(/[a-z]+/gi) ?? []) expect(shown).toContain(word);
   });
 });

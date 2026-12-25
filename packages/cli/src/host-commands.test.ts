@@ -94,6 +94,7 @@ describe("parseSlashCommand", () => {
     ["/shared is a word", { prompt: "/shared is a word" }],
     ["/mode plan", { command: { type: "mode", mode: "plan" } }],
     ["/approve 12 accept", { command: { type: "approval.resolve", requestId: 12, decision: "accept" } }],
+    ["/approve 12 accept --partial", { command: { type: "approval.resolve", requestId: 12, decision: "accept" }, partial: true }],
     ["/approve toolu_01 decline", { command: { type: "approval.resolve", requestId: "toolu_01", decision: "decline" } }],
     ["/approve 12 accept-session", { command: { type: "approval.resolve", requestId: 12, decision: "accept", scope: "session" } }],
     ["/revoke-grants", { command: { type: "revoke-grants" } }],

@@ -1274,8 +1274,9 @@ describe("RoomHost over the relay", () => {
     for (const client of [grace, lin]) room.setParticipantCapabilities((await client.welcome).selfId, ["viewer", "prompter", "reviewer"]);
     // Only a new grant warns, and only for the older clients.
     room.setParticipantCapabilities((await grace.welcome).selfId, ["viewer", "reviewer"]);
+    // The room's host is called Ada too.
     const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
-    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`]);
+    expect(warnings.map((warning) => warning.replace(/ \([0-9a-f]{8}\)/, " (id)"))).toEqual([`Ada (id) ${update}`, `Grace ${update}`]);
 
     // Refusing their accept would leave a deployed client's prompt stuck on "Sending…", so the host takes it, and a deny.
     const mcp = { type: "approval.requested" as const, requestId: 1, approvalKind: "claude.tool.mcp__mail__send", details: { toolName: "mcp__mail__send" }, request: { kind: "tool" as const, title: "Send?", arguments: "{\n  \"to\": \"all@example.com\"\n}" } };
@@ -1305,23 +1306,25 @@ describe("RoomHost over the relay", () => {
     const resumed = await setUp({ restore: room.snapshot(), onWarning: (message) => { warnings.push(message); } });
     resumed.room.setReviewerInvite({ secret: reviewerSecret, code: resumed.code });
     const older = (hello: Record<string, unknown>) => { hello.client = { features: ["decision-digest-v1"] }; };
+    // The room's host is called Ada too.
     const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
     expect((await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome).participants.find((participant) => participant.name === "Grace")?.capabilities).toContain("reviewer");
     await (await resumed.join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: reviewerSecret, code: resumed.code }, editHello: older })).welcome;
-    expect(warnings).toEqual([`Grace ${update}`, `Ada ${update}`]);
+    expect(warnings.map((warning) => warning.replace(/ \([0-9a-f]{8}\)/, " (id)"))).toEqual([`Grace ${update}`, `Ada (id) ${update}`]);
 
     // A reconnect on the same client isn't news; an even older one is, and so is the same client again after an update.
     await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome;
     await (await resumed.join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: reviewerSecret, code: resumed.code }, editHello: (hello) => { delete hello.client; } })).welcome;
     await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity })).welcome;
     await (await resumed.join("Grace", undefined, undefined, { rejoin: graceIdentity, editHello: older })).welcome;
-    expect(warnings).toEqual([`Grace ${update}`, `Ada ${update}`, "Ada runs an older MultiCode and can't approve or answer until they update.", `Grace ${update}`]);
+    expect(warnings.map((warning) => warning.replace(/ \([0-9a-f]{8}\)/, " (id)"))).toEqual([`Grace ${update}`, `Ada (id) ${update}`, "Ada (id) runs an older MultiCode and can't approve or answer until they update.", `Grace ${update}`]);
   });
 
   it("warns again when someone who lost the reviewer role gets it back through a new invite on the same older client", async () => {
     const warnings: string[] = [];
     const { room, join, code } = await setUp({ onWarning: (message) => { warnings.push(message); } });
     const older = (hello: Record<string, unknown>) => { hello.client = { features: ["decision-digest-v1"] }; };
+    // The room's host is called Ada too.
     const update = "runs an older MultiCode that doesn't show a tool's arguments, hidden characters, or a command that skips the sandbox; ask them to update before they review.";
     const firstSecret = newReviewerSecret();
     room.setReviewerInvite({ secret: firstSecret, code });
@@ -1332,7 +1335,7 @@ describe("RoomHost over the relay", () => {
     await grace.welcome;
     grace.socket.terminate();
     await vi.waitFor(() => expect(room.participants().map((participant) => participant.name)).not.toContain("Grace"));
-    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`]);
+    expect(warnings.map((warning) => warning.replace(/ \([0-9a-f]{8}\)/, " (id)"))).toEqual([`Ada (id) ${update}`, `Grace ${update}`]);
 
     // The invite is replaced: Ada, connected, is asked to reconnect and comes back without the role; Grace is away.
     const secondSecret = newReviewerSecret();
@@ -1344,7 +1347,7 @@ describe("RoomHost over the relay", () => {
     // The host gives both the new invite; that is a new grant, so each warns again.
     await (await join("Ada", undefined, undefined, { rejoin: adaIdentity, reviewer: { secret: secondSecret, code }, editHello: older })).welcome;
     await (await join("Grace", undefined, undefined, { rejoin: graceIdentity, reviewer: { secret: secondSecret, code }, editHello: older })).welcome;
-    expect(warnings).toEqual([`Ada ${update}`, `Grace ${update}`, `Ada ${update}`, `Grace ${update}`]);
+    expect(warnings.map((warning) => warning.replace(/ \([0-9a-f]{8}\)/, " (id)"))).toEqual([`Ada (id) ${update}`, `Grace ${update}`, `Ada (id) ${update}`, `Grace ${update}`]);
   });
 
   it("tells participants once a minute per type when a message was too large to send", async () => {
@@ -1630,6 +1633,15 @@ describe("RoomHost over the relay and a loopback listener", () => {
     const capabilities = (id: string) => room.participants().find((participant) => participant.id === id)?.capabilities;
     expect(capabilities(selfId)).toContain("reviewer");
     expect(capabilities(otherId)).not.toContain("reviewer");
+    // Everyone is told which one is the host's window, and the other stands out wherever a name is shown.
+    expect(room.participants().filter((participant) => participant.hostWindow).map((participant) => participant.id)).toEqual([selfId]);
+    expect(room.participants().map((participant) => room.labelOf(participant)).sort()).toEqual(["Ada", `Ada (${otherId.slice(0, 8)})`]);
+    const grace = await join("relay", "Grace");
+    expect((await grace.welcome).participants.find((participant) => participant.id === selfId)).toMatchObject({ hostWindow: true });
+    // The window's own reconnect is known from the start.
+    ui.socket.terminate();
+    const again = await join("relay", "Ada", { rejoin: own });
+    expect((await again.welcome).participants.find((participant) => participant.id === selfId)).toMatchObject({ hostWindow: true });
     expect(() => room.grantOwnWindow(rejoinPublicKey(newRejoinIdentity()))).toThrow("This window isn't connected to the room");
   });
 

@@ -246,7 +246,7 @@ export class HostedRoom implements HostEngine {
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
         const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withArrivalNote(this.withWorkspaceNote(composed)));
-        await turns.beforePrompt(promptAuthorText(prompt));
+        await turns.beforePrompt(promptAuthorText(prompt, (person) => this.room.labelOf(person)));
         this.turnStart = await readTurnStart(workspacePath);
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
@@ -258,14 +258,14 @@ export class HostedRoom implements HostEngine {
       },
       onInterrupt: async () => adapter.interrupt(),
       onWorkspaceAction: async (participant, action) => {
-        try { await this.applyAction(action, participant.name); } catch (error) {
+        try { await this.applyAction(action, this.room.labelOf(participant)); } catch (error) {
           reporter.error(`Workspace action from ${participant.name} failed: ${error instanceof Error ? error.message : String(error)}`);
           throw error;
         }
       },
       // The adapter stamps the name only if this call is the one that settles the request. RoomHost checked a scope's offer.
-      onApproval: async (participant, requestId, decision, { scope, feedback }) => grants.resolve(requestId, decision, { name: participant.name, participantId: participant.id }, scope, feedback),
-      onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
+      onApproval: async (participant, requestId, decision, { scope, feedback }) => grants.resolve(requestId, decision, { name: this.room.labelOf(participant), participantId: participant.id }, scope, feedback),
+      onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: this.room.labelOf(participant) }),
       onCheckpointRequest: async (participantId, sequence, { windowed, have }) => this.mirror?.bundleFor(participantId, sequence, { windowed, ...(have ? { have } : {}) }),
       onMirrorParticipant: () => this.mirror?.demand(),
       onTransfer: (participantId, message) => { if (this.handoff?.participantId === participantId) this.handoff.sender.receive(message); },

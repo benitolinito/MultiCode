@@ -1,13 +1,29 @@
 import chalk, { chalkStderr } from "chalk";
-import { approvalText, approvalView, canonicalRoomCode, planFeedbackText, promptAuthorText, describeAgentStatus, type AgentEvent, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
+import { approvalContent, approvalText, approvalView, canonicalRoomCode, joinedUnderSameName, participantLabel, plainLine, planFeedbackText, promptAuthorText, sameParticipantName, describeAgentStatus, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage, type WorkspaceDiff } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "./markdown.js";
 import { writeTerminal } from "./terminal-output.js";
-import { sanitizeTerminalValue } from "./terminal-text.js";
+import { sanitizeTerminalText, sanitizeTerminalValue } from "./terminal-text.js";
 import { emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 import { historyTruncatedNotice, promptLimitNotice, welcomeLimitNotice, workspaceActionSummary } from "@multicode/protocol/room-reducer";
 
 export let activeAgentDisplayName = "Agent";
-export function setActiveAgentDisplayName(name: string): void { activeAgentDisplayName = name; }
+/** The name comes from the host, and is printed ahead of what the agent says: one plain line. */
+export function setActiveAgentDisplayName(name: string): void { activeAgentDisplayName = plainLine(sanitizeTerminalText(name), 64) || "Agent"; }
+
+/** Who is in the room, as the messages printed so far say, to tell apart people of one name. */
+let people: { participants: RoomParticipant[]; selfId?: string } = { participants: [] };
+/** The room this process hosts: no message says who its host is. */
+export function printingAsHost(name: string): void {
+  people = { participants: [{ id: "host", name, joinedAt: "", host: true, synced: true, capabilities: ["host"] }], selfId: "host" };
+}
+const byline = (prompt: QueuedPrompt): string => promptAuthorText(prompt, (person) => participantLabel(people, person));
+
+/** The open approvals printed here that a reviewer can't plainly see, by request id (see `ApprovalView.cautions`). */
+const cautioned = new Set<string>();
+/** Why accepting a printed request takes `--partial`, when it does. For an accept typed without it. */
+export function partialRefusal(requestId: string | number): string | undefined {
+  return cautioned.has(String(requestId)) ? `Nothing was allowed: you can't plainly see all that request ${sanitizeTerminalText(String(requestId))} does. To allow it anyway: /approve ${sanitizeTerminalText(String(requestId))} accept --partial` : undefined;
+}
 
 export const out = {
   success: (message: string) => `${chalk.green("✓")} ${message}`,
@@ -96,12 +112,18 @@ function writeAgentEvent(event: AgentEvent): void {
     case "tool.completed":
       console.error(event.status === "completed" ? err.success(`${event.displayName} completed`) : err.warning(`${event.displayName} ${event.status}`));
       break;
-    case "approval.requested":
+    case "approval.requested": {
+      const view = approvalView(event), content = approvalContent(view);
+      if (view.cautions) cautioned.add(String(event.requestId)); else cautioned.delete(String(event.requestId));
       console.error(`\n${err.warning(`${err.label("Approval required on the host")} ${err.muted(`(${event.approvalKind}, request ${event.requestId})`)}`)}`);
-      for (const line of approvalText(approvalView(event)).split("\n")) console.error(`  ${line}`);
-      console.error(err.muted(`  Resolve with /approve ${event.requestId} accept|decline|cancel${approvalView(event).isPlan ? `, or send the plan back with /approve ${event.requestId} decline "what to change"` : ""}, or grant a participant reviewer capability.`));
+      // The plan or the files first and in full, so what is asked and how to answer stay on screen however long they are.
+      if (content) for (const line of [...content.split("\n"), ""]) console.error(`  ${line}`);
+      for (const line of approvalText(view).split("\n")) console.error(`  ${line}`);
+      console.error(err.muted(`  Resolve with /approve ${event.requestId} accept${view.cautions ? " --partial" : ""}|decline|cancel${view.isPlan ? `, or send the plan back with /approve ${event.requestId} decline "what to change"` : ""}, or grant a participant reviewer capability.`));
       break;
+    }
     case "approval.resolved":
+      cautioned.delete(String(event.requestId));
       if (event.withdrawn) console.error(`\n${err.warning(`${err.label("Approval withdrawn")} ${err.muted(`(request ${event.requestId} withdrawn: ${event.reason ?? "no longer needed"})`)}`)}`);
       else console.error(`\n${err.success(`${err.label("Approval resolved")} ${err.muted(`(request ${event.requestId}: ${event.decision}${byActor(event)})`)}`)}`);
       if (!event.withdrawn && event.decision === "decline" && typeof event.feedback === "string" && event.feedback.trim()) console.error(`  ${planFeedbackText(event.feedback.trim(), event.actorName)}`);
@@ -138,6 +160,7 @@ function writeAgentEvent(event: AgentEvent): void {
       break;
     case "turn.completed":
       printedStatus = "";
+      cautioned.clear();
       for (const [itemId, item] of streamingAssistantItems) {
         if (item.turnId === event.turnId) finishAssistantMessage(itemId);
       }
@@ -159,10 +182,11 @@ export function printRoomMessage(message: RoomServerMessage, includeAgent = true
 function writeRoomMessage(message: RoomServerMessage, includeAgent: boolean): void {
   switch (message.type) {
     case "room.welcome":
+      people = { participants: message.participants, selfId: message.selfId };
       console.log(out.success(`${out.label("Joined room")} ${out.value(canonicalRoomCode(message.roomId) ?? message.roomId)}`));
-      console.log(`  ${out.muted("Participants")} ${message.participants.map((participant) => participant.name).join(", ")}`);
+      console.log(`  ${out.muted("Participants")} ${message.participants.map((participant) => participantLabel(people, participant)).join(", ")}`);
       // With history, the running prompt and latest diff print in order inside it.
-      if (message.activePrompt && !message.history) console.log(`  ${out.muted("Active prompt")} ${out.label(promptAuthorText(message.activePrompt))}: ${message.activePrompt.text}`);
+      if (message.activePrompt && !message.history) console.log(`  ${out.muted("Active prompt")} ${out.label(byline(message.activePrompt))}: ${message.activePrompt.text}`);
       if (message.queue.length) console.log(`  ${chalk.yellow(message.queue.length)} ${out.muted("prompt(s) waiting")}`);
       if (message.latestDiff && !message.history) writeWorkspaceDiff(message.latestDiff);
       announcedPromptLimit = message.promptLimit ?? null;
@@ -178,29 +202,37 @@ function writeRoomMessage(message: RoomServerMessage, includeAgent: boolean): vo
       announcedPromptLimit = message.promptLimit;
       console.error(`\n${err.info("◆", promptLimitNotice(message.promptLimit))}`);
       break;
-    case "participant.joined":
-      console.error(`\n${err.info("+", `${err.label(message.participant.name)} joined the room`)}`);
+    case "participant.joined": {
+      const { participant } = message, others = people.participants.filter((other) => other.id !== participant.id);
+      const shared = others.some((other) => sameParticipantName(other.name, participant.name));
+      people = { ...people, participants: [...others, participant] };
+      console.error(`\n${err.info("+", `${err.label(participantLabel(people, participant))} joined the room${shared ? joinedUnderSameName : ""}`)}`);
       break;
+    }
     case "participant.left":
-      console.error(`\n${err.muted(`− ${message.name} left the room`)}`);
+      console.error(`\n${err.muted(`− ${participantLabel(people, { id: message.participantId, name: message.name })} left the room`)}`);
+      people = { ...people, participants: people.participants.filter((other) => other.id !== message.participantId) };
+      break;
+    case "participant.capabilities":
+      if (message.hostWindow) people = { ...people, participants: people.participants.map((other) => other.id === message.participantId ? { ...other, hostWindow: true } : other) };
       break;
     case "prompt.queued":
-      console.error(`\n${err.info("→", `${err.label(message.prompt.participantName)} queued prompt ${err.muted(`#${message.position}`)}: ${message.prompt.text}`)}`);
+      console.error(`\n${err.info("→", `${err.label(byline(message.prompt))} queued prompt ${err.muted(`#${message.position}`)}: ${message.prompt.text}`)}`);
       break;
     case "prompt.started":
-      console.error(`\n${err.info("▶", `${err.label(promptAuthorText(message.prompt))}: ${message.prompt.text}`)}`);
+      console.error(`\n${err.info("▶", `${err.label(byline(message.prompt))}: ${message.prompt.text}`)}`);
       break;
     case "prompt.updated":
-      console.error(`\n${err.info("✎", `Queued prompt changed. ${err.label(promptAuthorText(message.prompt))}: ${message.prompt.text}`)}`);
+      console.error(`\n${err.info("✎", `Queued prompt changed. ${err.label(byline(message.prompt))}: ${message.prompt.text}`)}`);
       break;
     case "prompt.removed":
       console.error(`\n${err.muted(`− Queued prompt ${message.promptId} removed`)}`);
       break;
     case "prompt.steered":
-      console.error(`\n${err.info("↪", `${err.label(promptAuthorText(message.prompt))} steered: ${message.prompt.text}`)}`);
+      console.error(`\n${err.info("↪", `${err.label(byline(message.prompt))} steered: ${message.prompt.text}`)}`);
       break;
     case "agent.interrupt.requested":
-      console.error(`\n${err.warning(`${err.label(message.name)} stopped the current turn`)}`);
+      console.error(`\n${err.warning(`${err.label(participantLabel(people, { id: message.participantId, name: message.name }))} stopped the current turn`)}`);
       break;
     case "agent.event":
       if (includeAgent) writeAgentEvent(message.event);

@@ -426,6 +426,7 @@ export function filesFromPatch(text: string): WorkspaceDiffFile[] {
 }
 
 export function roleName(participant: RoomParticipant): string {
+  if (participant.hostWindow) return "the host's own window";
   if (participant.host || participant.capabilities.includes("host")) return "the host";
   if (participant.capabilities.includes("reviewer")) return "a reviewer";
   if (participant.capabilities.includes("prompter")) return "a prompter";

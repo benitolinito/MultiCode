@@ -88,7 +88,8 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
 
 /** How the terminal shows a slash command's result, when it is not the command's plain result. */
 type SlashView = "participants" | "limit" | "spend";
-type SlashCommand = { command: HostCommand; view?: SlashView } | { prompt: string } | { error: string };
+/** `partial`: an accept that says the person knows they can't plainly see all of the request (`--partial`). */
+type SlashCommand = { command: HostCommand; view?: SlashView; partial?: true } | { prompt: string } | { error: string };
 
 /** `/discard <hunk-id> <path>`: the ID first, since a path may hold spaces. */
 export const discardPattern = /^\/discard\s+([A-Za-z0-9_-]{22})\s+(\S[\s\S]*)$/;
@@ -170,9 +171,10 @@ export function parseSlashCommand(line: string): SlashCommand {
     return "error" in feedback ? feedback : { command: { type: "approval.resolve", requestId: parseApprovalRequestId(match[1] as string), decision: "decline", feedback: feedback.feedback } };
   }
   // `accept-session` (the TUI's "Allow for this session") is an accept that grants the command for the session.
-  if ((match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)$/.exec(text))) {
+  if ((match = /^\/approve\s+(\S+)\s+(accept|accept-session|decline|cancel)(\s+--partial)?$/.exec(text))) {
     const requestId = parseApprovalRequestId(match[1] as string);
-    return { command: match[2] === "accept-session" ? { type: "approval.resolve", requestId, decision: "accept", scope: "session" } : { type: "approval.resolve", requestId, decision: match[2] as ApprovalDecision } };
+    const partial = match[3] ? { partial: true as const } : {};
+    return { command: match[2] === "accept-session" ? { type: "approval.resolve", requestId, decision: "accept", scope: "session" } : { type: "approval.resolve", requestId, decision: match[2] as ApprovalDecision }, ...partial };
   }
   if (text.startsWith("/answer ")) {
     try { const answer = structuredAnswerCommand(text); return answer ? { command: { type: "input.resolve", ...answer } } : { error: "Usage: /answer <request-id> <JSON answers or cancel>" }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }

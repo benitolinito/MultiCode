@@ -467,6 +467,58 @@ exports[`golden conversation > yields the same facts and view as before 3`] = `
     "activePrompt": null,
     "activeStartedAt": undefined,
     "canReview": false,
+    "people": {
+      "participants": [
+        {
+          "capabilities": [
+            "viewer",
+            "prompter",
+            "reviewer",
+            "host",
+          ],
+          "host": true,
+          "id": "host",
+          "joinedAt": "2026-01-01T00:00:00.000Z",
+          "name": "Ada",
+          "synced": true,
+        },
+        {
+          "capabilities": [
+            "viewer",
+            "prompter",
+          ],
+          "host": false,
+          "id": "p_1",
+          "joinedAt": "2026-01-01T00:00:01.000Z",
+          "name": "Grace",
+          "synced": true,
+        },
+        {
+          "capabilities": [
+            "viewer",
+            "prompter",
+          ],
+          "host": false,
+          "id": "p_2",
+          "joinedAt": "2026-01-01T00:00:02.000Z",
+          "name": "Grace",
+          "synced": true,
+        },
+        {
+          "capabilities": [
+            "viewer",
+            "prompter",
+            "reviewer",
+          ],
+          "host": false,
+          "id": "p_3",
+          "joinedAt": "2026-01-01T00:00:03.000Z",
+          "name": "Ben",
+          "synced": true,
+        },
+      ],
+      "selfId": "p_2",
+    },
     "selfId": "p_2",
     "selfName": "Grace",
   },

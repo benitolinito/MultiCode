@@ -3,6 +3,7 @@ import MarkdownIt, { type Token } from "markdown-it";
 import stringWidth from "string-width";
 import stripAnsi from "strip-ansi";
 import wrapAnsi from "wrap-ansi";
+import { showsEveryWord } from "@multicode/protocol";
 import { sanitizeTerminalText as safe } from "./terminal-text.js";
 import { accent } from "./tui/theme.js";
 
@@ -10,6 +11,8 @@ import { accent } from "./tui/theme.js";
 interface Block { kind: "text" | "code" | "table" | "list" | "quote"; lines: string[] }
 
 const parser = new MarkdownIt({ html: false, linkify: true, typographer: false });
+/** For a plan someone approves: a link reference stays the text it was written as, instead of leaving no trace. */
+const planParser = new MarkdownIt({ html: false, linkify: true, typographer: false }).disable("reference");
 const railed = (line: string): string => `${chalk.dim("│")} ${line}`;
 
 /**
@@ -21,8 +24,20 @@ export function renderTerminalMarkdown(source: string, columns = Number.POSITIVE
   return join(renderBlocks(tokens, { index: 0 }, columns), () => true).join("\n").trimEnd();
 }
 
+/**
+ * A plan as the person who approves it reads it: Markdown, with what follows a code block's fence too, or the plan as it
+ * was written when Markdown would leave a word of it out.
+ */
+export function renderPlanMarkdown(plan: string, columns = Number.POSITIVE_INFINITY): string {
+  const rendered = join(renderBlocks(planParser.parse(plan, {}), { index: 0, fences: true }, columns), () => true).join("\n").trimEnd();
+  return showsEveryWord(plan, stripAnsi(rendered)) ? rendered : safe(plan);
+}
+
+/** Where the rendering is in the tokens; `fences`: a code block shows what its fence says after the marks. */
+interface Cursor { index: number; fences?: true }
+
 /** The blocks from `at.index` to the end of the container they are in; leaves `at.index` after its closing token. */
-function renderBlocks(tokens: Token[], at: { index: number }, columns: number): Block[] {
+function renderBlocks(tokens: Token[], at: Cursor, columns: number): Block[] {
   const blocks: Block[] = [];
   while (at.index < tokens.length) {
     const token = tokens[at.index++] as Token;
@@ -39,7 +54,7 @@ function renderBlocks(tokens: Token[], at: { index: number }, columns: number): 
       case "code_block":
         // The │ rail marks the block; no language tag, as in Claude Code. The code keeps the terminal's own text colour:
         // "bright black" is close to the background in many themes.
-        blocks.push({ kind: "code", lines: safe(token.content.replace(/\n$/, "")).split("\n").map(railed) });
+        blocks.push({ kind: "code", lines: [...(at.fences && token.info.trim() ? [chalk.dim(safe(token.info.trim()))] : []), ...safe(token.content.replace(/\n$/, "")).split("\n")].map(railed) });
         break;
       case "hr":
         blocks.push({ kind: "text", lines: [chalk.dim("─".repeat(36))] });
@@ -61,7 +76,7 @@ function renderBlocks(tokens: Token[], at: { index: number }, columns: number): 
   return blocks;
 }
 
-function renderList(tokens: Token[], at: { index: number }, columns: number, start?: number): string[] {
+function renderList(tokens: Token[], at: Cursor, columns: number, start?: number): string[] {
   const lines: string[] = [];
   for (let number = start; tokens[at.index]?.type === "list_item_open"; number = number === undefined ? undefined : number + 1) {
     at.index += 1;
@@ -75,7 +90,7 @@ function renderList(tokens: Token[], at: { index: number }, columns: number, sta
 }
 
 /** Leaves `at.index` after the table's closing token. */
-function renderTable(tokens: Token[], at: { index: number }, columns: number): string[] {
+function renderTable(tokens: Token[], at: Cursor, columns: number): string[] {
   const rows: string[][] = [];
   const aligned: string[] = [];
   for (; tokens[at.index]?.type !== "table_close"; at.index += 1) {

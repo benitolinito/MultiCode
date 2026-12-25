@@ -366,7 +366,7 @@ export function codexApprovalRequest(method: string, params: JsonObject, fileCha
   if (method === "item/commandExecution/requestApproval" satisfies ServerRequest["method"]) {
     const network = object(params.networkApprovalContext);
     const command = Array.isArray(params.command) ? shellCommand(params.command) : string(params.command);
-    const title = params.kind === "writeStdin" ? "Send input to a running command" : network ? `Allow Codex to reach ${string(network.host) ?? "the network"}?` : "Allow Codex to run a command?";
+    const title = params.kind === "writeStdin" ? `Send input to a running command${network ? `, letting it reach ${string(network.host) ?? "the network"}` : ""}` : network ? `Allow Codex to reach ${string(network.host) ?? "the network"}?` : "Allow Codex to run a command?";
     // Access the command asks for beyond the sandbox, which allowing it grants for that run.
     const permissions = permissionLines(object(params.additionalPermissions));
     return { kind: network ? "network" : "command", title, ...(command ? { command } : {}), ...(at ? { cwd: at } : {}), ...(reason ? { reason } : {}), ...(permissions.length ? { permissions } : {}) };

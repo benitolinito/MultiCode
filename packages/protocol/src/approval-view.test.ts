@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalOutcome, approvalText, planFeedbackText, hiddenCharactersWarning, outsideSandboxWarning, pullRequestHiddenCharactersWarning, pullRequestPreviewDetail, sessionGrantOptionId, sessionGrantText, approvalView, decisionDigest, decisionKey, decisionTransition, fileLine, type AgentEvent, type ApprovalRequest, type ApprovalView } from "./index.js";
+import { approvalOutcome, approvalContent, approvalText, showsEveryWord, planFeedbackText, hiddenCharactersWarning, outsideSandboxWarning, pullRequestHiddenCharactersWarning, pullRequestPreviewDetail, sessionGrantOptionId, sessionGrantText, approvalView, decisionDigest, decisionKey, decisionTransition, fileLine, type AgentEvent, type ApprovalRequest, type ApprovalView } from "./index.js";
 import * as reducer from "./room-reducer/index.js";
 
 type Requested = Extract<AgentEvent, { type: "approval.requested" }>;
@@ -68,7 +68,53 @@ describe("approvalView with a typed request", () => {
     const options: ApprovalRequest["options"] = [{ id: "accept", decision: "accept", label: "Go" }];
     const view = approvalView(typed({ kind: "file-change", title: "Change files?", toolName: "Edit", reason: "Why", cwd: "/w", files, options }, { title: "Old title", reason: "Old reason", toolName: "Old" }));
     expect(view).toEqual({ requestId: 1, approvalKind: "x", kind: "file-change", heading: "Change files?", isPlan: false, truncated: false, title: "Change files?", toolName: "Edit", reason: "Why", cwd: "/w", files, options });
-    expect(approvalText(view).split("\n")).toEqual(["Change files?", "Working directory: /w", "Why", "Create: a.ts", "Edit: b.ts", "Edit notebook: n.ipynb", "Edit: c.ts → d.ts"]);
+    expect(approvalText(view).split("\n")).toEqual(["Change files?", "Working directory: /w", "Why", "Create: a.ts", "Edit: b.ts (every occurrence)", "Edit notebook: n.ipynb (delete cell c1)", "Edit: c.ts → d.ts"]);
+    expect(approvalContent(view)).toBe("Create: a.ts\n  x\n\n\nEdit: b.ts (every occurrence)\n- a\n+ b\n\nEdit: c.ts → d.ts\n@@ -1 +1 @@\n-a\n+b");
+  });
+
+  it("names the host or the running command in the heading, which the command alone doesn't say", () => {
+    const network = { networkApprovalContext: { host: "x.dev", protocol: "https" } };
+    expect(approvalView(typed({ kind: "network", title: "Allow Codex to reach x.dev?", command: "curl x" }, network)).heading).toBe("Allow Codex to reach x.dev?");
+    expect(approvalView(typed({ kind: "command", title: "Send input to a running command", command: "python" }, { kind: "writeStdin" })).heading).toBe("Send input to a running command");
+    // A host from before the typed request sends Codex's params alone.
+    expect(approvalView(request_("item/commandExecution/requestApproval", { command: "curl x", ...network })).heading).toBe("Allow network access to x.dev?");
+    expect(approvalView(request_("item/commandExecution/requestApproval", { command: "python", kind: "writeStdin" })).heading).toBe("Send input to a running command");
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a change it doesn't know", { kind: "file-change", files: [{ path: "a", change: "teleport" }] }],
+    ["a change without its content", { kind: "file-change", files: [{ path: "a", change: "create" }] }],
+    ["no files", { kind: "file-change", files: [] }],
+    ["an update without a diff", { kind: "file-change", files: [{ path: "a", change: "patch", operation: "update", diff: "" }] }],
+    ["a file without a path", { kind: "file-change", files: [{ path: "a", change: "create", content: "x" }, { change: "create", content: "y" }] }],
+    ["an edit that isn't whole", { kind: "file-change", files: [{ path: "a", change: "edit", edits: [{ oldText: "a", newText: "b" }, { oldText: "c" }] }] }],
+    ["a cell without its source", { kind: "file-change", files: [{ path: "a", change: "notebook-cell", editMode: "replace" }] }],
+    ["a permission that isn't text", { kind: "permissions", permissions: ["Write: /w", { path: "/" }] }],
+    ["a plan without its text", { kind: "plan" }],
+    ["a command without its text", { kind: "command" }],
+  ])("says that not all is shown for %s", (_, request) => {
+    const view = approvalView(typed({ title: "T", ...request }));
+    expect(view).toMatchObject({ incomplete: true, truncated: false, cautions: [expect.stringContaining("shown")] });
+    expect(approvalText(view)).toContain(view.cautions![0]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a command", { kind: "command", command: "npm test" }],
+    ["a plan", { kind: "plan", plan: "1. Fix" }],
+    ["a new empty file", { kind: "file-change", files: [{ path: "a", change: "create", content: "" }, { path: "b", change: "patch", operation: "add", diff: "" }] }],
+    ["a rename", { kind: "file-change", files: [{ path: "a", change: "patch", operation: "update", diff: "", movePath: "b" }] }],
+    ["a deleted cell", { kind: "file-change", files: [{ path: "a", change: "notebook-cell", editMode: "delete" }] }],
+    ["a file tool's arguments", { kind: "file-change", arguments: "{}" }],
+    ["a permission", { kind: "permissions", permissions: ["Network access"] }],
+  ])("has nothing to caution about for %s", (_, request) => {
+    expect(approvalView(typed({ title: "T", ...request }))).not.toHaveProperty("cautions");
+  });
+
+  it("says why, in the agent's words, when the agent's adapter couldn't tell what a patch does", () => {
+    const view = approvalView({ ...typed({ kind: "file-change", title: "T", files: [], reason: "Codex didn't say which files." }), truncated: true });
+    expect(view.cautions).toEqual(["Part of this request can't be shown. You haven't seen all of it."]);
+    expect(approvalText(view)).toContain("Codex didn't say which files.");
+    expect(approvalView({ ...typed({ kind: "command", command: "x" }), truncated: true, omittedBytes: 5_000 }).cautions).toEqual(["Part of this request (≈5 KB) was too large to show. You haven't seen all of it."]);
   });
 
   it("reads commands, plans, networks and permissions from the request", () => {
@@ -356,4 +402,12 @@ describe("decisionTransition", () => {
     expect(reducer.approvalView).toBe(approvalView);
     expect(reducer.decisionTransition).toBe(decisionTransition);
   });
+});
+
+describe("showsEveryWord", () => {
+  it.each([
+    ["1. Fix\n1. Test **it**", "1. Fix\n2. Test it", true],
+    ["Fix\n\n[a]: https://x.dev \"run it\"", "Fix", false],
+    ["Fix it, then fix it", "Fix it, then it", false],
+  ])("compares %j with %j", (plan, shown, whole) => { expect(showsEveryWord(plan, shown)).toBe(whole); });
 });

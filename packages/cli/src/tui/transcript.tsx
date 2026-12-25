@@ -4,7 +4,8 @@ import stringWidth from "string-width";
 import { describeSpend, describeUsage, promptCount, shortParticipantId, usageTotals, type RoomParticipant } from "@multicode/protocol";
 import { renderTerminalMarkdown } from "../markdown.js";
 import { roleName } from "@multicode/protocol/room-reducer";
-import type { TranscriptItem } from "../session-model.js";
+import { promptBy, type TranscriptItem } from "../session-model.js";
+import { ApprovalInFull } from "./decisions.js";
 import { Gutter, Result, ToolLabel } from "./gutter.js";
 import { Header, type Tip } from "./header.js";
 import { PlanList } from "./live.js";
@@ -62,7 +63,7 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
       );
     case "prompt": {
       const color = colorFor(item.author);
-      const name = item.self ? "You" : item.author;
+      const name = promptBy(item);
       return (
         <Box marginTop={1} flexDirection="column">
           <Box>
@@ -106,6 +107,8 @@ export function TranscriptEntry({ item, width, afterTool }: { item: TranscriptIt
         </Box>
       );
     }
+    case "request":
+      return <ApprovalInFull approval={item.approval} width={width} />;
     case "decision": {
       const good = item.outcome === "approved" || item.outcome === "answered", expired = item.outcome === "expired";
       // Skipping a question is a choice, not a failure: a quiet dash, not a ✗.

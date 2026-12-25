@@ -1,5 +1,6 @@
-import { approvalView, trackDecisions, type DecisionKey } from "./approval-view.js";
+import { approvalView, besideCommand, trackDecisions, type DecisionKey } from "./approval-view.js";
 import type { QueuedPrompt, RoomServerMessage } from "./index.js";
+import { participantLabel, type People } from "./names.js";
 
 /** Something in the room that needs this person, worth a notification. */
 export interface RoomAlert {
@@ -10,6 +11,8 @@ export interface RoomAlert {
 export interface AlertContext {
   selfId?: string | undefined;
   selfName?: string | undefined;
+  /** Who is here, to tell apart two people of one name. */
+  people?: People;
   /** Whether this person can approve the agent's actions. */
   canReview: boolean;
   /** The prompt running before this message was applied. */
@@ -47,15 +50,17 @@ export function roomAlert(message: RoomServerMessage, context: AlertContext, now
     return undefined;
   }
   if (message.type === "prompt.queued" && !mine(message.prompt) && mentions(message.prompt.text, context.selfName)) {
-    return { kind: "mention", text: `${message.prompt.participantName} mentioned you: ${preview(message.prompt.text)}` };
+    const { participantId: id, participantName: name } = message.prompt;
+    return { kind: "mention", text: `${context.people ? participantLabel(context.people, { id, name }) : name} mentioned you: ${preview(message.prompt.text)}` };
   }
   if (message.type !== "agent.event") return undefined;
   const event = message.event;
   if (event.type === "approval.requested" && context.canReview) {
     const view = approvalView(event);
-    const cut = view.truncated ? " (too large to show in full)" : "";
+    const cut = view.omittedBytes ? " (too large to show in full)" : view.incomplete ? " (not all of it can be shown)" : "";
+    const beside = besideCommand(view);
     const where = view.outsideSandbox ? " outside the sandbox" : "";
-    return { kind: "approval", text: `${view.command ? `Approval needed to run${where}: ${preview(view.command)}` : "The agent is waiting for an approval"}${cut}` };
+    return { kind: "approval", text: `${beside ? `Approval needed: ${beside} ${preview(view.command ?? "")}` : view.command ? `Approval needed to run${where}: ${preview(view.command)}` : "The agent is waiting for an approval"}${cut}` };
   }
   if (event.type === "input.requested" && (mine(context.activePrompt) || context.canReview)) {
     return { kind: "question", text: `The agent has a question: ${preview(event.questions[0]?.question ?? "")}` };

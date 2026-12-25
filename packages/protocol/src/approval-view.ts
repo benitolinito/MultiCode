@@ -9,14 +9,20 @@ export type ApprovalFileView = ApprovalFileChange | { path: string; change: "unk
 export interface ApprovalView {
   requestId: string | number; approvalKind: string; kind: ApprovalKind; isPlan: boolean; truncated: boolean;
   omittedBytes?: number; // roughly how much of a truncated request was left out
-  heading: string; // while pending: "Approve this plan?", "Run this command?", the title, or "<agent> wants to continue"
+  /** While pending: "Approve this plan?", "Run this command?", the title, or "<agent> wants to continue". The title too
+   * for a command that isn't just run (network access, input to one already running): only it says what is asked. */
+  heading: string;
   title?: string; command?: string; cwd?: string; reason?: string; summary?: string; toolName?: string; plan?: string;
   files?: ApprovalFileView[]; permissions?: string[]; options?: ApprovalOption[]; arguments?: string; // from the typed `request` only
   /** The title, command, working directory, reason, file paths, permissions, summary or arguments held invisible,
    * control or direction-changing characters, each shown as `<U+202E>`, or a file's text or the plan holds a bidi control
-   * or invisible characters ordinary text doesn't use (shown as written), or control characters (spelled out). Allowing the request takes the same two steps as
-   * a cut one. */
+   * or invisible characters ordinary text doesn't use (shown as written), or control characters (spelled out). */
   hiddenCharacters?: true;
+  /** Part of what allowing it does is not in this view: the host cut it, or didn't say what a file change writes. */
+  incomplete?: true;
+  /** Why the reviewer can't plainly see what they would allow, a sentence each: `incomplete`, then `hiddenCharacters`.
+   * With any, every client shows them above its choices and takes a second step to allow the request. */
+  cautions?: string[];
   /** A command asks to run outside the sandbox: every client shows `outsideSandboxWarning`, set apart as a warning. */
   outsideSandbox?: true;
   /** How a command runs otherwise, when that differs from the default, one line each: in the background, or its timeout. */
@@ -108,19 +114,29 @@ function written(value: string | undefined, found: () => void): string | undefin
   return value;
 }
 
-/** One file of a typed request, checked field by field; a known change with a malformed body shows its path only. */
-function fileView(value: unknown, found: () => void): ApprovalFileView[] {
+/**
+ * One file of a typed request, checked field by field; a known change with a malformed body shows its path only.
+ * `missing` is called when what the change writes isn't all in the view.
+ */
+function fileView(value: unknown, found: () => void, missing: () => void): ApprovalFileView[] {
   const file = record(value);
-  if (!file || !text(file.path)) return [];
+  if (!file || !text(file.path)) { missing(); return []; }
   const path = text(revealed(file.path, found)) as string, change = raw(file.change);
   const content = written(raw(file.content), found), source = written(raw(file.source), found), diff = written(raw(file.diff), found), cellId = text(revealed(file.cellId, found)), movePath = text(revealed(file.movePath, found));
   if ((change === "create" || change === "overwrite") && content !== undefined) return [{ path, change, content }];
   if (change === "edit") {
     const edits = list(file.edits).flatMap((item) => { const edit = record(item), oldText = written(raw(edit?.oldText), found), newText = written(raw(edit?.newText), found); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(edit?.replaceAll === true ? { replaceAll: true } : {}) }]; });
+    if (edits.length < list(file.edits).length) missing();
     if (edits.length) return [{ path, change, edits }];
   }
+  if (change === "notebook-cell" && source === undefined && file.editMode !== "delete") missing();
   if (change === "notebook-cell" && (file.editMode === "replace" || file.editMode === "insert" || file.editMode === "delete")) return [{ path, change, editMode: file.editMode, ...(cellId ? { cellId } : {}), ...(source !== undefined ? { source } : {}) }];
-  if (change === "patch" && (file.operation === "add" || file.operation === "delete" || file.operation === "update") && diff !== undefined) return [{ path, change, operation: file.operation, diff, ...(movePath ? { movePath } : {}) }];
+  if (change === "patch" && (file.operation === "add" || file.operation === "delete" || file.operation === "update") && diff !== undefined) {
+    // An empty file added or deleted has no lines, and a rename alone changes none.
+    if (file.operation === "update" && !diff && !movePath) missing();
+    return [{ path, change, operation: file.operation, diff, ...(movePath ? { movePath } : {}) }];
+  }
+  missing();
   return [{ path, change: "unknown" }];
 }
 
@@ -134,6 +150,18 @@ function optionView(value: unknown): ApprovalOption[] {
   return option && id && label && isApprovalDecision(option.decision) ? [{ id, decision: option.decision, label, ...(description ? { description } : {}) }] : [];
 }
 
+const runHeading = "Run this command?";
+/** The request beside its command, when it asks for more than running it: "Allow Codex to reach x.dev?". */
+export const besideCommand = (view: Pick<ApprovalView, "command" | "heading">): string | undefined => view.command && view.heading !== runHeading ? view.heading : undefined;
+
+/** Codex's params for input to a command that already runs. */
+const stdin = (details: Record<string, unknown>): boolean => details.kind === "writeStdin";
+/** What Codex's own params ask for beside a command, from a host that predates titles for it. */
+function askedFor(details: Record<string, unknown>, prose: (value: unknown) => string | undefined): string | undefined {
+  const network = record(details.networkApprovalContext);
+  return network ? `Allow network access to ${prose(network.host) ?? "an unnamed host"}?` : stdin(details) ? "Send input to a running command" : undefined;
+}
+
 export function approvalView(event: Extract<AgentEvent, { type: "approval.requested" }>, agentName = "The agent"): ApprovalView {
   const details: Record<string, unknown> = record(event.details) ?? {};
   const input = record(details.input);
@@ -144,8 +172,9 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
   // written, but a bidi control or a hidden payload in them still flags the request.
   // A terminal client spells control characters out before this runs, and says so (sanitizeTerminalValue).
   let hidden = (event as { hiddenCharacters?: unknown }).hiddenCharacters === true;
-  const found = () => { hidden = true; }, shown = (value: unknown) => text(revealed(value, found)), prose = (value: unknown) => text(revealed(value, found, true));
-  const toolName = text(typed?.toolName) ?? text(details.toolName), title = prose(typed?.title) ?? prose(details.title), cwd = shown(typed?.cwd) ?? shown(details.cwd);
+  let missing = false;
+  const found = () => { hidden = true; }, lost = () => { missing = true; }, shown = (value: unknown) => text(revealed(value, found)), prose = (value: unknown) => text(revealed(value, found, true));
+  const toolName = text(typed?.toolName) ?? text(details.toolName), title = prose(typed?.title) ?? prose(details.title) ?? askedFor(details, prose), cwd = shown(typed?.cwd) ?? shown(details.cwd);
   const command = typed ? shown(typed.command)
     : shown(Array.isArray(details.command) ? shellCommand(details.command) : details.command) ?? (toolName === "Bash" ? shown(input?.command) : undefined);
   // How a command runs (Claude's Bash options); a host that predates `request` sent them in the input only.
@@ -153,11 +182,10 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
   const outsideSandbox = runs?.outsideSandbox === true, runNotes = commandRunNotes(runs?.background === true, runs?.timeoutMs);
   const isPlan = typed ? typed.kind === "plan" : toolName === "ExitPlanMode";
   const plan = isPlan ? written(text(typed ? typed.plan : input?.plan), found) : undefined;
-  const heading = isPlan ? "Approve this plan?" : command ? "Run this command?" : title ?? `${agentName} wants to continue`;
-  const permissions = typed ? list(typed.permissions).flatMap((line) => shown(line) ?? []) : [];
+  const permissions = typed ? list(typed.permissions).flatMap((line) => { const permission = shown(line); if (!permission) lost(); return permission ?? []; }) : [];
   const summary = command ? undefined : prose(details.summary) ?? (permissions.length ? permissions.join("; ") : undefined);
   const reason = prose(typed?.reason) ?? prose(details.reason) ?? prose(details.description);
-  const files = typed ? list(typed.files).flatMap((file) => fileView(file, found)) : [], args = typed ? prose(typed.arguments) : undefined, allOptions = typed ? list(typed.options).flatMap(optionView) : [];
+  const files = typed ? list(typed.files).flatMap((file) => fileView(file, found, lost)) : [], args = typed ? prose(typed.arguments) : undefined, allOptions = typed ? list(typed.options).flatMap(optionView) : [];
   const sessionOption = allOptions.find((option) => option.id === sessionGrantOptionId && option.decision === "accept"), options = allOptions.filter((option) => option.id !== sessionGrantOptionId);
   const approvalKind = typeof event.approvalKind === "string" ? event.approvalKind : "";
   const kind: ApprovalKind = typed ? typed.kind as ApprovalKind : isPlan ? "plan" : command ? (details.networkApprovalContext ? "network" : "command")
@@ -165,7 +193,17 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
     : approvalKind.includes("permissions") ? "permissions" : "tool";
   // The host marks a request it had to cut on the event itself; `details.truncated` is the older, adapter-set form.
   const truncated = event.truncated === true || details.truncated === true;
+  const onlyTitled = kind === "network" || stdin(details);
+  const heading = isPlan ? "Approve this plan?" : command && !(onlyTitled && title) ? runHeading : title ?? `${agentName} wants to continue`;
+  // A tool's arguments, when they are what a file change has, say what it does.
+  if (kind === "file-change" && !files.length && !args) lost();
+  if (isPlan && !plan) lost();
+  if (typed?.kind === "command" && !command && !permissions.length && !stdin(details)) lost();
   const omittedBytes = truncated && typeof event.omittedBytes === "number" && event.omittedBytes > 0 ? event.omittedBytes : undefined;
+  const size = omittedBytes ? ` (≈${Math.max(1, Math.round(omittedBytes / 1024))} KB) was too large to show` : " can't be shown";
+  const incomplete = truncated ? `Part of this request${size}. You haven't seen all of it.`
+    : missing ? isPlan ? "The agent didn't send its plan, so it can't be shown." : `What this changes can't be shown${files.length ? " in full" : ""}. You haven't seen all of it.` : undefined;
+  const cautions = [...(incomplete ? [incomplete] : []), ...(hidden ? [hiddenCharactersWarning] : [])];
   return {
     requestId: event.requestId, approvalKind, kind, heading, isPlan, truncated, ...(omittedBytes ? { omittedBytes } : {}),
     ...(title ? { title } : {}), ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...(reason ? { reason } : {}),
@@ -173,6 +211,7 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
     ...(typed && (files.length || Array.isArray(typed.files)) ? { files } : {}), ...(permissions.length ? { permissions } : {}), ...(options.length ? { options } : {}),
     ...(sessionOption ? { sessionOption } : {}), ...(args ? { arguments: args } : {}), ...(hidden ? { hiddenCharacters: true as const } : {}),
     ...(outsideSandbox ? { outsideSandbox: true as const } : {}), ...(runNotes.length ? { runNotes } : {}),
+    ...(incomplete ? { incomplete: true as const } : {}), ...(cautions.length ? { cautions } : {}),
   };
 }
 
@@ -236,22 +275,50 @@ export const outsideSandboxWarning = "Runs outside the sandbox (dangerouslyDisab
 /**
  * The request as multi-line text: the title, then the command and each permission asked for (or the summary), any
  * outside-the-sandbox warning and how the command runs, working directory, reason, files, arguments, and any
- * hidden-character warning.
+ * cautions. Not the plan or what the files hold: `approvalContent` has those.
  */
 export function approvalText(view: ApprovalView): string {
   const files = (view.files ?? []).map(fileLine);
   const what = view.command ? [`Command: ${view.command}`, ...(view.permissions ?? [])] : view.permissions?.length ? view.permissions : [view.summary];
   const lines = [view.title, ...what, view.outsideSandbox ? `Warning: ${outsideSandboxWarning}` : undefined, ...(view.runNotes ?? []),
     view.cwd ? `Working directory: ${view.cwd}` : undefined, view.reason, ...files,
-    view.arguments ? `Arguments: ${view.arguments}` : undefined, view.hiddenCharacters ? hiddenCharactersWarning : undefined];
+    view.arguments ? `Arguments: ${view.arguments}` : undefined, ...(view.cautions ?? [])];
   return (lines.some(Boolean) ? lines : [view.approvalKind]).filter(Boolean).join("\n");
 }
 
-/** "Edit: src/a.ts", "Delete: old.ts", "Edit: a.ts → b.ts": what a file change does, in one line. */
+/** The plan, then each file's `fileLine` with what the change writes under it: what `approvalText` leaves out, as written. */
+export function approvalContent(view: ApprovalView): string {
+  return [...(view.plan ? [view.plan] : []), ...(view.files ?? []).flatMap((file) => { const body = fileText(file); return body ? [`${fileLine(file)}\n${body}`] : []; })].join("\n\n");
+}
+
+/** What a file change writes, as text lines: content, an edit's old and new text, a cell, or the patch. Unknown changes: none. */
+export function fileText(file: ApprovalFileView): string {
+  if (file.change === "create" || file.change === "overwrite") return file.content;
+  if (file.change === "edit") {
+    const { edits } = file;
+    return edits.map((edit) => [...(edit.replaceAll && edits.length > 1 ? ["Every occurrence:"] : []), ...edit.oldText.split("\n").map((line) => `- ${line}`), ...edit.newText.split("\n").map((line) => `+ ${line}`)].join("\n")).join("\n");
+  }
+  if (file.change === "notebook-cell") return file.source ?? "";
+  return file.change === "patch" ? file.diff : "";
+}
+
+/**
+ * Whether `shown`, the text a plan was rendered to, still has every word of it as often as the plan does. Markdown leaves
+ * some of its text out (reference definitions, link titles, a row's extra cells), and a reviewer has to know of all of it.
+ */
+export function showsEveryWord(plan: string, shown: string): boolean {
+  const words = (value: string) => value.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [], counts = new Map<string, number>();
+  for (const word of words(shown)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  // A list is numbered anew when it is drawn.
+  return words(plan.replace(/^([ \t>]*)\d+[.)]/gm, "$1")).every((word) => { const left = counts.get(word) ?? 0; counts.set(word, left - 1); return left > 0; });
+}
+
+/** "Edit: src/a.ts", "Delete: old.ts", "Edit: a.ts → b.ts", "Edit notebook: a.ipynb (delete cell c1)": what a file change does, in one line. */
 export function fileLine(file: ApprovalFileView): string {
   const verb = file.change === "patch" ? ({ add: "Create", delete: "Delete", update: "Edit" } as const)[file.operation]
     : ({ create: "Create", overwrite: "Overwrite", edit: "Edit", "notebook-cell": "Edit notebook", unknown: "Change" } as const)[file.change];
-  return `${verb}: ${file.path}${file.change === "patch" && file.movePath ? ` → ${file.movePath}` : ""}`;
+  const extent = file.change === "notebook-cell" ? ` (${file.editMode} ${file.cellId ? `cell ${file.cellId}` : "a cell"})` : file.change === "edit" && file.edits.length === 1 && file.edits[0]?.replaceAll ? " (every occurrence)" : "";
+  return `${verb}: ${file.path}${file.change === "patch" && file.movePath ? ` → ${file.movePath}` : ""}${extent}`;
 }
 
 /** An approval (`a:`) or question (`i:`) by request ID, for agent events and the client messages answering them. */

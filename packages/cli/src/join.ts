@@ -6,7 +6,7 @@ import { canRewindConversation, createRoomView, reduceRoom, self, undoableTurnId
 import { RoomClient } from "@multicode/room-client";
 import { structuredAnswerCommand } from "./agent.js";
 import { discardPattern, discardUsage, planFeedbackArgument, planFeedbackPattern, rewindPattern, rewindUsage, shownRequest } from "./host-commands.js";
-import { err, out, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
+import { err, out, partialRefusal, printRoomMessage, setActiveAgentDisplayName } from "./output.js";
 import { defaultRelayUrl, installStopHandlers, promptInput, remoteUrl } from "./room-common.js";
 import { emitSessionStatus, emitUiEvent, uiEventsEnabled } from "./ui-events.js";
 import { readGitAuthor } from "./pull-request.js";
@@ -233,10 +233,6 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
       if (view.agentConfig) setActiveAgentDisplayName(view.agentConfig.displayName);
       printRoomMessage(message);
       printed.update(view);
-      // The host refuses a plain accept of a request it had to cut; say how to allow it knowingly.
-      if (!uiEventsEnabled() && message.type === "agent.event" && message.event.type === "approval.requested" && message.event.truncated) {
-        console.error(err.warning(`  Part of this request was too large to show. To allow it without seeing all of it: /approve ${sanitizeTerminalText(String(message.event.requestId))} accept --partial`));
-      }
       if (message.type === "room.welcome" && !joined) {
         joined = true;
         emitSessionStatus({ kind: "joined", roomCode: invite.code });
@@ -282,6 +278,8 @@ export async function joinRoom(inviteArgument: string | undefined, options: { na
 
   const send = (message: RoomClientMessage): void => {
     if (isAnswer(message)) {
+      const refusal = message.type === "approval.resolve" && message.decision === "accept" && !message.acknowledgeTruncated && message.digest === undefined ? partialRefusal(message.requestId) : undefined;
+      if (refusal) { console.error(err.warning(refusal)); return; }
       const answer = printed.answer(message);
       if ("error" in answer) { console.error(err.error(sanitizeTerminalText(answer.error))); return; }
       if ("again" in answer) {

@@ -82,7 +82,7 @@ describe("approvalDisplay with files", () => {
       { heading: "Create: a.ts", lines: lines(12).split("\n"), hidden: 3, diff: false },
       { heading: "Edit: b.ts", lines: ["- x", "+ y", "+ z"], hidden: 0, diff: true },
       { heading: "Edit: c.ts → d.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], hidden: 0, diff: true },
-      { heading: "Edit notebook: n.ipynb", lines: [], hidden: 0, diff: false },
+      { heading: "Edit notebook: n.ipynb (delete a cell)", lines: [], hidden: 0, diff: false },
       { heading: "Change: blob.bin", lines: [], hidden: 0, diff: false },
     ]);
     expect(shown).toMatchObject({ hiddenLines: 3, partial: true, hidden: "… 3 more lines not shown" });
@@ -119,6 +119,25 @@ describe("approvalDisplay with files", () => {
   });
 });
 
+describe("approvalDisplay with a plan", () => {
+  const plan = (lines: number): ApprovalView => ({ requestId: 1, approvalKind: "x", kind: "plan", heading: "Approve this plan?", isPlan: true, truncated: false, plan: Array.from({ length: lines }, (_, index) => `${index + 1}. Step ${index + 1}`).join("\n") });
+
+  it("shows a short plan whole, with one confirm", () => {
+    expect(approvalDisplay(plan(12), 80)).toMatchObject({ hiddenLines: 0, partial: false, plan: expect.arrayContaining([expect.stringContaining("Step 12")]) });
+  });
+
+  it("counts the lines of a longer one, which takes two confirms until it has been viewed in full", () => {
+    expect(approvalDisplay(plan(15), 80)).toMatchObject({ hiddenLines: 3, partial: true, unseen: true, hidden: "… 3 more lines not shown" });
+    const viewed = approvalDisplay(plan(15), 80, true);
+    expect(viewed).toMatchObject({ partial: false, unseen: false });
+    expect(viewed).not.toHaveProperty("hidden");
+  });
+
+  it("still takes two for what no client was sent, however much was viewed", () => {
+    expect(approvalDisplay({ ...plan(15), truncated: true, incomplete: true, cautions: ["Cut."] }, 80, true)).toMatchObject({ partial: true, unseen: true });
+  });
+});
+
 describe("approvalDisplay with arguments and hidden characters", () => {
   const approval = (extra: Partial<ApprovalView>): ApprovalView => ({ requestId: 1, approvalKind: "x", kind: "tool", heading: "Allow?", isPlan: false, truncated: false, ...extra });
 
@@ -132,13 +151,13 @@ describe("approvalDisplay with arguments and hidden characters", () => {
   });
 
   it("asks twice for a request with hidden characters, even when all of it shows", () => {
-    const shown = approvalDisplay(approval({ kind: "command", command: "echo ok <U+202E>&& ls", hiddenCharacters: true }), 80);
+    const shown = approvalDisplay(approval({ kind: "command", command: "echo ok <U+202E>&& ls", hiddenCharacters: true, cautions: ["Hidden."] }), 80);
     expect(shown).toMatchObject({ lines: ["echo ok <U+202E>&& ls"], hiddenLines: 0, partial: true, unseen: false });
     expect(shown).not.toHaveProperty("hidden");
     // The label says why: everything shows, with the hidden characters spelled out.
     const sessionOption = { id: "accept-session", decision: "accept" as const, label: "Allow for this session" };
     expect(approvalOptions(approval({ hiddenCharacters: true, sessionOption }), shown.partial, shown.unseen).map((option) => option.label)).toEqual(["Allow despite hidden characters", "Deny", "Deny and end this turn", "Allow for this session despite hidden characters"]);
-    const cut = approvalDisplay(approval({ command: "ls", hiddenCharacters: true, truncated: true }), 80);
+    const cut = approvalDisplay(approval({ command: "ls", hiddenCharacters: true, truncated: true, incomplete: true, cautions: ["Cut.", "Hidden."] }), 80);
     expect(approvalOptions(approval({ hiddenCharacters: true }), cut.partial, cut.unseen)[0]?.label).toBe("Allow without seeing all");
   });
 });

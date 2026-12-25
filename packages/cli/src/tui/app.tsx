@@ -108,6 +108,8 @@ export function InteractiveCli({
   // Starts on Deny, so enter alone never allows.
   const [approvalChoice, setApprovalChoice] = useState(1);
   /** The approval whose "allow without seeing all" was pressed once and waits for a second press. */
+  /** The approval, and the request it was for, whose cut lines were printed into the scrollback. */
+  const [viewedApproval, setViewedApproval] = useState<string | undefined>(undefined);
   const [confirmingApproval, setConfirmingApproval] = useState<string | number | undefined>(undefined);
   /** The plan whose "Request changes" was chosen: the composer takes the changes, and the prompt draft waits in `stashedDraft`. */
   const [changesFor, setChangesFor] = useState<string | number | undefined>(undefined);
@@ -146,6 +148,7 @@ export function InteractiveCli({
   /** The digest of the request on screen: the answer carries it, so it can't reach another request that took over the ID. */
   const shownDigest = approval ? session.decisionDigests[decisionKey({ type: "approval.requested", requestId: approval.requestId })] : pendingQuestion ? session.decisionDigests[decisionKey(pendingQuestion.event)] : undefined;
   const shown = shownDigest ? ` --shown=${shownDigest}` : "";
+  const viewKey = approval ? `${String(approval.requestId)}${shown}` : undefined, viewed = viewKey !== undefined && viewedApproval === viewKey;
   const questionId = pendingQuestion && `${pendingQuestion.requestId}${shown}`;
   const question = questionState.requestId === questionId ? questionState.progress : freshProgress;
   const setQuestion = (next: QuestionProgress | ((current: QuestionProgress) => QuestionProgress)): void => setQuestionState((state) => {
@@ -645,7 +648,7 @@ export function InteractiveCli({
     }
 
     if (approval && canApprove) {
-      const { partial, unseen } = approvalDisplay(approval, width);
+      const { partial, unseen, hiddenLines } = approvalDisplay(approval, width, viewed);
       const options = approvalOptions(approval, partial, unseen, offerChanges);
       const confirming = confirmingApproval === approval.requestId;
       const decide = (index: number): void => {
@@ -678,6 +681,7 @@ export function InteractiveCli({
       }
       const index = /^[1-9]$/.test(input) && Number(input) <= options.length ? Number(input) - 1 : input === "n" ? 1 : key.return ? approvalChoice : undefined;
       if (!ready) { forget(); return; }
+      if (input === "v" && hiddenLines && !viewed) { local({ kind: "request", approval }); setViewedApproval(viewKey); setConfirmingApproval(undefined); engaged.current = true; return; }
       if (index === undefined) { forget(choiceHint(options.length)); return; }
       if (options[index]?.decision === "accept" && !armed) { forget(allowNotice); return; }
       engaged.current = false;
@@ -821,7 +825,7 @@ export function InteractiveCli({
               <AgentReply key={message.itemId} text={message.text} width={width - 2} />
             ))}
             <LiveTools tools={session.room.tools} outputs={session.outputs} />
-            {approval ? <ApprovalPrompt approval={approval} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} changes={offerChanges} writing={writingChanges} /> : null}
+            {approval ? <ApprovalPrompt approval={approval} viewed={viewed} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} changes={offerChanges} writing={writingChanges} /> : null}
             {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} agentName={agent} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} width={width - 2} thinking={thinking} /> : null}
             {working && !decisionOpen && plan ? <Box paddingLeft={2}><Result><PlanList items={plan} width={width - 8} /></Result></Box> : null}

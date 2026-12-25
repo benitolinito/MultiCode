@@ -170,6 +170,7 @@ describe("roleChange", () => {
   it("refuses a name that matches nobody or several people", () => {
     expect(() => roleChange([ana], { participant: "Cy", capability: "prompter", grant: true })).toThrow("Participant not found");
     expect(() => roleChange([ana, anaToo], { participant: "Ana", capability: "prompter", grant: true })).toThrow("Several participants are named Ana");
+    expect(() => roleChange([ana, { ...anaToo, name: "a\u200bna" }], { participant: "Ana", capability: "prompter", grant: true })).toThrow("Several participants are named Ana");
   });
 });
 

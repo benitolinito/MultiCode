@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { oneLine, type ChangedTurn, type HunkChoice } from "../session-model.js";
+import { oneLine, promptBy, type ChangedTurn, type HunkChoice } from "../session-model.js";
 import { truncate, truncatePath } from "./text.js";
 import { accent } from "./theme.js";
 
@@ -34,7 +34,7 @@ const plural = (count: number, noun: string): string => `${count} ${noun}${count
 const hunkLine = (header: string): string | undefined => /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(header)?.[1];
 
 export function turnLabel(turn: ChangedTurn, latest: boolean, width: number): string {
-  const who = turn.self ? "You" : oneLine(turn.author);
+  const who = oneLine(promptBy(turn));
   const files = turn.files ? plural(turn.files, "file") : "no file changes";
   const prompt = oneLine(turn.text);
   const room = Math.max(12, width - who.length - files.length - 16);

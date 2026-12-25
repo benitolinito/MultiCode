@@ -34,6 +34,9 @@ export function participantLabel({ participants, selfId }: People, person: { id:
   return shared ? `${person.name} (${shortParticipantId(person.id)})` : person.name;
 }
 
+/** What an arrival's line adds when someone here already has a name that looks like it, so nobody takes one for the other. */
+export const joinedUnderSameName = "; someone here already has that name";
+
 /**
  * The author as shown with a prompt: "Ada", or "Ada (edited by Grace)" once someone else changed it. `label` is how this
  * client shows a person (see `participantLabel`), by default their name alone.
