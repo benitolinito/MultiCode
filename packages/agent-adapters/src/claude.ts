@@ -41,7 +41,7 @@ import type {
 } from "@multicode/protocol";
 import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
-import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
+import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactRequestSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, openedTarget, type PolicyVerdict, resolveRealTarget } from "./policy.js";
 import { type LinuxSandboxProblem, executableOnPath, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, linuxSandboxRoomWarning, systemLinuxSandboxProbe } from "./linux-sandbox.js";
 import { parseSandboxDomains } from "./sandbox-domains.js";
@@ -1901,7 +1901,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   private redact(message: string): string {
-    return redactSecrets(message, this.options.environment ?? process.env);
+    return redactRequestSecrets(message, this.options.environment ?? process.env);
   }
 
   private diagnose(entry: { level: "log" | "notice"; text: string }): void {

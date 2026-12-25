@@ -34,7 +34,18 @@ export function capDiagnosticLine(line: string): string {
 }
 
 /** Environment variables whose values are agent credentials. */
-const credentialVariables = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"] as const;
+const credentialVariables = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_FOUNDRY_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"] as const;
+
+/** Headers whose value is a credential. */
+const credentialHeader = /auth|cookie|credential|key|password|secret|token/i;
+
+/** The credentials among the headers Claude Code adds to its requests (`Name: value` lines), and each without its scheme. */
+const customHeaderCredentials = (environment: NodeJS.ProcessEnv): string[] => (environment.ANTHROPIC_CUSTOM_HEADERS ?? "").split(/[\r\n]+/).flatMap((line) => {
+  const colon = line.indexOf(":");
+  if (colon < 0 || !credentialHeader.test(line.slice(0, colon))) return [];
+  const value = line.slice(colon + 1).trim();
+  return [value, value.replace(/^[A-Za-z][\w-]*\s+/, "")];
+});
 
 /** Shorter values are not credentials, and replacing them would mangle ordinary text. */
 const minimumCredentialLength = 8;
@@ -65,13 +76,12 @@ function readsAsCredential(value: string): boolean {
  * Removes credentials from text that leaves the agent process: API keys by
  * shape (Anthropic `sk-ant-…`, OpenAI `sk-…` and `sk-proj-…`), bearer tokens,
  * the credentials of an Authorization header, and the literal values of the
- * credential variables in `environment`. Takes linear time: other people's
+ * credential variables and custom headers in `environment`. Takes linear time: other people's
  * text goes through it, tens of thousands of characters at once.
  */
 export function redactSecrets(text: string, environment: NodeJS.ProcessEnv = process.env): string {
   let redacted = text;
-  const credentials = credentialVariables
-    .map((name) => environment[name]?.trim())
+  const credentials = [...credentialVariables.map((name) => environment[name]?.trim()), ...customHeaderCredentials(environment)]
     .filter((value): value is string => Boolean(value) && (value as string).length >= minimumCredentialLength)
     .sort((left, right) => right.length - left.length);
   // Literal values first, so a key that also matches a pattern is not left half-replaced.

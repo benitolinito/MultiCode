@@ -957,6 +957,17 @@ describe("ClaudeAgentAdapter", () => {
     await adapter.stop();
   });
 
+  it("redacts what a failure says about a gateway's or cloud's credentials", async () => {
+    const query = new FakeQuery();
+    query.supportedModels = async () => { throw new Error("401 from https://me:pass@gw.example/v1/messages?api-key=abc for bedrock-credential, my-gateway-value and header-credential"); };
+    const adapter = new ClaudeAgentAdapter({
+      queryFactory: () => query,
+      environment: { AWS_BEARER_TOKEN_BEDROCK: "bedrock-credential", GATEWAY_TOKEN: "my-gateway-value", ANTHROPIC_CUSTOM_HEADERS: "X-Api-Key: header-credential" },
+    });
+    const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-gateway-redaction-"));
+    await expect(adapter.start({ cwd })).rejects.toThrow("401 from https://[REDACTED]@gw.example/v1/messages?api-key=[REDACTED] for [REDACTED], [REDACTED] and [REDACTED]");
+  });
+
   it("redacts bearer and Claude OAuth credentials from failures", async () => {
     const query = new FakeQuery();
     query.supportedModels = async () => { throw new Error("Tokens auth-token-secret and oauth-token-secret must stay private"); };

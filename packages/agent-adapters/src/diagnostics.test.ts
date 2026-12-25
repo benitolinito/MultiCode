@@ -58,8 +58,13 @@ describe("redactSecrets", () => {
     expect(redactSecrets(text, {})).toBe(expected);
   });
 
-  it.each(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"])("removes the value of %s", (name) => {
+  it.each(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_FOUNDRY_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"])("removes the value of %s", (name) => {
     expect(redactSecrets("token=custom-credential-value!", { [name]: "custom-credential-value" })).toBe("token=[REDACTED]!");
+  });
+
+  it("removes the credentials among Claude's custom headers, with or without their scheme", () => {
+    const environment = { ANTHROPIC_CUSTOM_HEADERS: "X-Team: platform-team\nX-Gateway-Key: gateway-credential\r\nProxy-Authorization: Custom opaque-credential\nX-Short-Key: abc" };
+    expect(redactSecrets("platform-team sent gateway-credential, Custom opaque-credential and opaque-credential, abc", environment)).toBe("platform-team sent [REDACTED], [REDACTED] and [REDACTED], abc");
   });
 
   it("replaces the longest credential first and ignores short or unrelated values", () => {
