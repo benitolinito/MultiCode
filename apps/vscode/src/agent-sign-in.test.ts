@@ -90,7 +90,7 @@ describe("fixed Claude authentication checks", () => {
   let environment: ReturnType<typeof vi.fn<(credentials?: AgentCredentials) => NodeJS.ProcessEnv>>;
 
   /** A stand-in MultiCode CLI: records its arguments and pid, then prints `report`, fails as the CLI does with `fail`, or never answers. */
-  async function fakeCli(behaviour: { report?: unknown; hang?: boolean; fail?: string }) {
+  async function fakeCli(behaviour: { report?: unknown; hang?: boolean; fail?: string; unknown?: string }) {
     await writeFile(config, JSON.stringify(behaviour));
     environment = vi.fn((_credentials?: AgentCredentials) => ({ ...process.env }));
     // The real run(), so the timeout and output limits under test are MultiCodeCli's own.
@@ -111,6 +111,7 @@ describe("fixed Claude authentication checks", () => {
       "fs.appendFileSync(`${config}.calls`, JSON.stringify({ args, pid: process.pid }) + '\\n');",
       "const behaviour = JSON.parse(fs.readFileSync(config, 'utf8'));",
       "if (behaviour.hang) setInterval(() => undefined, 1000);",
+      "else if (args.includes(behaviour.unknown)) { process.stderr.write(`error: unknown option '${behaviour.unknown}'\\n`); process.exitCode = 1; }",
       "else if (behaviour.fail) { process.stderr.write(`\\u001b[31m✗ Error\\u001b[39m ${behaviour.fail}\\n`); process.exitCode = 1; }",
       "else process.stdout.write(JSON.stringify(behaviour.report) + '\\n');",
     ].join("\n"));
@@ -135,6 +136,15 @@ describe("fixed Claude authentication checks", () => {
       expect(showWarningMessage).not.toHaveBeenCalled();
       expect((await calls())[0]?.args).toEqual(["agent-login", "--agent", "claude", "--agent-executable", "/opt/claude"]);
       expect(environment).toHaveBeenCalledWith({ passThrough: false });
+    });
+
+    it("checks the sign-in the room's project settings give, and without them where the CLI is too old to", async () => {
+      for (const unknown of [undefined, "--claude-project-settings"]) {
+        await rm(`${config}.calls`, { force: true });
+        const signIn = await fakeCli({ report: report({ loggedIn: true, authMethod: "api_key" }), ...(unknown ? { unknown } : {}) });
+        await expect(signIn.prepareHost("claude", undefined, true)).resolves.toMatchObject({ claudeAuth: "api-key" });
+        expect((await calls()).map(({ args }) => args.includes("--claude-project-settings"))).toEqual(unknown ? [true, false] : [true]);
+      }
     });
 
     it("asks for a key when Claude is on a plan, signed out, or could not be checked", async () => {

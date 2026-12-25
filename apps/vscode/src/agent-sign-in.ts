@@ -232,10 +232,16 @@ export class AgentSignIn {
    * ANTHROPIC_AUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in those modes too.
    */
   private async agentLogin(provider: AgentProvider, executable: string | undefined, options: { acceptPlan?: boolean; passThrough?: boolean } = {}): Promise<AgentLoginReport> {
-    const args = ["agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : []), ...(provider === "claude" && this.projectSettings ? ["--claude-project-settings"] : [])];
+    const args = ["agent-login", "--agent", provider, ...(executable ? ["--agent-executable", executable] : []), ...(options.acceptPlan ? ["--accept-plan"] : [])];
+    const run = (flags: string[]) => this.cli.run([...args, ...flags], this.workspaceDirectory(), { echo: "none", credentials: { passThrough: options.passThrough ?? true }, timeoutMs: this.agentLoginTimeoutMs, maxBytes: 64 * 1024 });
+    const projectSettings = "--claude-project-settings";
     let stdout: string;
     try {
-      stdout = await this.cli.run(args, this.workspaceDirectory(), { echo: "none", credentials: { passThrough: options.passThrough ?? true }, timeoutMs: this.agentLoginTimeoutMs, maxBytes: 64 * 1024 });
+      stdout = await run(provider === "claude" && this.projectSettings ? [projectSettings] : []).catch((error: unknown) => {
+        // A CLI from before 0.8.0 (`multicode.executable`) knows the flag only for `host`.
+        if (error instanceof Error && error.message.includes(`unknown option '${projectSettings}'`)) return run([]);
+        throw error;
+      });
     } catch (error) {
       if (!(error instanceof Error) || error instanceof CliTimeoutError || "code" in error) throw error;
       const said = error.message.replace(/\u001B\[[0-9;]*m/g, "").replace(/^\s*✗\s*Error\s*/, "").trim();
