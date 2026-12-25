@@ -32,6 +32,17 @@ describe("redactSecrets", () => {
     expect(redactSecrets("a sk-short flag", {})).toBe("a sk-short flag");
   });
 
+  it("leaves next to no random token in place, whatever letters it is written in", () => {
+    let seed = 7;
+    const random = (limit: number) => (seed = (seed * 48271) % 2147483647) % limit;
+    for (const letters of ["abcdefghijklmnopqrstuvwxyz234567", "abcdefghijklmnopqrstuvwxyz0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"]) {
+      const token = (length: number) => Array.from({ length }, () => letters[random(letters.length)]).join("");
+      const digits = Array.from({ length: 2000 }, () => `${token(16)}.${token(16)}`).filter((value) => /\d/.test(value));
+      const kept = digits.filter((value) => redactSecrets(`Authorization: ${value}`, {}).includes(value));
+      expect(kept.length / digits.length, letters).toBeLessThan(0.01);
+    }
+  });
+
   it("removes bearer tokens", () => {
     expect(redactSecrets("Authorization: Bearer abc.def.ghi rest", {})).toBe("Authorization: Bearer [REDACTED] rest");
     expect(redactSecrets("sent bearer 0123456789abcdef0 twice", {})).toBe("sent bearer [REDACTED] twice");
@@ -51,6 +62,9 @@ describe("redactSecrets", () => {
     ["Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request", "Authorization: AWS4-HMAC-SHA256 [REDACTED]"],
     ["{\"authorization\": \"correct.horse.battery2\"}", "{\"authorization\": \"[REDACTED]\"}"],
     ["headers.authorization = getAuthorizationV2(req, res);", "headers.authorization = getAuthorizationV2(req, res);"],
+    ["Authorization: k3jq7w2mzx5c.p9d4hs6vbn8t", "Authorization: [REDACTED]"],
+    ["Authorization: Token mfzwizltoi2gk4dpn5.xg64tbobsxe3dq", "Authorization: Token [REDACTED]"],
+    ["Authorization: client.getOAuth2Token()", "Authorization: client.getOAuth2Token()"],
     ["Authorization: config.apiTokenV2Header, or", "Authorization: config.apiTokenV2Header, or"],
     ["Authorization: see docs/api-reference/v2/authentication.md", "Authorization: see docs/api-reference/v2/authentication.md"],
     ["Authorization: required, see authorization, basics first", "Authorization: required, see authorization, basics first"],

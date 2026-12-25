@@ -62,14 +62,12 @@ const schemelessHeader = new RegExp(String.raw`(${headerStart("authorization")}(
 
 /**
  * Whether a long value reads as a credential rather than prose, code or a path. A credential nearly always has a digit
- * in it. Code and paths are made of words (`docs/v2/authentication.md`, `getAuthorizationV2`): their runs of letters or
- * digits are several characters long, and random text's one or two.
+ * in it. In code and paths digits follow one of a few words (`docs/v2/authentication.md`, `getOAuth2Token`), which in
+ * random text they do only by a rare chance.
  */
 function readsAsCredential(value: string): boolean {
   if (!/\d/.test(value)) return false;
-  if (!/[./]|[a-z][A-Z]/.test(value) || /[+=~]|\d{5}/.test(value)) return true;
-  const runs = value.match(/[A-Z]?[a-z]+|[A-Z]+|\d+/g) ?? [];
-  return runs.join("").length < runs.length * 3.5;
+  return !/[./]|[a-z][A-Z]/.test(value) || /[+=~]/.test(value) || /\d/.test(value.replace(/(?:v|oauth|base|sha|utf|http)\d{1,3}/gi, ""));
 }
 
 /**
