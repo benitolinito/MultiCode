@@ -120,4 +120,6 @@ jobs:
           esac
           paths=()
           for file in $files; do paths+=("packages/agent-adapters/src/$file.test.ts"); done
-          npx vitest run "${paths[@]}"
+          # One file at a time: Claude Code sessions share files in /tmp, and one that ends removes what another is
+          # about to mount in its sandbox, whose command then fails to start.
+          npx vitest run --no-file-parallelism "${paths[@]}"
