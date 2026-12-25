@@ -161,6 +161,7 @@ const escapes = (relative: string): boolean =>
 
 /** As many links as the kernel follows before ELOOP. */
 export const maximumSymlinkHops = 40;
+const tooManyLinks = () => Object.assign(new Error("it goes through too many links"), { code: "ELOOP" });
 
 /**
  * Whether a path names another machine or a device to Windows: a UNC path (`\\\\server\\share`, with either slash) or a
@@ -185,7 +186,7 @@ async function refuseNetworkTarget(target: string, trusted: string | undefined, 
       throw error;
     }
     if (!entry.isSymbolicLink()) continue;
-    if (hops >= maximumSymlinkHops) throw new Error("it goes through too many links");
+    if (hops >= maximumSymlinkHops) throw tooManyLinks();
     const destination = path.win32.resolve(path.win32.dirname(current), await readlink(current));
     return refuseNetworkTarget(path.win32.join(destination, ...parts.slice(index + 1)), trusted, hops + 1);
   }
@@ -223,7 +224,9 @@ async function realTarget(target: string, hops: number): Promise<string> {
     }
     try { return path.join(await realpath(current), ...missing); }
     catch (error) {
-      if (!entry.isSymbolicLink() || hops >= maximumSymlinkHops) throw error;
+      if (!entry.isSymbolicLink()) throw error;
+      // realpath itself can give a loop, or a long chain to nothing, another code.
+      if (hops >= maximumSymlinkHops) throw tooManyLinks();
       const destination = path.resolve(await realpath(path.dirname(current)), await readlink(current));
       return realTarget(path.join(destination, ...missing), hops + 1);
     }

@@ -2,7 +2,7 @@ import { lstat, stat } from "node:fs/promises";
 import path from "node:path";
 import { isSensitiveWorkspacePath, normalizePolicySegment } from "@multicode/protocol";
 import { followedTarget } from "./codex-permissions.js";
-import { profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
+import { credentialLinksLeftWarning, profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
 import type { JsonObject } from "./json.js";
 import { type AgentPolicy, codexProtectedIfPresent, codexProtectedPaths, nestedGlobbedNames } from "./policy.js";
 
@@ -222,7 +222,8 @@ export interface CodexRoomProfile {
    * The paths the profile protects that now lead elsewhere than when it was made, because a link on the way, in a folder
    * commands can write in, was made, changed or removed. Always none but on Linux, where the profile names what such a
    * link leads to and not the link (entryPaths): the file the path names now isn't protected, and Codex refuses every
-   * command while an entry goes through a link.
+   * command while an entry goes through a link. Also the credential-like links that lead to a file or folder now, and
+   * led to nothing, or to something else, then.
    */
   moved: () => Promise<string[]>;
 }
@@ -358,14 +359,26 @@ async function linuxMountablePath(target: string): Promise<string> {
   return target;
 }
 
-/** Where a path leads (undefined when that can't be told, as for a link to itself), and whether through a link commands could change. */
+/** Where a path leads (undefined when that can't be told), and whether through a link commands could change. */
 interface Led { real: string | undefined; linked: boolean }
 
 async function leads(target: string, writable: readonly string[], policy: AgentPolicy): Promise<Led> {
   const reachable = (file: string) => writable.some((folder) => policy.isWithin(folder, file));
-  const followed = await followedTarget(target, target).catch(() => undefined);
-  return followed ? { real: followed.real, linked: followed.links.some(reachable) } : { real: undefined, linked: reachable(target) };
+  try {
+    const { real, links } = await followedTarget(target, target);
+    return { real, linked: links.some(reachable) };
+  } catch (error) {
+    // Only links in a circle lead nowhere. Any other failure, such as a folder nobody may open, says nothing of a link.
+    return { real: undefined, linked: (error as NodeJS.ErrnoException).code === "ELOOP" && reachable(target) };
+  }
 }
+
+/** What is at a path: undefined when nothing is, or that can't be told. */
+type Kind = "file" | "folder" | "other" | undefined;
+const kindOf = (file: string): Promise<Kind> => stat(file).then((entry) => entry.isFile() ? "file" : entry.isDirectory() ? "folder" : "other", () => undefined);
+
+/** Linux's own folders: commands don't run without them, and they hold no credentials of the host's. */
+const systemFolders = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/nix", "/dev", "/proc", "/sys"];
 
 /**
  * The paths that stand for `target` in the profile: as configured, and where it really is.
@@ -463,18 +476,33 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     }
   }
   const found = new Map(fixed);
+  const relative = (files: readonly string[]) => files.map((file) => path.relative(workspace, file));
   // A glob hides only the regular files it matches there, so a link's target is listed, whatever the link is named.
+  /** What each credential-like link led to, for `moved`: a file or folder that is there only later isn't hidden. */
+  const linkedKinds = new Map<string, Kind>();
+  const hiddenFolders = new Set<string>();
+  const leftLinks: string[] = [];
   const sensitiveFiles = [...new Set((await Promise.all((input.sensitiveFiles ?? []).map(async (file) => {
     const target = path.resolve(workspace, file);
-    const found = policy.platform === "linux" ? await lead(target) : undefined;
-    if (!found?.linked) return [target];
-    return found.real !== undefined && await stat(found.real).then((entry) => entry.isFile(), () => false) ? [found.real] : [];
+    const { linked, real } = policy.platform === "linux" ? await lead(target) : { linked: false, real: undefined };
+    if (!linked) return [target];
+    const kind = real === undefined ? undefined : await kindOf(real);
+    linkedKinds.set(target, kind);
+    if (real === "/dev/null") return [];
+    // Anyone in the room can make a link, which must not keep commands from running.
+    const needed = (folder: string) => [...writable, "/etc"].some((held) => policy.isWithin(folder, held)) || systemFolders.some((system) => policy.isWithin(system, folder) || policy.isWithin(folder, system));
+    if (real === undefined || (kind !== "file" && kind !== "folder") || needed(real)) {
+      leftLinks.push(target);
+      return [];
+    }
+    if (kind === "folder") hiddenFolders.add(real);
+    return [real];
   }))).flat())];
-  const sensitive = await sensitiveEntries(sensitiveFiles, policy, limits);
+  if (leftLinks.length) warnings.push(credentialLinksLeftWarning(relative(leftLinks.sort())));
+  const sensitive = await sensitiveEntries(sensitiveFiles, hiddenFolders, policy, limits);
   warnings.push(...sensitive.warnings);
   for (const file of sensitive.listed) add(file, "none", found);
 
-  const relative = (files: readonly string[]) => files.map((file) => path.relative(workspace, file));
   const nested = (await Promise.all([...input.repositories ?? [], ...input.nestedProtected ?? []].map((file) => readPaths(path.resolve(workspace, file))))).flat();
   const { unnamed } = codexTable([...[...fixed].filter(([, access]) => access === "read"), ...nested.map((target) => [target, "read"] as const)], [], policy);
   // A path Codex can't be given goes by the nearest folder it can.
@@ -490,6 +518,9 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     warnings.push(profileReadOnlyWarning(relative(unnamed.length ? unnamed : nested)));
   }
 
+  // A `read` below a folder a link hides would open that part of it to commands.
+  const hidden = sensitive.listed.filter((file) => hiddenFolders.has(file));
+  for (const [target, access] of found) if (access === "read" && hidden.some((folder) => policy.isWithin(folder, target))) found.delete(target);
   const filesystem = [...found];
   const globs = [...sensitive.globs, ...nestedGlobs];
   const whole = codexTable(filesystem, globs, policy);
@@ -519,21 +550,24 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     scopedGlobs: { nested: !globCharacters.test(workspace), credentials: !globCharacters.test(workspace) && sensitive.globs.length > 0 },
     moved: async () => (await Promise.all([...led].map(async ([target, before]) => {
       const now = await leads(target, writable, policy);
-      return now.linked === before.linked && (!now.linked || now.real === before.real) ? [] : [target];
+      if (now.linked !== before.linked || (now.linked && now.real !== before.real)) return [target];
+      // What a credential-like link leads to: hidden as it was, also once it is gone.
+      const kind = now.real !== undefined && linkedKinds.has(target) ? await kindOf(now.real) : undefined;
+      return kind !== undefined && kind !== linkedKinds.get(target) ? [target] : [];
     }))).flat(),
   };
 }
 
-/** The credential-like files the profile lists one by one and the globs that hide the rest, within the budget. */
-async function sensitiveEntries(files: readonly string[], policy: AgentPolicy, limits: { credentials: number; bytes: number }): Promise<{ listed: string[]; globs: string[]; warnings: string[] }> {
+/** The credential-like files (and the `folders` among them) the profile lists one by one and the globs that hide the rest, within the budget. */
+async function sensitiveEntries(files: readonly string[], folders: ReadonlySet<string>, policy: AgentPolicy, limits: { credentials: number; bytes: number }): Promise<{ listed: string[]; globs: string[]; warnings: string[] }> {
   // Half the bytes, so that they never crowd out the protected names.
   const bytes = limits.bytes / 2;
   // Where a glob has to name the workspace's own characters as `?`, an older Codex (0.157) on Linux finds nothing with it.
-  const outside = (file: string) => !policy.isWithin(policy.workspace, file);
-  const unusual = globCharacters.test(policy.workspace) ? [...files] : files.filter((file) => outside(file) || !coveredBySensitiveGlob(path.basename(file)));
+  const byPath = (file: string) => folders.has(file) || !policy.isWithin(policy.workspace, file);
+  const unusual = globCharacters.test(policy.workspace) ? [...files] : files.filter((file) => byPath(file) || !coveredBySensitiveGlob(path.basename(file)));
   if (policy.platform !== "linux" || files.length <= limits.credentials) {
     if (listBytes(unusual) <= bytes) return { listed: unusual, globs: [...codexSensitiveGlobs], warnings: [] };
-    const listed = unusual.filter((file) => outside(file) || !coveredByWideGlob(path.basename(file)));
+    const listed = unusual.filter((file) => byPath(file) || !coveredByWideGlob(path.basename(file)));
     const widened = profileCredentialsWidenedWarning(unusual.length);
     if (listBytes(listed) <= bytes) return { listed, globs: [...wideSensitiveGlobs], warnings: [widened] };
     const oldest = await oldestWithin(listed, listed.length, bytes);

@@ -3,11 +3,15 @@ import { access, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { followedTarget } from "./codex-permissions.js";
 import { codexRoomProfile, nestedExceptGlobs, tomlString } from "./codex-profile.js";
 import { AgentPolicy, type CodexSandboxCause, agentPolicySummary, ancestorIdentities, claudeSandboxUnavailableWarning, credentialPathNames, maxSandboxAllowedDomains, openedTarget, parseSandboxDomain, parseSandboxDomains, relocatedCredentialPaths, resolveRealTarget, sandboxDomainWarnings } from "./policy.js";
 import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
 import { protectedWorkspaceRules } from "@multicode/protocol";
+
+// As it is, unless a test has it answer otherwise.
+vi.mock("./codex-permissions.js", { spy: true });
 
 const run = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => run("git", args, { cwd });
@@ -800,7 +804,82 @@ describe("codexRoomProfile", () => {
       expect(entries.get("workspace/missing.md")).toBe("read");
       // The glob for `.env` hides regular files only.
       expect(entries.get("shared/env")).toBe("none");
-      expect(entries.has("workspace/pkg")).toBe(false);
+      expect(entries.get("workspace/pkg")).toBe("none");
+      // Nothing below a hidden folder may be read again.
+      expect([...entries.keys()].filter((target) => target.startsWith("workspace/pkg/"))).toEqual([]);
+    });
+
+    it("hides the folder a credential-like link leads to on Linux, and says which links it can't hide", async () => {
+      const paths = await fixture();
+      const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+      const envs = path.join(paths.base, "shared", "envs");
+      for (const folder of [envs, at(".github"), at("keys", "sub.key")]) await mkdir(folder, { recursive: true });
+      await symlink(envs, at(".env.shared"), "dir");
+      await symlink(at("keys", "sub.key"), at("folder.pem"), "dir");
+      await symlink(at(".github"), at(".env.github"), "dir");
+      await symlink("env.later", at(".env.later"));
+      await symlink(".env.loop", at(".env.loop"));
+      await symlink(paths.base, at(".env.all"), "dir");
+      await symlink(path.join(paths.base, "shared", "gone", "id"), at("gone.pem"));
+      const read = async (platform: NodeJS.Platform) => {
+        const scan = await scanWorkspaceSensitivePaths(paths.workspace);
+        return codexRoomProfile({ policy: await policyFor(paths, { platform }), sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
+      };
+      const profile = await read("linux");
+      const entries = new Map(profile.filesystem);
+      for (const folder of [envs, at("keys", "sub.key"), at(".github")]) expect(entries.get(folder), folder).toBe("none");
+      expect(entries.has(at(".github", "workflows"))).toBe(false);
+      for (const target of [paths.base, paths.workspace, at("env.later"), at(".env.loop")]) expect(entries.has(target), target).toBe(false);
+      const [warning, ...others] = profile.warnings;
+      expect(others).toEqual([]);
+      expect(warning).toMatch(/^Codex's sandbox can't hide what some credential-like links in the workspace lead to, so its commands may read it: /);
+      expect(warning?.split("Check: ")[1]?.split(", ")).toEqual([".env.all", ".env.later", ".env.loop", "gone.pem"]);
+      expect((await read("darwin")).warnings).toEqual([]);
+
+      // Something is there now that commands could read, or that the sandbox has as something else.
+      expect(await profile.moved()).toEqual([]);
+      await writeFile(at("env.later"), "SECRET=1\n");
+      await rm(envs, { recursive: true });
+      expect(await profile.moved()).toEqual([at(".env.later")]);
+      await writeFile(envs, "SECRET=1\n");
+      expect((await profile.moved()).sort()).toEqual([at(".env.later"), at(".env.shared")]);
+      expect((await read("linux")).filesystem).toContainEqual([at("env.later"), "none"]);
+    });
+
+    it("leaves out what a link must not take from commands, without a word about /dev/null", async () => {
+      const paths = await fixture();
+      vi.mocked(followedTarget).mockImplementation(async (file) => {
+        const real = { ".env": "/dev/null", "ca.pem": "/usr/bin", "all.pem": "/", "etc.pem": "/etc" }[path.basename(file)];
+        return { real: real ?? file, links: real ? [file] : [] };
+      });
+      try {
+        const profile = await codexRoomProfile({ policy: await policyFor(paths, { platform: "linux" }), sensitiveFiles: [".env", "ca.pem", "all.pem", "etc.pem"].map((name) => path.join(paths.workspace, name)) });
+        expect(profile.filesystem.map(([target]) => target).filter((target) => ["/", "/dev/null", "/usr/bin", "/etc"].includes(target))).toEqual([]);
+        expect(profile.warnings).toEqual([expect.stringMatching(/Check: all\.pem, ca\.pem, etc\.pem$/)]);
+      } finally {
+        vi.mocked(followedTarget).mockReset();
+      }
+    });
+
+    it("keeps the entry of a path it can't look at, and drops only one whose links go in a circle", async () => {
+      const paths = await fixture();
+      const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+      await symlink(".envrc", at(".envrc"));
+      const real = await vi.importActual<{ followedTarget: typeof followedTarget }>("./codex-permissions.js");
+      vi.mocked(followedTarget).mockImplementation(async (file, trusted) => {
+        if (file.startsWith(at(".github"))) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        return real.followedTarget(file, trusted);
+      });
+      try {
+        await mkdir(at(".github"));
+        const profile = await codexRoomProfile({ policy: await policyFor(paths, { platform: "linux" }) });
+        const entries = new Map(profile.filesystem);
+        expect(entries.get(at(".github", "workflows"))).toBe("read");
+        expect(entries.has(at(".envrc"))).toBe(false);
+        expect(await profile.moved()).toEqual([]);
+      } finally {
+        vi.mocked(followedTarget).mockReset();
+      }
     });
 
     it.each(["linux", "darwin"] as const)("never opens what is hidden, nor makes the whole workspace read-only, through one (%s)", async (platform) => {
