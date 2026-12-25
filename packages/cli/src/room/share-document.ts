@@ -1,6 +1,6 @@
 import { headerStart, redactSecrets } from "@multicode/agent-adapters";
 import type { AgentPlanItem, AgentQuestion, TranscriptEntry, WorkspaceDiffFile } from "@multicode/protocol";
-import { promptAuthorText } from "@multicode/protocol";
+import { promptAuthorText, sameParticipantName, shortParticipantId } from "@multicode/protocol";
 import type { TranscriptSnapshot } from "./transcript.js";
 
 /**
@@ -192,6 +192,15 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
     if (!options.anonymize) return shown;
     return isHost ? "Host" : alias(shown);
   };
+  /** Everyone who prompted, edited a prompt or stopped a turn, to tell apart those of one name; the host keeps theirs. */
+  const everyone = new Map<string, string>([["host", options.host]]);
+  for (const { message } of transcript.entries as TranscriptEntry[]) {
+    if (message.type === "prompt.started" || message.type === "prompt.steered") {
+      for (const { participantId, participantName } of [message.prompt, ...(message.prompt.editedBy ?? [])]) everyone.set(participantId, participantName);
+    } else if (message.type === "agent.interrupt.requested") everyone.set(message.participantId, message.name);
+  }
+  const shared = (id: string, own: string): boolean => [...everyone].some(([other, theirs]) => other !== id && sameParticipantName(theirs, own));
+  const personById = (id: string, own: string): string => id === "host" || !shared(id, own) ? person(own, id === "host") : `${person(own)} (${shortParticipantId(id)})`;
 
   const rows: ShareRow[] = [];
   const keyed = new Map<string, ShareRow>();
@@ -218,12 +227,12 @@ export function buildShareDocument(transcript: Pick<TranscriptSnapshot, "entries
         const prompt = message.prompt;
         const isHost = prompt.participantId === "host";
         const images = prompt.attachments?.filter((attachment) => attachment.kind === "image").length ?? 0;
-        const by = promptAuthorText({ participantId: prompt.participantId, participantName: person(prompt.participantName, isHost), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map((editor) => ({ ...editor, participantName: person(editor.participantName, editor.participantId === "host") })) } : {}) });
+        const by = promptAuthorText(prompt, ({ id, name: own }) => personById(id, own));
         keep(undefined, { at, kind: message.type === "prompt.steered" ? "steer" : "prompt", by, ...(isHost ? { host: true as const } : {}), text: clean(prompt.text), ...(images ? { images } : {}) });
         break;
       }
       case "agent.interrupt.requested":
-        keep(undefined, { at, kind: "interrupt", by: person(message.name, message.participantId === "host") });
+        keep(undefined, { at, kind: "interrupt", by: personById(message.participantId, message.name) });
         break;
       case "workspace.diff": {
         const files = (message.diff.files ?? []).map((file) => ({ path: clean(file.path, 500), additions: file.additions, deletions: file.deletions, ...(file.binary ? { binary: true } : {}) }));

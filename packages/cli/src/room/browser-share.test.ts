@@ -12,7 +12,7 @@ function start(patches = false, relayUrl = publicRelayUrl) {
   const sent: WatchFrame[] = [];
   const share = new BrowserShare({
     code: "ABCDE-23456", relayUrl, host: "Ben", agent: "Codex", patches,
-    people: () => ["Ben", "Luis"], send: frame => sent.push(frame),
+    people: () => ["Ben", "Luis"], label: ({ id, name }) => id === "other-id" ? `${name} (other-id)` : name, send: frame => sent.push(frame),
   });
   const url = new URL(share.url);
   const [, code, id, secret] = url.hash.split("/");
@@ -34,6 +34,17 @@ function dispatch(share: BrowserShare, next = { ...prompt, promptId: "host-1", p
 describe("browser guests", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it("names the authors as the room does, and who edited their prompt, however long the names", () => {
+    const { share, snapshot } = start();
+    const name = "L".repeat(64), next = { ...prompt, participantId: "other-id", participantName: name, editedBy: [{ participantId: "internal-id", participantName: "Luis" }] };
+    share.observe({ type: "prompt.queued", prompt: next, position: 1 });
+    vi.advanceTimersByTime(500);
+    expect(snapshot().queued).toEqual([`${name} (other-id) (edited by Luis)`]);
+    share.observe({ type: "prompt.started", prompt: next });
+    vi.advanceTimersByTime(500);
+    expect(snapshot().rows).toMatchObject([{ name: `${name} (other-id) (edited by Luis)` }]);
+  });
 
   it("encrypts an allowlist of live activity, keeping private events, tools and workspace data out", () => {
     const { share, url, sent, snapshot } = start();

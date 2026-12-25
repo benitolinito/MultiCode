@@ -153,6 +153,14 @@ describe("buildShareDocument", () => {
     expect(long.rows[0]).toMatchObject({ text: "x".repeat(maxShareRowText) + "…" });
   });
 
+  it("tells people of one name apart, the host's included, whether or not it is anonymized", () => {
+    const entries = [entry({ type: "prompt.started", prompt: prompt("one") }), entry({ type: "prompt.started", prompt: prompt("two", "ada", "11111111-1") }),
+      entry({ type: "prompt.started", prompt: prompt("three", "Bob", "22222222-2") }), entry({ type: "agent.interrupt.requested", participantId: "33333333-3", name: "Bob" })];
+    const by = (anonymize: boolean) => buildShareDocument({ entries, droppedThrough: 0 }, { ...options, anonymize }).rows.map((row) => "by" in row ? row.by : undefined);
+    expect(by(false)).toEqual(["Ada", "ada (11111111)", "Bob (22222222)", "Bob (33333333)"]);
+    expect(by(true)).toEqual(["Host", "Host (11111111)", "Participant 1 (22222222)", "Participant 1 (33333333)"]);
+  });
+
   it("lists only the people in the rows it kept", () => {
     const entries = [entry({ type: "prompt.started", prompt: prompt("x".repeat(19_000), "Early", "p9") }), ...Array.from({ length: 200 }, () => entry({ type: "prompt.started", prompt: prompt("y".repeat(19_000)) }))];
     const document = buildShareDocument({ entries, droppedThrough: 0 }, options);

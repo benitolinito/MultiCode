@@ -13,6 +13,12 @@ describe("parseSessionStatusEvent", () => {
     expect(parseSessionStatusEvent(JSON.stringify({ kind: "agent-version", provider: "gemini", version: "1.0.0", status: "older", message: "old" }))).toBeUndefined();
   });
 
+  it("parses whether newcomers start as viewers, which an older parent skips", () => {
+    const line = JSON.stringify({ kind: "newcomers", viewing: true });
+    expect(parseSessionStatusEvent(line)).toEqual({ kind: "newcomers", viewing: true });
+    expect(parseWithPreviousSchema(line)).toBeUndefined();
+  });
+
   it("still drops unknown kinds and non-JSON lines", () => {
     expect(parseSessionStatusEvent(JSON.stringify({ kind: "future", detail: 1 }))).toBeUndefined();
     expect(parseSessionStatusEvent("not json")).toBeUndefined();

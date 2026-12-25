@@ -76,6 +76,11 @@ export const sessionStatusEventSchema = z.discriminatedUnion("kind", [
    */
   z.object({ kind: z.literal("error"), message: z.string().min(1).max(sessionErrorMaxLength) }),
   /**
+   * Host: whether people the room doesn't recognise start as viewers (`RoomHost.newcomersView`), when that changes and,
+   * if they do, when a saved room is carried on. CLIs before it say nothing, and parents before it skip it.
+   */
+  z.object({ kind: z.literal("newcomers"), viewing: z.boolean() }),
+  /**
    * Host: where a handoff of the room stands. `offered`: the offer went out to `participant`. `carried-on`: it ended
    * before the room's credentials went out, so the room carries on here; `reason` says why. `paused`: it didn't
    * finish after they went out, so this host pauses the room before it stops (the new host may hold it); `reason`,

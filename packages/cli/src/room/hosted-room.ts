@@ -140,6 +140,8 @@ export class HostedRoom implements HostEngine {
   private snapshotter!: WorkspaceSnapshotter;
   /** The checkout when the latest prompt went to the agent; a paused room's next host doesn't know it. */
   private turnStart: TurnStart | undefined;
+  /** What the `newcomers` status event last said. */
+  private newcomersViewing = false;
   /** The handoff under way, and whom it goes to. */
   private handoff: { sender: TransferSender; participantId: string; name: string } | undefined;
   /** A room handed to this machine: what its agent is told with the first prompt (see transfer-package.ts). */
@@ -242,7 +244,7 @@ export class HostedRoom implements HostEngine {
       holdDispatch: true,
       ...(saved ? { restore: saved.room } : {}),
       // Through the field, not this closure's saver: whatever saver the room has when it changes saves it.
-      onChange: (message) => this.saver?.saveSoon(message),
+      onChange: (message) => { this.saver?.saveSoon(message); this.tellNewcomers(); },
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
         const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withArrivalNote(this.withWorkspaceNote(composed)));
@@ -259,7 +261,7 @@ export class HostedRoom implements HostEngine {
       onInterrupt: async () => adapter.interrupt(),
       onWorkspaceAction: async (participant, action) => {
         try { await this.applyAction(action, this.room.labelOf(participant)); } catch (error) {
-          reporter.error(`Workspace action from ${participant.name} failed: ${error instanceof Error ? error.message : String(error)}`);
+          reporter.error(`Workspace action from ${this.room.labelOf(participant)} failed: ${error instanceof Error ? error.message : String(error)}`);
           throw error;
         }
       },
@@ -276,6 +278,7 @@ export class HostedRoom implements HostEngine {
       },
       onWarning: reporter.warn,
     }));
+    this.tellNewcomers();
     // Announced before `invite`, so the host's UI knows to join here first. Without it the UI joins through the relay, so a failed bind is only a warning.
     if (this.loopback) {
       try {
@@ -453,7 +456,8 @@ export class HostedRoom implements HostEngine {
     const share = this.browserShare = new BrowserShare({
       code: this.code, relayUrl: this.relayUrl, host: this.options.name,
       agent: this.adapter.configuration().displayName, patches: action === "share-patches",
-      people: () => [...new Set([this.options.name, ...this.room.participants().map(person => person.name)])],
+      people: () => [...new Set([this.options.name, ...this.room.participants().filter(person => !person.hostWindow).map(person => this.room.labelOf(person))])],
+      label: person => this.room.labelOf(person),
       send: frame => relay.publishViewer(frame),
       onExpire: () => this.announce("The browser link expired. Sharing stopped.", "browser-sharing"),
     });
@@ -671,6 +675,14 @@ export class HostedRoom implements HostEngine {
     this.announce(`The room wasn't handed to ${name} (${why}). It carries on here.`, "handoff");
   }
 
+  /** Tell the program that started this host whether newcomers start as viewers: see the `newcomers` status event. */
+  private tellNewcomers(): void {
+    const viewing = this.room?.newcomersView() ?? false;
+    if (viewing === this.newcomersViewing) return;
+    this.newcomersViewing = viewing;
+    this.deps.reporter.status({ kind: "newcomers", viewing });
+  }
+
   /** Tell the program that started this host (VS Code) where the handoff under way stands: see the `handoff` status event. */
   private reportHandoff(state: "offered" | "carried-on" | "paused" | "handed-off", reason?: string): void {
     const handoff = this.handoff;
@@ -827,7 +839,7 @@ export class HostedRoom implements HostEngine {
   /** The prompt with the files it mentions attached; the room is told which mentions the agent won't see, and why. */
   private async withMentions(workspacePath: string, prompt: QueuedPrompt, policy: AgentPolicy | undefined): Promise<string> {
     const { text, skipped } = await expandFileMentionsWithReport(workspacePath, prompt.text, policy);
-    if (skipped.length) this.announce(`Not attached to ${prompt.participantName}'s prompt: ${skipped.join("; ")}.`, "mentions");
+    if (skipped.length) this.announce(`Not attached to ${this.room.labelOf({ id: prompt.participantId, name: prompt.participantName })}'s prompt: ${skipped.join("; ")}.`, "mentions");
     return text;
   }
 

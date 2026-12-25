@@ -418,7 +418,7 @@ export class RoomHost {
     // Its people's invites name this host's key, and only a client that knows about it can carry that on.
     if (this.options.identity && !features.has(clientFeature.hostIdentity)) throw new Error(`${participant.name}'s MultiCode is too old to take this room over. Ask them to update MultiCode and rejoin, then try again.`);
     if (!rejoinKey) throw new Error(`${participant.name}'s client didn't prove who it is, so the room can't be handed to it`);
-    return { participantId: participant.id, name: participant.name, rejoinKey };
+    return { participantId: participant.id, name: this.labelOf(participant), rejoinKey };
   }
 
   /** Send to one participant's connections; false when none is connected. */

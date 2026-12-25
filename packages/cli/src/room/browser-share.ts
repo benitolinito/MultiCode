@@ -10,9 +10,14 @@ interface Source {
   agent: string;
   patches: boolean;
   people(): string[];
+  /** Someone's name as the room shows it: see participantLabel. */
+  label(person: { id: string; name: string }): string;
   send(frame: WatchFrame): void;
   onExpire?(): void;
 }
+
+/** Room for a whole name (64) with the id that tells it from another, and for who edited the prompt. */
+const maxAuthor = 160;
 
 function clip(value: string, limit: number): string {
   return value.length > limit ? value.slice(0, limit) + "…" : value;
@@ -76,9 +81,13 @@ export class BrowserShare {
     this.source.send({ t: "watch", id: this.id, expires: 0 });
   }
 
+  private author(prompt: Parameters<typeof promptAuthorText>[0]): string {
+    return clip(promptAuthorText(prompt, person => this.source.label(person)), maxAuthor);
+  }
+
   private put(id: string, row: Row): void {
     if (row.text.length > 4096) this.shortened = true;
-    this.rows.set(id, { ...row, name: clip(row.name, 60), text: clip(row.text, 4096) });
+    this.rows.set(id, { ...row, name: clip(row.name, maxAuthor), text: clip(row.text, 4096) });
     if (this.rows.size > 40) {
       this.rows.delete(this.rows.keys().next().value!);
       this.shortened = true;
@@ -91,7 +100,7 @@ export class BrowserShare {
     switch (message.type) {
       case "participant.joined": case "participant.left": this.dirty = true; break;
       case "prompt.queued":
-        this.queue.set(message.prompt.promptId, clip(promptAuthorText(message.prompt), 60));
+        this.queue.set(message.prompt.promptId, this.author(message.prompt));
         this.dirty = true;
         break;
       case "prompt.removed": this.queue.delete(message.promptId); this.dirty = true; break;
@@ -103,7 +112,7 @@ export class BrowserShare {
         this.put("p:" + prompt.promptId, {
           kind: message.type === "prompt.steered" ? "steer" : "prompt",
           ...(prompt.participantId === "host" ? { host: true } : {}),
-          name: promptAuthorText(prompt), text: prompt.text,
+          name: this.author(prompt), text: prompt.text,
         });
         break;
       }
@@ -154,7 +163,7 @@ export class BrowserShare {
     const snapshot = {
       version: 1, revision: ++this.revision, issued: now, expires: this.expires,
       host: clip(this.source.host, 60), agent: clip(this.source.agent, 60),
-      people: this.source.people().slice(0, 32).map(name => clip(name, 60)),
+      people: this.source.people().slice(0, 32).map(name => clip(name, maxAuthor)),
       working: this.working, queued: [...this.queue.values()].slice(0, 8),
       rows: [...this.rows.values()], patch: this.patch, patches: this.source.patches, shortened: this.shortened,
     };

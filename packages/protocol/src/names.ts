@@ -6,11 +6,12 @@ import type { QueuedPrompt, RoomParticipant } from "./index.js";
 
 /** Enough of a participant's id to pick them with (`/handoff`), and to tell people of one name apart. */
 export const shortParticipantIdLength = 8;
-export const shortParticipantId = (id: string): string => id.slice(0, shortParticipantIdLength);
+export const shortParticipantId = (id: string): string => String(id).slice(0, shortParticipantIdLength);
 
+// `String`: a client still draws a room whose host left a name or an id out.
 /** A name as it looks: case, compatibility forms, spacing and characters that draw as nothing don't tell two apart. */
 export const nameLook = (name: string): string =>
-  name.normalize("NFKC").replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/[\s\u2800]+/g, " ").trim().toLowerCase();
+  String(name).normalize("NFKC").replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/[\s\u2800]+/g, " ").trim().toLowerCase();
 
 /** Two people with these names can't be told apart by them: accents count, what `nameLook` drops doesn't. */
 export const sameParticipantName = (left: string, right: string): boolean => nameLook(left) === nameLook(right);

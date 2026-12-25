@@ -244,6 +244,30 @@ describe("HostedRoom", () => {
     await vi.waitFor(() => expect(second.log).toEqual(["start", "prompt:second"]), { timeout: 5_000 });
   });
 
+  it("(newcomers) tells the program that started it when newcomers start as viewers, after a restart too", async () => {
+    await freshRepo();
+    const said = () => statuses.splice(0).flatMap((status) => status.kind === "newcomers" ? [status.viewing] : []);
+    const room = await open(scriptedAgent());
+    await room.start();
+    let welcomed = false;
+    const grace = new RoomClient({ invite: parseInvite(readies[0]?.token as string, relayUrl), hello: { name: "Grace", rejoin: newRejoinIdentity(), history: {} }, reconnectDelayMs: 100, onMessage: (message) => { welcomed ||= message.type === "room.welcome"; } });
+    clients.push(grace);
+    grace.start();
+    await vi.waitFor(() => expect(welcomed).toBe(true), { timeout: 5_000 });
+    expect(said()).toEqual([]);
+    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: false });
+    expect(said()).toEqual([true]);
+    await room.execute({ type: "allow-newcomers" });
+    expect(said()).toEqual([false]);
+    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: true });
+    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: false });
+    await room.pause();
+    await room.done;
+    said();
+    await (await open(scriptedAgent(), await savedRoom())).start();
+    expect(said()).toEqual([true]);
+  });
+
   it("(b2) tells a room saved before Codex had modes which mode Codex now uses, once", async () => {
     await freshRepo();
     const sandboxed: AgentConfig = { ...config, permissionMode: "sandboxed", permissionModes: ["sandboxed", "ask", "auto-edit", "plan"] };
