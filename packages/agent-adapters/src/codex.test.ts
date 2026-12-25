@@ -2223,7 +2223,7 @@ describe("CodexAppServerAdapter permission profile", () => {
       await room.command(221, "touch out/y", room.workspace, [out]);
       await rm(out);
       await symlink(room.home, out);
-      await room.adapter.resolveApproval(221, "accept");
+      await expect(room.adapter.resolveApproval(221, "accept")).resolves.toBe("decline");
       expect(room.answer(221)).toEqual({ decision: "decline" });
       await room.fake.flush();
       expect(room.events).toContainEqual({ type: "approval.resolved", requestId: 221, decision: "decline", reason: expect.stringContaining("no longer leads where it did") });

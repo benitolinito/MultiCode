@@ -295,6 +295,26 @@ describe("SessionGrants", () => {
     rmSync(base, { recursive: true, force: true });
   });
 
+  it("keeps and announces no grant when the agent was given a decline after all", async () => {
+    const announced: string[] = [], warnings: string[] = [];
+    let given: ApprovalDecision | undefined = "decline";
+    const grants = new SessionGrants({ resolveApproval: async () => given, isReviewer: () => true, announce: (text) => announced.push(text), warn: (text) => warnings.push(text) });
+    grants.agentEvent(codex(1, "ls"));
+    await grants.resolve(1, "accept", { name: "Ana" }, "session");
+    expect(announced).toEqual([]);
+    const declined: AgentEvent = { type: "approval.resolved", requestId: 1, decision: "decline" };
+    expect(grants.agentEvent(declined)).toEqual(declined);
+    expect(grants.agentEvent(codex(2, "ls"))).toBeDefined();
+
+    // The same when the grant itself answers.
+    given = undefined;
+    await grants.resolve(2, "accept", { name: "Ana" }, "session");
+    expect(announced).toHaveLength(1);
+    given = "decline";
+    expect(grants.agentEvent(codex(3, "ls"))).toBeUndefined();
+    await vi.waitFor(() => expect(warnings).toEqual([expect.stringContaining("could not allow `ls`")]));
+  });
+
   it.runIf(process.platform === "win32")("reads Git Bash's drive paths, and grants nothing on another machine or in Git Bash's own folders", () => {
     expect(sessionGrantSubject(claudeBash(1, "cat /d/x/a.txt", {}, "D:\\x"))?.targets).toContain("d:\\x\\a.txt");
     for (const command of ["cat //server.invalid/share/a", "cat /etc/hosts", "ls /"]) expect(sessionGrantSubject(claudeBash(1, command, {}, "D:\\x")), command).toBeUndefined();

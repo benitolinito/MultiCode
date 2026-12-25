@@ -1322,7 +1322,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.eventQueue.push(agentStatus(this.threadId ?? "", "subagents", "Codex's sub-agents are still working", { turnId: completion.turnId, transient: true }));
   }
 
-  async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void> {
+  async resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<ApprovalDecision | void> {
     const approval = this.pendingApprovals.get(requestId);
     if (!approval || approval.claimed) throw new Error(`Approval request ${requestId} is no longer pending`);
     // Feedback sends a plan back to be revised: refused on anything else, leaving the request open.
@@ -1338,7 +1338,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         this.write({ id: requestId, result: approvalResponse(approval, "decline") });
         this.pendingApprovals.delete(requestId);
         this.eventQueue.push({ type: "approval.resolved", requestId, decision: "decline", reason });
-        return;
+        return "decline";
       }
     }
     this.write({ id: requestId, result: approvalResponse(approval, decision) });

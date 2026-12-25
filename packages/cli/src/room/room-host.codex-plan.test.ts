@@ -124,7 +124,7 @@ describe("RoomHost with a Codex plan awaiting approval", () => {
       onSteer: async (prompt) => { await adapter.steer({ promptId: prompt.promptId, text: prompt.text }); },
       onInterrupt: async () => adapter.interrupt(),
       onWorkspaceAction: async () => undefined,
-      onApproval: async (participant, requestId, decision) => adapter.resolveApproval(requestId, decision, { actorName: participant.name }),
+      onApproval: async (participant, requestId, decision) => { await adapter.resolveApproval(requestId, decision, { actorName: participant.name }); },
       onInput: async (participant, requestId, answers) => adapter.resolveInput(requestId, answers, { actorName: participant.name }),
       onCheckpointRequest: () => undefined,
     });

@@ -208,7 +208,7 @@ type Grant = Subject & { actorName: string; participantId?: string };
 
 interface SessionGrantHost {
   /** The adapter's resolveApproval. */
-  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: ResolveDecisionOptions): Promise<void>;
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options: ResolveDecisionOptions): Promise<ApprovalDecision | void>;
   /** Whether this participant still has the reviewer role (RoomHost.isReviewer). */
   isReviewer(participantId: string): boolean;
   /** Tell the whole room (and the host's terminal) about a grant or a revoke. */
@@ -260,10 +260,13 @@ export class SessionGrants {
       const id = String(event.requestId), grant = this.grantFor(subject);
       if (grant) {
         this.stamps.set(id, { command: subject.command, actorName: grant.actorName });
-        void this.host.resolveApproval(event.requestId, "accept", { actorName: grant.actorName }).catch((error: unknown) => {
+        const failed = (why: string) => {
           this.stamps.delete(id);
-          this.host.warn(`A session grant could not allow \`${subject.command}\`: ${error instanceof Error ? error.message : String(error)}`);
-        });
+          this.host.warn(`A session grant could not allow \`${subject.command}\`: ${why}`);
+        };
+        void this.host.resolveApproval(event.requestId, "accept", { actorName: grant.actorName }).then(
+          (given) => { if (given && given !== "accept") failed("what it names changed meanwhile, so it was declined"); },
+          (error: unknown) => failed(error instanceof Error ? error.message : String(error)));
         return undefined;
       }
       this.offered.set(id, subject);
@@ -286,7 +289,7 @@ export class SessionGrants {
    * goes to the agent with a decline (a plan sent back with changes; the agent refuses it on anything else).
    */
   async resolve(requestId: string | number, decision: ApprovalDecision, { name: actorName, participantId }: GrantActor, scope?: ApprovalScope, feedback?: string): Promise<void> {
-    if (scope !== "session") return this.host.resolveApproval(requestId, decision, { actorName, ...(feedback !== undefined ? { feedback } : {}) });
+    if (scope !== "session") { await this.host.resolveApproval(requestId, decision, { actorName, ...(feedback !== undefined ? { feedback } : {}) }); return; }
     const id = String(requestId), subject = this.offered.get(id);
     if (decision !== "accept") throw new Error("Only an accept can be for the session.");
     if (!subject) throw new Error("That request can't be allowed for the session.");
@@ -295,11 +298,17 @@ export class SessionGrants {
     const previous = this.grants.get(key);
     this.grants.set(key, grant);
     this.stamps.set(id, { command: subject.command, actorName });
-    try { await this.host.resolveApproval(requestId, "accept", { actorName }); } catch (error) {
+    const undo = () => {
       if (previous) this.grants.set(key, previous); else this.grants.delete(key);
       this.stamps.delete(id);
+    };
+    let given: ApprovalDecision | void;
+    try { given = await this.host.resolveApproval(requestId, "accept", { actorName }); } catch (error) {
+      undo();
       throw error;
     }
+    // The agent's adapter declined it after all, and tells the room why.
+    if (given && given !== "accept") { undo(); return; }
     this.host.announce(`${actorName} allowed \`${subject.command}\`${where(subject)} for this session: it runs again without asking until the host revokes it (/revoke-grants), changes mode or restarts the agent.`);
   }
 

@@ -340,7 +340,8 @@ export interface AgentAdapter {
   sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }>;
   steer(prompt: AgentPrompt): Promise<{ turnId: string }>;
   interrupt(): Promise<void>;
-  resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<void>;
+  /** Answers a request. Resolves to the decision the agent was given when that is another than `decision`: an accept can come too late. */
+  resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<ApprovalDecision | void>;
   resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void>;
   events(): AsyncIterable<AgentEvent>;
   stop(): Promise<void>;
