@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { diffHeaderPath, diffHunkId, diffHunks } from "./diff-hunks.js";
+import { diffHeader, diffHeaderPath } from "./diff-header.js";
+import { diffHunkId, diffHunks } from "./diff-hunks.js";
 
 const diff = [
   "Status:",
@@ -80,5 +81,13 @@ describe("diffHeaderPath", () => {
     expect(diffHeaderPath("diff --git a/my notes.txt b/my notes.txt")).toBe("my notes.txt");
     expect(diffHeaderPath("diff --git a/x b/x")).toBe("x");
     expect(diffHeaderPath("diff --git x x")).toBeUndefined();
+  });
+});
+
+describe("diffHeader", () => {
+  it.each(["src/a.ts", "a b/c b/d.ts", 'quo"te.ts', 'ends"', "back\\slash", "new\nline\t\r", "caf\u00e9\u2028x"])("writes %j on one line that reads back as it", (path) => {
+    const header = diffHeader("old.ts", path);
+    expect(header).not.toMatch(/[\r\n\u2028]/);
+    expect(diffHeaderPath(header)).toBe(path === "a b/c b/d.ts" ? "d.ts" : path);
   });
 });

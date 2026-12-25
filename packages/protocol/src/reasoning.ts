@@ -4,7 +4,7 @@ function plain(text: string): string {
   return text
     .replace(/`([^`]*)`/g, "$1")
     .replace(/\*\*|__|[*_~#>]/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^[\]]*)\]\([^()]*\)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -25,11 +25,13 @@ function shorten(text: string): string {
  * doesn't flicker through half-written words.
  */
 export function reasoningHeadline(text: string, streaming = false): string | undefined {
-  const titles = [...text.matchAll(/(?:^|\n)\s*\*\*([^*\n]{2,120})\*\*\s*(?:\n|$)/g)];
+  // The text can be long and comes from the host's agent, and this runs again on every redraw: each pattern here takes
+  // time linear in it, so none may skip over a run of line breaks from each of them.
+  const titles = [...text.matchAll(/^[ \t]*\*\*([^*\n]{2,120})\*\*[ \t]*$/gm)];
   const title = titles.at(-1)?.[1];
   if (title) return shorten(plain(title).replace(/[.:]$/, ""));
 
-  const paragraphs = text.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
+  const paragraphs = text.split(/\n[ \t\r]*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
   for (let index = paragraphs.length - 1; index >= 0; index -= 1) {
     const paragraph = plain(paragraphs[index]!);
     const end = /[.!?:](?:\s|$)/.exec(paragraph);

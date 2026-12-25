@@ -122,7 +122,7 @@ export function truncatePath(path: string, max: number): string {
 
 /** The first or last few lines of tool output, with a count of what was left out. */
 export function outputPreview(output: string, fromEnd: boolean, limit = 3): { lines: string[]; hidden: number } {
-  const lines = sanitizeTerminalOutput(output).replace(/\s+$/, "").split("\n").filter((line, index, all) => line.trim() || (index > 0 && index < all.length - 1));
+  const lines = sanitizeTerminalOutput(output).trimEnd().split("\n").filter((line, index, all) => line.trim() || (index > 0 && index < all.length - 1));
   if (!lines.length || (lines.length === 1 && !lines[0]?.trim())) return { lines: [], hidden: 0 };
   const shown = fromEnd ? lines.slice(-limit) : lines.slice(0, limit);
   return { lines: shown, hidden: lines.length - shown.length };

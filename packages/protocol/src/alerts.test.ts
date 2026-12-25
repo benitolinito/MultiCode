@@ -101,6 +101,16 @@ describe("usage", () => {
 });
 
 describe("reasoning headlines", () => {
+  // Eight times the text may take eight times as long, and far more than that before this fails; quadratic takes 64.
+  it.each([["line breaks", "\n"], ["indented lines", "\n  "], ["open brackets", "["], ["half links", "[a]("], ["open titles", "\n**a"], ["backticks", "` "]])("takes time in step with the length of a run of %s", (_, run) => {
+    const time = (length: number) => {
+      const text = `a${run.repeat(length / run.length)}a`;
+      return Math.min(...[1, 2, 3].map(() => { const from = performance.now(); reasoningHeadline(text); return performance.now() - from; }));
+    };
+    time(2_000);
+    expect(time(32_000)).toBeLessThan(32 * Math.max(time(4_000), 1));
+  });
+
   it("uses the newest bold title of a Codex reasoning summary", () => {
     expect(reasoningHeadline("**Inspecting the repository**\n\nI'll look around.\n\n**Planning the fix**\n\nThe lease is stale.")).toBe("Planning the fix");
   });
@@ -110,6 +120,8 @@ describe("reasoning headlines", () => {
     expect(reasoningHeadline("I need to look at how the host releases its checkout lease when the terminal closes and the process gets SIGHUP"))
       .toBe("I need to look at how the host releases its checkout lease…");
     expect(reasoningHeadline("  ")).toBeUndefined();
+    expect(reasoningHeadline("**Reading**\r\n\r\nSee [the docs](https://example.com/a), then go on.\r\n")).toBe("Reading");
+    expect(reasoningHeadline("See [the docs](https://example.com/a), then go on. Next.")).toBe("See the docs, then go on");
   });
 
   it("skips a sentence that is still being written", () => {

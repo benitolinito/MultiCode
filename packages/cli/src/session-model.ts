@@ -357,7 +357,7 @@ function noteTurn(state: SessionState, turnId: string, files: number): SessionSt
 
 /** A line of ordinary text the room process printed: setup steps, warnings, and connection notices. Text only: the connection state comes from `connection` events. */
 export function applyLogLine(state: SessionState, raw: string): SessionState {
-  const line = raw.replace(/\s+$/, "");
+  const line = raw.trimEnd();
   if (!line.trim()) return state;
   const symbol = line.trimStart()[0];
   const level: LogLevel = symbol === "✓" ? "success" : symbol === "!" ? "warning" : symbol === "✗" ? "error" : "info";
