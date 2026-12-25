@@ -44,8 +44,22 @@ const minimumCredentialLength = 8;
  * `["Name"] = "`, `("Name", "`.
  */
 export const headerStart = (name: string): string => String.raw`${name}(?:["'\\\]]{0,4}\s{0,4}[:=]|["'\\]{1,3}\s{0,4},)\s{0,4}["'\\]{0,3}`;
-/** What follows `basic` or `bearer`, or an opaque value (long, with a digit) under any scheme or none; "authorization: required" stays. */
-const authorizationHeader = new RegExp(String.raw`(${headerStart("authorization")}(?:(?:basic|bearer)\s{1,4}|(?:[a-z][a-z0-9-]{0,30}\s{1,4})?(?=[a-z0-9._~+/=-]{16})(?=[a-z0-9._~+/=-]{0,200}\d)))[^\s"'\\]+`, "gi");
+/** What follows `basic` or `bearer` in an Authorization header, whatever it is. */
+const authorizationHeader = new RegExp(String.raw`(${headerStart("authorization")}(?:basic|bearer)\s{1,4})[^\s"'\\]+`, "gi");
+/** A long value under any other scheme or none; "authorization: required" is too short. */
+const schemelessHeader = new RegExp(String.raw`(${headerStart("authorization")}(?:[a-z][a-z0-9-]{0,30}\s{1,4})?)([a-z0-9._~+/=-]{16,})[^\s"'\\]*`, "gi");
+
+/**
+ * Whether a long value reads as a credential rather than prose, code or a path. A credential nearly always has a digit
+ * in it. Code and paths are made of words (`docs/v2/authentication.md`, `getAuthorizationV2`): their runs of letters or
+ * digits are several characters long, and random text's one or two.
+ */
+function readsAsCredential(value: string): boolean {
+  if (!/\d/.test(value)) return false;
+  if (!/[./]|[a-z][A-Z]/.test(value) || /[+=~]|\d{5}/.test(value)) return true;
+  const runs = value.match(/[A-Z]?[a-z]+|[A-Z]+|\d+/g) ?? [];
+  return runs.join("").length < runs.length * 3.5;
+}
 
 /**
  * Removes credentials from text that leaves the agent process: API keys by
@@ -67,7 +81,9 @@ export function redactSecrets(text: string, environment: NodeJS.ProcessEnv = pro
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, "[REDACTED]")
     .replace(authorizationHeader, "$1[REDACTED]")
-    .replace(/(\bbearer\s{1,4})[A-Za-z0-9._~+/=-]{16,}/gi, "$1[REDACTED]")
+    // A value in quotes of its own is no code, so a digit is enough.
+    .replace(schemelessHeader, (match: string, start: string, value: string) => (/["']$/.test(start) ? /\d/.test(value) : readsAsCredential(value)) ? `${start}[REDACTED]` : match)
+    .replace(/(\bbearer\s{1,4})([A-Za-z0-9._~+/=-]{16,})/gi, (match: string, start: string, value: string) => readsAsCredential(value) ? `${start}[REDACTED]` : match)
     .replace(/Bearer\s+\S+/g, "Bearer [REDACTED]");
 }
 

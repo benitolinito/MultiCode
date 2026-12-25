@@ -35,7 +35,8 @@ describe("redactSecrets", () => {
   it("removes bearer tokens", () => {
     expect(redactSecrets("Authorization: Bearer abc.def.ghi rest", {})).toBe("Authorization: Bearer [REDACTED] rest");
     expect(redactSecrets("sent bearer 0123456789abcdef0 twice", {})).toBe("sent bearer [REDACTED] twice");
-    expect(redactSecrets("the bearer of this note", {})).toBe("the bearer of this note");
+    expect(redactSecrets("bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N", {})).toBe("bearer [REDACTED]");
+    for (const text of ["the bearer of this note", "the bearer internationalization package", "bearer docs/api-reference/v2/authentication.md"]) expect(redactSecrets(text, {})).toBe(text);
   });
 
   it.each([
@@ -44,6 +45,14 @@ describe("redactSecrets", () => {
     ["{\\\"Authorization\\\": \\\"Basic dXNlcjpwYXNz\\\"}", "{\\\"Authorization\\\": \\\"Basic [REDACTED]\\\"}"],
     ["headers['Authorization'] = 'token 0123456789abcdef'", "headers['Authorization'] = 'token [REDACTED]'"],
     ["req.set(\"Authorization\", \"0123456789abcdef\")", "req.set(\"Authorization\", \"[REDACTED]\")"],
+    ["authorization: 3f2504e0-4f89-11d3-9a0c-0305e82c3301", "authorization: [REDACTED]"],
+    ["authorization=Zm9vYmFyOmJhel8xMjM0NTY3ODkw/x+y==", "authorization=[REDACTED]"],
+    ["Authorization: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N", "Authorization: [REDACTED]"],
+    ["Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request", "Authorization: AWS4-HMAC-SHA256 [REDACTED]"],
+    ["{\"authorization\": \"correct.horse.battery2\"}", "{\"authorization\": \"[REDACTED]\"}"],
+    ["headers.authorization = getAuthorizationV2(req, res);", "headers.authorization = getAuthorizationV2(req, res);"],
+    ["Authorization: config.apiTokenV2Header, or", "Authorization: config.apiTokenV2Header, or"],
+    ["Authorization: see docs/api-reference/v2/authentication.md", "Authorization: see docs/api-reference/v2/authentication.md"],
     ["Authorization: required, see authorization, basics first", "Authorization: required, see authorization, basics first"],
   ])("removes the credentials of an Authorization header: %s", (text, expected) => {
     expect(redactSecrets(text, {})).toBe(expected);

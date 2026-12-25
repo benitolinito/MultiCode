@@ -240,7 +240,8 @@ describe("redactShareText", () => {
 
   it("leaves ordinary text and numeric settings alone", () => {
     for (const text of ["MAX_TOKENS = 100000", "max_tokens: 4096", "The token is valid.", "password reset flow", "sk-short", "git push -u origin main", "mysql -h db -P 3306", "author: Grace", "ssh://git@github.com/x/y",
-      "git checkout -b topic", "sort -u a.txt", "curl -b cookies.txt https://x", "Authorization: required", "cookie: a banner", "https://h/x?key=short"]) {
+      "git checkout -b topic", "sort -u a.txt", "curl -b cookies.txt https://x", "Authorization: required", "cookie: a banner", "https://h/x?key=short",
+      "headers.authorization = getAuthorizationV2(req, res);", "Authorization: see docs/api-reference/v2/authentication.md", "the bearer internationalization package"]) {
       expect(redactShareText(text, { environment: {} })).toBe(text);
     }
   });
