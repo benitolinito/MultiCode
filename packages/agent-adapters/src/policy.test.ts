@@ -765,6 +765,83 @@ describe("codexRoomProfile", () => {
     expect(profile.warnings).toEqual([expect.stringMatching(/has 100 credential-like files.*may read the 4 newest and any added later/)]);
   });
 
+  describe("with links on the way to protected paths", () => {
+    /** The profile of a workspace with one link of each kind, by path relative to the fixture's folder. */
+    async function linkedProfile(platform: NodeJS.Platform) {
+      const paths = await fixture();
+      const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+      for (const folder of [at(".agents"), at("pkg"), at("up"), path.join(paths.base, "shared")]) await mkdir(folder, { recursive: true });
+      for (const file of [at("AGENTS.md"), path.join(paths.base, "shared", "mcp.json"), path.join(paths.base, "shared", "env"), path.join(paths.home, ".ssh", "id")]) await writeFile(file, "x\n");
+      await symlink("AGENTS.md", at("CLAUDE.md"));
+      await symlink(at(".agents"), at(".claude"), "dir");
+      await symlink(path.join(paths.base, "shared", "mcp.json"), at(".mcp.json"));
+      await symlink("missing.md", at("AGENTS.override.md"));
+      await symlink(".envrc", at(".envrc"));
+      await symlink(path.join(paths.home, ".ssh", "id"), at(".lfsconfig"));
+      await symlink(".env", at(".gitattributes"));
+      await symlink(at(".agents"), at("pkg", ".vscode"), "dir");
+      await symlink(paths.workspace, at("up", ".vscode"), "dir");
+      await symlink(path.join(paths.base, "shared", "env"), at("pkg", ".env"));
+      await symlink(at("pkg"), at("pkg", ".env.folder"), "dir");
+      const scan = await scanWorkspaceSensitivePaths(paths.workspace);
+      const profile = await codexRoomProfile({ policy: await policyFor(paths, { platform }), sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
+      const entries = new Map(profile.filesystem.map(([target, access]) => [path.relative(paths.base, target).split(path.sep).join("/"), access]));
+      return { paths, at, profile, entries };
+    }
+
+    const links = ["CLAUDE.md", ".claude", ".mcp.json", "AGENTS.override.md", ".envrc", ".lfsconfig", ".gitattributes", "pkg/.vscode", "up/.vscode"].map((name) => `workspace/${name}`);
+
+    // Codex refuses to build any sandbox there with an entry on such a link: "cannot enforce sandbox read-only path".
+    it("names what they lead to on Linux, and never the link", async () => {
+      const { entries } = await linkedProfile("linux");
+      for (const link of [...links, "workspace/pkg/.env", "workspace/pkg/.env.folder"]) expect(entries.has(link), link).toBe(false);
+      expect(entries.get("workspace/AGENTS.md")).toBe("read");
+      expect(entries.get("workspace/.agents")).toBe("read");
+      expect(entries.get("workspace/missing.md")).toBe("read");
+      // The glob for `.env` hides regular files only.
+      expect(entries.get("shared/env")).toBe("none");
+      expect(entries.has("workspace/pkg")).toBe(false);
+    });
+
+    it.each(["linux", "darwin"] as const)("never opens what is hidden, nor makes the whole workspace read-only, through one (%s)", async (platform) => {
+      const { entries } = await linkedProfile(platform);
+      expect(entries.get("home/.ssh")).toBe("none");
+      expect(entries.has("home/.ssh/id")).toBe(false);
+      expect(entries.get("workspace/.env")).not.toBe("read");
+      expect(entries.has("workspace")).toBe(false);
+    });
+
+    it("names the link and what it leads to elsewhere, where nothing moves", async () => {
+      const { entries, profile, at } = await linkedProfile("darwin");
+      for (const link of links) expect(entries.get(link), link).toBe("read");
+      expect(entries.get("workspace/AGENTS.md")).toBe("read");
+      expect(entries.get("shared/mcp.json")).toBe("read");
+      await rm(at("CLAUDE.md"));
+      await writeFile(at("CLAUDE.md"), "x\n");
+      expect(await profile.moved()).toEqual([]);
+    });
+
+    it("says on Linux which protected paths lead elsewhere since", async () => {
+      const { profile, at, paths } = await linkedProfile("linux");
+      expect(await profile.moved()).toEqual([]);
+      // Ordinary changes, a new link to the same place included, aren't.
+      await writeFile(at("AGENTS.md"), "other\n");
+      await mkdir(at(".vscode"));
+      await rm(at("CLAUDE.md"));
+      await symlink("./AGENTS.md", at("CLAUDE.md"));
+      expect(await profile.moved()).toEqual([]);
+
+      await rm(at("CLAUDE.md"));
+      await writeFile(at("CLAUDE.md"), "mine\n");
+      await symlink("CLAUDE.md", at("CLAUDE.local.md"));
+      await rm(at("AGENTS.md"));
+      await symlink("CLAUDE.md", at("AGENTS.md"));
+      await rm(at("pkg", ".env"));
+      await symlink(path.join(paths.base, "shared", "mcp.json"), at("pkg", ".env"));
+      expect((await profile.moved()).sort()).toEqual([at("AGENTS.md"), at("CLAUDE.md"), at("pkg", ".env")]);
+    });
+  });
+
   // Codex's bubblewrap sandbox puts a placeholder file on a missing read-only path's first missing component while a
   // command runs; another sandbox built meanwhile failed on a path below it ("Not a directory"), so none is named.
   it("names a missing read-only path's first missing folder on Linux, and the path itself elsewhere", async () => {

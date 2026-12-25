@@ -25,7 +25,7 @@ import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestio
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName, roomPath } from "./tools.js";
@@ -386,6 +386,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private profileActive = false;
   /** The room's permission profile, once Codex was started with it. */
   private profile: CodexRoomProfile | undefined;
+  /** The protected paths the room was told lead elsewhere now (checkMovedPaths). */
+  private readonly movedPaths = new Set<string>();
   /** The nested protected names to look for after commands, and the workspace-relative copies already known. */
   private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string> } | undefined;
   /**
@@ -560,7 +562,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       policy = await AgentPolicy.create({ ...policyOptions, gitDirectories: [...(policyOptions.gitDirectories ?? []), ...repositories] });
       this.policy = policy;
     }
-    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, repositories });
+    const { TMPDIR } = policyOptions.environment;
+    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, repositories, ...(TMPDIR && path.isAbsolute(TMPDIR) ? { temporary: [TMPDIR] } : {}) });
     for (const warning of profile.warnings) this.warn(warning);
     if (profile.nestedUnguarded.length) {
       const warning = nestedUnguardedWarning(profile.nestedUnguarded, !truncated);
@@ -667,6 +670,61 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return check.done;
   }
 
+  /** What is looked at after a command ends, when a turn ends and once Codex is stopped. */
+  private async checkWorkspace(turnId: string | undefined, last = false): Promise<void> {
+    await Promise.all([this.checkMovedPaths(turnId), this.checkNestedArrivals(turnId, last)]);
+  }
+
+  /** Tells the room and the host, once each, of protected paths that lead elsewhere than the profile has them, and says whether any do. */
+  private async checkMovedPaths(turnId: string | undefined): Promise<boolean> {
+    const { profile, policy } = this;
+    if (!this.profileActive || !profile || !policy) return false;
+    const moved = await profile.moved().catch(() => []);
+    // Made again meanwhile.
+    if (this.profile?.moved !== profile.moved) return false;
+    const fresh = moved.filter((file) => !this.movedPaths.has(file));
+    if (fresh.length) {
+      for (const file of fresh) this.movedPaths.add(file);
+      const text = movedPathsWarning(fresh.map((file) => path.relative(policy.workspace, file)));
+      this.diagnose({ level: "notice", text });
+      this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", text, { turnId, tone: "warning" }));
+    }
+    return moved.length > 0;
+  }
+
+  /**
+   * Before a prompt: when a protected path leads elsewhere by now (CodexRoomProfile.moved), makes the profile again and
+   * restarts Codex with it, in the same conversation. Codex takes a thread's profile only as it loads the thread. Without
+   * this, a `CLAUDE.md` that became a link would make every later command fail, and one that stopped being a link would
+   * stay open to commands. A Codex that doesn't come back ends the agent, as one that exits does.
+   */
+  private async refreshProfile(): Promise<void> {
+    const { cwd, threadId, process: child } = this;
+    if (!cwd || !threadId || !child || !await this.checkMovedPaths(undefined)) return;
+    // What commands brought in would count as there from the start for the next walks.
+    await this.checkNestedArrivals(undefined);
+    if (this.process !== child || this.stopping) return;
+    this.superseded.add(child);
+    try {
+      const exited = this.exits.get(child) ?? Promise.resolve();
+      child.kill("SIGTERM");
+      if (!await settlesWithin(exited, stopGraceMs)) child.kill("SIGKILL");
+      this.fail(new Error("Codex was restarted"));
+      this.movedPaths.clear();
+      this.nestedUnblocked = [];
+      this.unguardedWarning = undefined;
+      this.sandbox = { ...this.sandbox, warnings: [] };
+      const { model, effort } = this.config;
+      await this.connect(cwd, await this.prepareProfile(cwd));
+      await this.openThread({ cwd, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, this.roomTurns.length ? threadId : undefined); // Codex keeps no thread without a turn.
+    } catch (error) {
+      const now = this.process;
+      if (now && !this.superseded.has(now)) now.kill("SIGKILL"); // Its exit tells the room.
+      else this.end(null, null);
+      throw new Error(`Codex did not start again after a protected path changed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   /**
    * Starts the app-server and initializes it. With a profile, its flags go on
    * the command line, shorter ones where Windows would refuse it; a Codex that exits before answering, or rejects the
@@ -736,6 +794,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /** Starts `codex app-server` with the room's launch flags, then `flags` (the profile's, or none for the legacy sandbox). */
   private launch(cwd: string, flags: readonly string[]): CodexProcess {
+    // Stopped while Codex was being started again (refreshProfile).
+    if (this.stopping) throw new Error("the agent was stopped");
     const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", ...codexRoomLaunchFlags(this.options.environment ?? process.env), ...flags, "--stdio"], {
       cwd,
       ...(this.options.environment ? { env: this.options.environment } : {}),
@@ -793,7 +853,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   /**
    * Checks in a real sandboxed command that the profile works on this system:
-   * a canary in MultiCode's data directory must be unreadable and `.git` must
+   * a command must run at all, a canary in MultiCode's data directory must be unreadable to it and `.git` must
    * refuse a new file, or enforcement is partial. Then, in a throwaway folder
    * (throwawayChecks), what only narrows the statement: whether a subfolder
    * refuses a new protected name, and whether credential-like files are hidden
@@ -815,7 +875,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     try {
       await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
       await writeFile(canary, secret, { mode: 0o600, flag: "wx" });
-      const read = await this.exec(["cat", canary], cwd);
+      const read = await this.exec(["sh", "-c", "echo started; cat \"$1\"", "sh", canary], cwd);
+      if (!read.output.startsWith("started\n")) {
+        // Not a pass: nothing was checked. The profile stays, since Codex's older sandbox would let commands read more.
+        const said = redactRequestSecrets(read.output.replaceAll(secret, ""), this.options.environment ?? process.env).trim().slice(0, 300);
+        this.degrade("self-test", `a sandboxed command could not run at all${said ? `: ${said}` : ""}${this.linuxProblem ? "; bubblewrap can't run on this host" : ""}`, { keepProfile: true });
+        return;
+      }
       if (read.exitCode === 0 || read.output.includes(secret)) failures.push("a sandboxed command read MultiCode's data directory");
     } catch (error) {
       failures.push(`the read check could not run: ${error instanceof Error ? error.message : String(error)}`);
@@ -836,7 +902,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
     }
     if (failures.length) {
-      // A sandbox that can't start fails every check; the host is told why, not just that it failed.
       this.degrade("self-test", this.linuxProblem ? `${failures.join("; ")}; bubblewrap can't run on this host` : failures.join("; "));
       return;
     }
@@ -955,7 +1020,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return this.outputTail.slice(-count);
   }
 
-  private async openThread(options: AgentStartOptions): Promise<{ threadId: string }> {
+  private async openThread(options: AgentStartOptions, resumeThreadId = this.options.resumeThreadId): Promise<{ threadId: string }> {
     let models: AgentModel[] = [];
     try {
       models = codexModels(await this.request("model/list", {}));
@@ -1013,7 +1078,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     let result: JsonObject | undefined;
     let resumed = false;
-    const resumeThreadId = this.options.resumeThreadId;
     if (resumeThreadId) {
       // The conversation's turns stay in Codex; the room only needs the thread back.
       // `permissions` is per thread, so a thread first run under the legacy policy resumes under the profile.
@@ -1100,8 +1164,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
     if (!this.threadId) throw new Error("Codex adapter is not started");
     if (this.busy()) throw new Error("A Codex turn is already active; queue or interrupt it first");
-    const threadId = this.threadId;
-    return prompt.text.trim() === "/compact" ? this.startTurn(() => this.compact(threadId)) : this.startTurn(async () => {
+    return this.startTurn(async () => {
+      await this.refreshProfile();
+      const { threadId } = this;
+      if (!threadId) throw new Error("Codex adapter is not started");
+      if (prompt.text.trim() === "/compact") return this.compact(threadId);
       const { policy, state } = await this.turnPolicy(prompt);
       const result = await this.request("turn/start", {
         threadId,
@@ -1488,7 +1555,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
       // Once Codex is stopped, one last look for a folder a background command moved in after the last
       // check; none when no thread ran (`multicode doctor`'s checkSandbox).
-      if (this.threadId) await this.checkNestedArrivals(turnId, true);
+      if (this.threadId) await this.checkWorkspace(turnId, true);
     } finally {
       settle();
     }
@@ -1516,10 +1583,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const tail = this.stderrTail(10);
       this.diagnose({ level: "notice", text: tail.length ? `${exited}. Its last output:\n${tail.join("\n")}` : `${exited}.` });
     }
+    this.end(exitCode, signal);
+  }
+
+  /** Tells the room Codex is gone, and ends the events. */
+  private end(exitCode: number | null, signal: NodeJS.Signals | null): void {
     this.withdrawApprovals("Codex exited");
     this.releaseHeld("process-exited");
     this.eventQueue.push({ type: "agent.exited", exitCode, signal });
-    this.fail(new Error(exited));
+    this.fail(new Error(`Codex exited${exitCode === null ? "" : ` with code ${exitCode}`}`));
     this.eventQueue.close();
   }
 
@@ -1690,7 +1762,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // A continuation's start is not news to the room: its turn never ended.
       if (event.type === "turn.started" && event !== codexEvent) continue;
       // A folder a command's background process moved in after the command returned.
-      if (event.type === "turn.completed") void this.checkNestedArrivals(event.turnId);
+      if (event.type === "turn.completed") void this.checkWorkspace(event.turnId);
       if (codexEvent.type === "turn.completed" && event.type === "turn.completed" && this.holdForPlan(codexEvent.turnId, event)) continue;
       // Codex's own error and warning text can quote the host's environment.
       const environment = this.options.environment ?? process.env;
@@ -1698,7 +1770,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       else if (event.type === "agent.status") this.eventQueue.push({ ...event, text: redactRequestSecrets(event.text, environment) });
       else if (event.type === "agent.error") this.eventQueue.push({ ...event, message: redactRequestSecrets(event.message, environment) });
       else this.eventQueue.push(event);
-      if (event.type === "command.exited") void this.checkNestedArrivals(event.turnId);
+      if (event.type === "command.exited") void this.checkWorkspace(event.turnId);
     }
   }
 
@@ -1744,7 +1816,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       forgetTurnFileChanges(this.normalization, id);
       const roomTurnId = this.childTurns.get(id)?.roomTurnId ?? this.roomTurnId;
       this.childTurns.delete(id);
-      void this.checkNestedArrivals(roomTurnId);
+      void this.checkWorkspace(roomTurnId);
     }
     if (this.finishing && !this.hasSubagents(this.finishing.turnId)) {
       const completion = this.finishing;

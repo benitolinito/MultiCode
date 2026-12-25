@@ -455,7 +455,7 @@ describe("agentPolicyOptions", () => {
 });
 
 describe.skipIf(process.platform === "win32")("codexSandboxCheck", () => {
-  /** A stand-in app-server: `profiles` decides how permissionProfile/list answers; command/exec is always refused. */
+  /** A stand-in app-server: `profiles` decides how permissionProfile/list answers; command/exec starts and is refused. */
   async function fakeCodex(home: string, profiles: "listed" | "missing"): Promise<string> {
     const executable = path.join(home, `codex-${profiles}`);
     await writeFile(executable, `#!/usr/bin/env node
@@ -468,7 +468,7 @@ lines.on("line", (line) => {
     if (${JSON.stringify(profiles)} === "missing") return send({ id, error: { code: -32601, message: "Method not found" } });
     return send({ id, result: { data: [{ id: "multicode-room", description: null, allowed: true }], nextCursor: null } });
   }
-  if (method === "command/exec") return send({ id, result: { exitCode: 1, stdout: "", stderr: "Operation not permitted" } });
+  if (method === "command/exec") return send({ id, result: { exitCode: 1, stdout: "started\\n", stderr: "Operation not permitted" } });
   if (method === "thread/start") return send({ id, error: { message: "doctor must not start a thread" } });
   send({ id, result: {} });
 });

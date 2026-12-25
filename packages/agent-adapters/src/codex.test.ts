@@ -1111,6 +1111,9 @@ describe("CodexAppServerAdapter permission profile", () => {
     return { workspace, home, dataDirectory, policy: { dataDirectory, home } };
   }
 
+  /** Whether a command/exec is the self-test's first command, which says that it started and then reads the canary. */
+  const readsCanary = (params: Record<string, unknown> | undefined) => (params?.command as string[] | undefined)?.[2] === "echo started; cat \"$1\"";
+
   type Reply = { result: Record<string, unknown> } | { error: { code?: number; message: string } } | null;
   type Handlers = Record<string, (params: Record<string, unknown>) => Reply | Promise<Reply>>;
 
@@ -1119,7 +1122,7 @@ describe("CodexAppServerAdapter permission profile", () => {
   const defaultHandlers: Handlers = {
     initialize: () => ({ result: {} }),
     "permissionProfile/list": () => profileListed,
-    "command/exec": () => ({ result: { exitCode: 1, stdout: "", stderr: "Operation not permitted" } }),
+    "command/exec": (params) => ({ result: { exitCode: 1, stdout: readsCanary(params) ? "started\n" : "", stderr: "Operation not permitted" } }),
     "model/list": () => ({ result: { data: scriptedCodexModels } }),
     "config/read": () => ({ result: scriptedCodexConfig }),
     "thread/start": () => ({ result: { thread: { id: "thr_p" }, model: "gpt-test", activePermissionProfile: applied } }),
@@ -1138,6 +1141,8 @@ describe("CodexAppServerAdapter permission profile", () => {
       if (message.id === undefined || !message.method) continue;
       const handler = handlers[message.method] ?? defaultHandlers[message.method];
       const reply = handler ? await handler((message.params ?? {}) as Record<string, unknown>) : { result: {} };
+      // Whatever the handler lets a command do, it did start; 101 stands for a sandbox that couldn't.
+      if (reply && "result" in reply && readsCanary(message.params) && reply.result.stdout !== "started\n" && reply.result.exitCode !== 101) reply.result = { ...reply.result, stdout: `started\n${String(reply.result.stdout)}` };
       if (reply) fake.send({ id: message.id, ...reply });
       if (message.method === "thread/start" || message.method === "thread/resume") answered += 1;
       if (message.method === "thread/resume") resumed = reply !== null && "result" in reply;
@@ -1188,8 +1193,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     // The self-test ran under the profile and left nothing behind.
     const execs = sent(fake, "command/exec");
     expect(execs.map((message) => message.params?.permissionProfile)).toEqual(["multicode-room", "multicode-room", "multicode-room", "multicode-room"]);
-    const [cat, canary] = (execs[0]?.params?.command ?? []) as string[];
-    expect(cat).toBe("cat");
+    expect(readsCanary(execs[0]?.params)).toBe(true);
+    const canary = ((execs[0]?.params?.command ?? []) as string[])[4];
     expect(path.dirname(canary ?? "")).toBe(paths.dataDirectory);
     expect(path.basename(canary ?? "")).toMatch(/^sandbox-canary-[0-9a-f]{12}$/);
     // The subfolder check runs in a throwaway directory of its own, which is gone afterwards.
@@ -1460,6 +1465,96 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  describe("when a protected path leads elsewhere during the room (Linux)", () => {
+    /** A room whose CLAUDE.md links to AGENTS.md, with the Codex that takes over once it restarts, and what the room is told. */
+    async function linkedRoom(platform: NodeJS.Platform = "linux") {
+      const paths = await profileFixture();
+      const claude = path.join(paths.workspace, "CLAUDE.md"), agents = path.join(paths.workspace, "AGENTS.md");
+      await writeFile(agents, "rules\n");
+      await symlink("AGENTS.md", claude);
+      const first = scriptedCodex(), second = scriptedCodex();
+      const spawns: CodexSpawn[] = [first.spawn, second.spawn];
+      const { adapter, diagnostics } = await startProfiled(paths, { fake: first, spawnProcess: (...args) => (spawns.shift() as CodexSpawn)(...args), platform });
+      const events: AgentEvent[] = [];
+      void (async () => { for await (const event of adapter.events()) events.push(event); })();
+      const told = () => events.filter((event) => event.type === "agent.status" && event.kind === "warning" && event.text.includes("lead elsewhere"));
+      const prompt = async (fake: ScriptedCodex, turnId: string) => {
+        const sending = adapter.sendPrompt({ promptId: turnId, text: "Go" });
+        for (;;) {
+          const message = await fake.nextWrite();
+          if (message.method === "turn/start") { fake.send({ id: message.id!, result: { turn: { id: turnId } } }); break; }
+          const reply = message.id !== undefined && message.method ? await (defaultHandlers[message.method] ?? (() => ({ result: {} })))((message.params ?? {}) as Record<string, unknown>) : undefined;
+          if (reply) fake.send({ id: message.id!, ...reply });
+        }
+        return sending;
+      };
+      const endTurn = async (fake: ScriptedCodex, turnId: string) => { fake.send({ method: "turn/completed", params: { threadId: "thr_p", turn: { id: turnId, status: "completed" } } }); await fake.flush(); };
+      return { paths, claude, agents, first, second, adapter, diagnostics, events, told, prompt, endTurn };
+    }
+
+    it("tells the room once, then restarts Codex in the same conversation with the profile made again", async () => {
+      const room = await linkedRoom();
+      expect(threadFilesystem(room.first)).toMatchObject({ [room.agents]: "read" });
+      expect(threadFilesystem(room.first)).not.toHaveProperty([room.claude]);
+      await room.prompt(room.first, "turn_1");
+      await rm(room.claude);
+      await writeFile(room.claude, "a command's\n");
+      const command = (id: string) => room.first.send({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id, command: "x", cwd: room.paths.workspace, status: "completed", exitCode: 0, aggregatedOutput: "" } } });
+      command("cmd_1");
+      await vi.waitFor(() => expect(room.told()).toHaveLength(1));
+      expect(room.told()[0]).toMatchObject({ turnId: "turn_1", tone: "warning", text: expect.stringMatching(/a link was added, changed or removed.*: CLAUDE\.md\. .*before the next prompt$/) });
+      command("cmd_2");
+      await room.endTurn(room.first, "turn_1");
+      expect(room.second.spawned).toEqual([]);
+
+      await expect(room.prompt(room.second, "turn_2")).resolves.toEqual({ turnId: "turn_2" });
+      const [resumed] = sent(room.second, "thread/resume");
+      expect(resumed?.params).toMatchObject({ threadId: "thr_p", permissions: "multicode-room" });
+      expect((resumed?.params?.config as Record<string, unknown>)["permissions.multicode-room.filesystem"]).toMatchObject({ [room.claude]: "read", [room.agents]: "read" });
+      expect(room.first.killed).toEqual(["SIGTERM"]);
+      expect(room.told()).toHaveLength(1);
+      expect(room.events.some((event) => event.type === "agent.exited")).toBe(false);
+      // Nothing moved since: the next prompt goes to the same Codex.
+      await room.endTurn(room.second, "turn_2");
+      await room.prompt(room.second, "turn_3");
+      await room.adapter.stop();
+    });
+
+    it("takes a path that became a link out of the profile before the next prompt", async () => {
+      const room = await linkedRoom();
+      await room.prompt(room.first, "turn_1");
+      await room.endTurn(room.first, "turn_1");
+      await rm(room.agents);
+      await writeFile(path.join(room.paths.workspace, "rules.md"), "rules\n");
+      await symlink("rules.md", room.agents);
+      await room.prompt(room.second, "turn_2");
+      const filesystem = (sent(room.second, "thread/resume")[0]?.params?.config as Record<string, unknown>)["permissions.multicode-room.filesystem"];
+      expect(filesystem).toMatchObject({ [path.join(room.paths.workspace, "rules.md")]: "read" });
+      expect(filesystem).not.toHaveProperty([room.agents]);
+      expect(room.told()).not.toEqual([]);
+      await room.adapter.stop();
+    });
+
+    it("ends the agent when Codex doesn't come back", async () => {
+      const room = await linkedRoom();
+      await rm(room.claude);
+      const sending = room.adapter.sendPrompt({ promptId: "p", text: "Go" });
+      const answered = (async () => { const message = await room.second.nextWrite(); room.second.send({ id: message.id!, error: { message: "no" } }); })();
+      await expect(sending).rejects.toThrow("Codex did not start again after a protected path changed: no");
+      await answered;
+      await vi.waitFor(() => expect(room.events.filter((event) => event.type === "agent.exited")).toHaveLength(1));
+    });
+
+    it("changes nothing on macOS, where the profile names the link itself", async () => {
+      const room = await linkedRoom("darwin");
+      expect(threadFilesystem(room.first)).toMatchObject({ [room.claude]: "read" });
+      await rm(room.claude);
+      await room.prompt(room.first, "turn_1");
+      expect(room.told()).toEqual([]);
+      await room.adapter.stop();
+    });
+  });
+
   it("turns memories off for a resumed thread, and still opens when Codex cannot", async () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths, { resumeThreadId: "thr_saved" });
@@ -1488,7 +1583,7 @@ describe("CodexAppServerAdapter permission profile", () => {
       handlers: {
         "command/exec": async (params) => {
           const command = params.command as string[];
-          if (command[0] === "cat") return { result: { exitCode: 0, stdout: await readFile(command[1] as string, "utf8"), stderr: "" } };
+          if (readsCanary(params)) return { result: { exitCode: 0, stdout: await readFile(command[4] as string, "utf8"), stderr: "" } };
           return { result: { exitCode: 1, stdout: "", stderr: "denied" } };
         },
       },
@@ -1498,13 +1593,26 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  it("reports partial, under the profile, when a sandboxed command can't run at all", async () => {
+    const paths = await profileFixture();
+    const { adapter, fake, diagnostics } = await startProfiled(paths, {
+      handlers: { "command/exec": () => ({ result: { exitCode: 101, stdout: "", stderr: "error building bubblewrap command: cannot enforce sandbox read-only path" } }) },
+    });
+    // Nothing was checked, so nothing passed; Codex's older sandbox, which lets commands read more, is no way out.
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "self-test", reason: expect.stringContaining("a sandboxed command could not run at all: error building bubblewrap command") });
+    expect(sent(fake, "command/exec")).toHaveLength(1);
+    expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room" });
+    expect(diagnostics.some((entry) => entry.level === "notice" && entry.text.includes("could not run at all"))).toBe(true);
+    await adapter.stop();
+  });
+
   it("reports partial and removes the probe when the self-test can write to .git", async () => {
     const paths = await profileFixture();
     const { adapter } = await startProfiled(paths, {
       handlers: {
         "command/exec": async (params) => {
           const command = params.command as string[];
-          if (command[0] === "sh") { await writeFile(command[4] as string, "x\n"); return { result: { exitCode: 0, stdout: "", stderr: "" } }; }
+          if (command[2]?.startsWith("echo x")) { await writeFile(command[4] as string, "x\n"); return { result: { exitCode: 0, stdout: "", stderr: "" } }; }
           return { result: { exitCode: 1, stdout: "", stderr: "denied" } };
         },
       },

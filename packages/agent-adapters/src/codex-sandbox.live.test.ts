@@ -14,11 +14,11 @@
  */
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CodexAppServerAdapter, codexRoomLaunchFlags } from "./codex.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, tomlValue } from "./codex-profile.js";
 import { credentialSnapshotWarning } from "./codex-sandbox.js";
@@ -303,6 +303,128 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     }, workspace);
     // On Linux the tests above left new protected names in subfolders; their warning is folded into the self-test's.
     expect(status).toEqual(fullStatus());
+  }, timeout);
+});
+
+// With an entry on a link in the workspace, or below one, Codex on Linux builds no sandbox at all: "cannot enforce
+// sandbox read-only path … because it crosses writable symlink …". Then no command runs, and no thread starts.
+describe.skipIf(!codex?.available)(`Codex sandbox with links for protected paths (${codex?.version ?? "skipped"})`, () => {
+  const secret = `linked-${Date.now()}`;
+  let base = "";
+  const servers: Array<ReturnType<typeof appServer>> = [];
+  afterEach(async () => {
+    for (const server of servers.splice(0)) server.stop();
+    if (base) await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  /** A workspace `prepare` has set up, and commands run in it under the profile a room there would have. */
+  async function room(prepare: (workspace: string) => Promise<void>) {
+    base = await liveBase();
+    const workspace = path.join(base, "workspace"), home = path.join(base, "home"), codexHome = path.join(base, "codex-home");
+    for (const folder of [workspace, path.join(home, ".multicode"), codexHome, path.join(base, "shared")]) await mkdir(folder, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: workspace });
+    await writeFile(path.join(workspace, "AGENTS.md"), "rules\n");
+    await writeFile(path.join(workspace, ".env"), `TOKEN=${secret}\n`);
+    await writeFile(path.join(base, "shared", "env"), `TOKEN=${secret}\n`);
+    await writeFile(path.join(base, "shared", "rules.md"), "rules\n");
+    await prepare(workspace);
+    const environment: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: process.env.TMPDIR ?? tmpdir(), LANG: "C.UTF-8", CODEX_HOME: codexHome };
+    const policy = { dataDirectory: path.join(home, ".multicode"), home };
+    const start = async () => {
+      const scan = await scanWorkspaceSensitivePaths(workspace);
+      const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, ...policy, environment }), sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
+      const server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment), ...wholeProfileFlags(profile)], workspace, environment);
+      servers.push(server);
+      await server.request("initialize", { clientInfo: { name: "multicode-live", version: "0.0.0" }, capabilities: { experimentalApi: true } });
+      server.notify("initialized", {});
+      const sh = async (script: string) => {
+        const result = await server.request("command/exec", { command: ["sh", "-c", script], cwd: workspace, timeoutMs: 20_000, permissionProfile: codexRoomProfileId });
+        return { exitCode: Number(result.exitCode), stdout: String(result.stdout ?? ""), stderr: String(result.stderr ?? "") };
+      };
+      return { profile, server, sh };
+    };
+    return { workspace, environment, policy, start };
+  }
+
+  const kinds: Array<[name: string, prepare: (workspace: string) => Promise<void>, held: string | undefined]> = [
+    ["no link", async () => undefined, "AGENTS.md"],
+    ["a plain CLAUDE.md", (workspace) => writeFile(path.join(workspace, "CLAUDE.md"), "rules\n"), "CLAUDE.md"],
+    ["CLAUDE.md -> AGENTS.md", (workspace) => symlink("AGENTS.md", path.join(workspace, "CLAUDE.md")), "CLAUDE.md"],
+    ["CLAUDE.md -> a file outside", (workspace) => symlink("../shared/rules.md", path.join(workspace, "CLAUDE.md")), "CLAUDE.md"],
+    ["a dangling CLAUDE.md", (workspace) => symlink("missing.md", path.join(workspace, "CLAUDE.md")), "CLAUDE.md"],
+    ["a CLAUDE.md that links to itself", (workspace) => symlink("CLAUDE.md", path.join(workspace, "CLAUDE.md")), undefined],
+    [".claude -> .agents", async (workspace) => { await mkdir(path.join(workspace, ".agents")); await symlink(".agents", path.join(workspace, ".claude")); }, ".claude/settings.json"],
+    ["a nested .vscode link", async (workspace) => { await mkdir(path.join(workspace, "pkg", "settings"), { recursive: true }); await symlink("settings", path.join(workspace, "pkg", ".vscode")); }, "pkg/.vscode/tasks.json"],
+    ["a nested .vscode -> ..", async (workspace) => { await mkdir(path.join(workspace, "pkg")); await symlink("..", path.join(workspace, "pkg", ".vscode")); }, undefined],
+  ];
+  it.each(kinds)("runs commands and starts a thread with %s, and keeps what it leads to read-only", async (_name, prepare, held) => {
+    const { workspace, start } = await room(prepare);
+    const { server, sh } = await start();
+    const ran = await sh("echo ran > made && cat made");
+    expect(ran, ran.stderr).toMatchObject({ exitCode: 0, stdout: "ran\n" });
+    if (held) {
+      const before = await readFile(path.join(workspace, held), "utf8").catch(() => undefined);
+      expect((await sh(`echo changed >> ${held}`)).exitCode).not.toBe(0);
+      expect(await readFile(path.join(workspace, held), "utf8").catch(() => undefined)).toBe(before);
+    }
+    expect((await sh("cat .env")).stdout).not.toContain(secret);
+    await expect(server.request("thread/start", { cwd: workspace, permissions: codexRoomProfileId, approvalPolicy: "on-request" })).resolves.toMatchObject({ activePermissionProfile: { id: codexRoomProfileId } });
+  }, timeout);
+
+  // Seatbelt goes by the real path, which the profile names only on Linux.
+  it.runIf(linux).each([[".env.shared", "../shared/env"], ["config.pem", "../shared/env"], [".env.copy", ".env"]])("hides the credential-like file %s links to", async (name, target) => {
+    const { workspace, start } = await room((folder) => symlink(target, path.join(folder, name)));
+    const { sh } = await start();
+    expect((await sh("echo ran")).stdout).toBe("ran\n");
+    expect((await sh(`cat ${name}; cat ${target}`)).stdout).not.toContain(secret);
+    expect((await lstat(path.join(workspace, name))).isSymbolicLink()).toBe(true);
+  }, timeout);
+
+  it.runIf(linux)("finds a link a command replaced, and one made during the room, and runs commands again with the profile made again", async () => {
+    const { workspace, start } = await room((folder) => symlink("AGENTS.md", path.join(folder, "CLAUDE.md")));
+    const { profile, sh } = await start();
+    expect(await profile.moved()).toEqual([]);
+    expect((await sh("rm CLAUDE.md && echo mine > CLAUDE.md")).exitCode).toBe(0);
+    expect(await profile.moved()).toEqual([path.join(workspace, "CLAUDE.md")]);
+    await symlink("CLAUDE.md", path.join(workspace, ".mcp.json"));
+    expect(await profile.moved()).toContain(path.join(workspace, ".mcp.json"));
+    const again = await start();
+    expect((await again.sh("echo ran")).stdout).toBe("ran\n");
+    expect((await again.sh("echo x > CLAUDE.md")).exitCode).not.toBe(0);
+  }, timeout);
+
+  it.runIf(linux)("goes on in the same conversation, with working commands, after AGENTS.md became a link", async () => {
+    const { workspace, policy } = await room(async () => undefined);
+    const command = (word: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd: `echo ran-${word}; echo x >> AGENTS.md || echo kept-${word}`, login: false } }] });
+    const model = await startFakeModelServer({ openai: [command("one"), { output: [{ type: "text", text: "First." }] }, command("two")], cannedText: "Done." });
+    const agent = await codexAdapterAgainst(model, { executable: codex!.executable, permissionMode: "sandboxed", policy });
+    const failure = () => `\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}\nevents: ${JSON.stringify(agent.events.all)}`;
+    try {
+      const { threadId } = await agent.adapter.start({ cwd: workspace });
+      const run = async (promptId: string) => {
+        const { turnId } = await agent.adapter.sendPrompt({ promptId, text: "Go" });
+        expect((await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
+      };
+      await run("prompt-1");
+      await rm(path.join(workspace, "AGENTS.md"));
+      await symlink("rules.md", path.join(workspace, "AGENTS.md"));
+      await writeFile(path.join(workspace, "rules.md"), "rules\n");
+      await run("prompt-2");
+      const output = agent.events.all.flatMap((event) => event.type === "command.exited" ? [event.output ?? ""] : event.type === "command.output" ? [event.text] : []).join("\n");
+      for (const said of ["ran-one", "kept-one", "ran-two", "kept-two"]) expect(output, failure()).toContain(said);
+      expect(await readFile(path.join(workspace, "rules.md"), "utf8")).toBe("rules\n");
+      expect(agent.events.all.flatMap((event) => event.type === "agent.started" ? [event.threadId] : []), failure()).toEqual([threadId, threadId]);
+      expect(agent.events.all.filter((event) => event.type === "agent.error" || event.type === "agent.exited"), failure()).toEqual([]);
+      expect(agent.events.all.some((event) => event.type === "agent.status" && event.text.includes("lead elsewhere")), failure()).toBe(true);
+    } finally {
+      await agent.cleanup();
+      await model.close();
+    }
+  }, 2 * timeout);
+
+  it("passes the adapter's self-test with CLAUDE.md -> AGENTS.md", async () => {
+    const { workspace, environment, policy } = await room((folder) => symlink("AGENTS.md", path.join(folder, "CLAUDE.md")));
+    await expect(CodexAppServerAdapter.checkSandbox({ executable: codex!.executable, environment, policy, onDiagnostic: () => undefined }, workspace)).resolves.toEqual(fullStatus());
   }, timeout);
 });
 
