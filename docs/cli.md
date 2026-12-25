@@ -144,7 +144,7 @@ A program that starts `multicode join` for someone, as the VS Code extension and
 
 ## Room commands
 
-Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/approve <request> decline "what to change"` to send a plan back with changes, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
+Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/allow-newcomers`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/approve <request> decline "what to change"` to send a plan back with changes, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
 
 The terminal UI also has two commands for the host and reviewers, with a host on this version:
 
@@ -172,7 +172,7 @@ In the interactive terminal UI, MultiCode rings the terminal bell when something
 
 `multicode share` (or `/share`) saves the room's conversation as one HTML file that opens in any browser, for a code review or to show the session to someone. It holds the prompts and replies, with who wrote each and when, the commands the agent ran and whether they succeeded, the tools it used (by name, never their arguments), its plans, approvals and who decided them, and the changed files with their line counts. The page has no scripts and loads nothing, so it works offline and can be sent like any file.
 
-It leaves out the agent's reasoning, command and tool output, tool arguments, approval details, working directories and images. Text that looks like a secret is replaced with `[REDACTED]`: API keys and tokens by their usual shapes, private keys, passwords in URLs, `curl -u` and `mysql -p` passwords, `--password` and `--token` flags, `name=value` and `name: value` pairs whose name says it holds a secret, and the values of your environment variables named like secrets. Your home directory is shown as `~` and the checkout as `.`. Redaction is best effort, since a prompt or reply can still quote something private, so read the file before you share it. Anyone with the file can read it, and it can't be revoked.
+It leaves out the agent's reasoning, command and tool output, tool arguments, approval details, working directories and images. Text that looks like a secret is replaced with `[REDACTED]`: API keys and tokens by their usual shapes, private keys, `Authorization` and `Cookie` headers, passwords in URLs, signed links and webhook addresses, `curl -u` and `mysql -p` passwords, `--password` and `--token` flags, `name=value` and `name: value` pairs whose name says it holds a secret, and the values of your environment variables named like secrets. Your home directory is shown as `~` and the checkout as `.`. Redaction is best effort, since a prompt or reply can still quote something private, so read the file before you share it. Anyone with the file can read it, and it can't be revoked.
 
 ```bash
 multicode share --session <room-id>                       # a new file under ~/.multicode/shares/
@@ -201,6 +201,7 @@ multicode revert <path> --session <room-id>    # discard one file's uncommitted 
 multicode accept <path> --session <room-id>    # stage one file
 multicode participants --session <room-id>
 multicode grant <participant> reviewer --session <room-id>
+multicode allow-newcomers --session <room-id>  # let newcomers prompt again after you took someone's prompter role away
 multicode approve <request> accept-session --session <room-id>   # allow this exact command for the session
 multicode revoke-grants --session <room-id>    # drop every session grant (multicode status lists them)
 multicode usage --session <room-id>            # prompts, tokens, and cost per person
