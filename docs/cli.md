@@ -152,6 +152,14 @@ Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`,
 
 Anyone with an invite can use any name. When two people in the room have names that look alike, MultiCode shows the start of each one's id after the name, everywhere but on the host's own, and says so when the second one arrives.
 
+Names look alike when they differ only in:
+
+- upper and lower case, spacing, or characters that draw as nothing
+- compatibility forms of a character, such as full-width letters
+- the common Cyrillic and Greek letters that look like Latin ones
+
+Accents count as a difference, and so do other lookalikes, such as `I` and `l` or `O` and `0`: `/participants` lists every id. A name also gets its id when nobody has one like it, if it mixes Latin, Cyrillic or Greek letters within one word, is over 200 characters, or uses MultiCode's own words: "You" or "Host" alone, or, after a bracket of any kind, "edited by", "you", "host" or an id.
+
 After you take someone's prompter role away, people the room doesn't recognise start as viewers, since that person could rejoin as someone new. `/allow-newcomers` lets newcomers prompt again.
 
 The terminal UI also has two commands for the host and reviewers, with a host on this version:
