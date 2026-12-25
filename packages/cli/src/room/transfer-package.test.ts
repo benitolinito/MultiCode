@@ -10,6 +10,7 @@ import type { RoomHostSnapshot } from "./room-host.js";
 import { RoomStateStore } from "./room-state.js";
 import { defaultRelayUrl } from "../room-common.js";
 import type { ClaudeTranscript, ClaudeTranscriptInstall } from "@multicode/agent-adapters";
+import { RoomUsage } from "./room-usage.js";
 import { HandoffTarget, agentMismatch, conversationSummary, encodeCommit, encodePackage, handoffNote, installedAgent, readHandoffNote, clearHandoffNote, stateToHandOver, type CommitHeader } from "./transfer-package.js";
 
 const run = promisify(execFile);
@@ -258,6 +259,24 @@ describe("HandoffTarget", () => {
     expect(() => installedAgent({ provider: "claude", sandboxed: true, sandboxDomains: ["*.com"] })).toThrow(/Invalid sandbox domain/);
     const state: RoomHostSnapshot = { epoch: "epoch-0001", transcript: { seq: 0, droppedThrough: 0, entries: [] }, returning: [], queue: [], usage: [], promptRecords: [], promptLimit: null };
     expect(stateToHandOver(state, { prompts: 3, spendUsd: null })).toMatchObject({ promptLimit: 3, spendLimitUsd: null });
+  });
+
+  it("doesn't take the old host's use and edits for the new host's, and keeps what the host decided about people", () => {
+    const used = (id: string) => ({ id, prompts: 2, tokens: 10, costUsd: 1 });
+    const prompt = { promptId: "p1", participantId: "u1", participantName: "Bob", text: "hi", submittedAt: "2026-01-01T00:00:00.000Z", editedBy: [{ participantId: "host", participantName: "Ada" }] };
+    const state: RoomHostSnapshot = {
+      epoch: "epoch-0001", transcript: { seq: 0, droppedThrough: 0, entries: [] }, promptRecords: [], promptLimit: 3, spendLimitUsd: 5, demoted: ["u2"],
+      returning: [["bob-key", { id: "u1", capabilities: ["viewer", "prompter"], byHost: true }]],
+      queue: [prompt],
+      usage: [{ name: "Ada", prompts: 4, tokens: 20, costUsd: 2, participants: [used("host"), used("u3")] }, { name: "Bob", prompts: 2, tokens: 10, costUsd: 1, participants: [used("u1")] }],
+    };
+    const handed = stateToHandOver(state, undefined);
+    expect(handed).toMatchObject({ demoted: ["u2"], returning: state.returning, queue: [{ participantId: "u1", editedBy: [{ participantId: "previous-host", participantName: "Ada" }] }] });
+    const usage = new RoomUsage(null, handed);
+    expect(["host", "u3", "u1"].map((id) => usage.promptsRun(id))).toEqual([0, 2, 2]);
+    // All of it still counts toward the room's cap.
+    expect(usage.spentUsd()).toBe(3);
+    expect(usage.report().usage.map(({ name, prompts }) => [name, prompts])).toEqual([["Ada", 4], ["Bob", 2]]);
   });
 
   it("keeps the room on the public relay when its client doesn't say which it is on", async () => {

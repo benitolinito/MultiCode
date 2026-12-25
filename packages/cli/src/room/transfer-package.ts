@@ -185,11 +185,14 @@ export function installedAgent(offer: TransferOffer["agent"]): Omit<SavedRoom["a
 
 /** The room's state as it moves to another host: people keep their prompting role, and nobody is a reviewer or host there. */
 export function stateToHandOver(state: RoomHostSnapshot, limits: TransferOffer["limits"]): RoomHostSnapshot {
+  // "host" is whoever hosts: a prompt the old host queued or changed is one more participant's now, not the new host's own.
+  const past = <T extends { participantId: string }>(entry: T): T => entry.participantId === "host" ? { ...entry, participantId: "previous-host" } : entry;
   return {
     ...state,
-    returning: state.returning.filter(([, remembered]) => remembered.id !== "host").map(([key, { id, capabilities }]) => [key, { id, capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host") }]),
-    // "host" is whoever hosts: a prompt the old host queued is one more participant's now, not the new host's own.
-    queue: state.queue.map((prompt) => prompt.participantId === "host" ? { ...prompt, participantId: "previous-host" } : prompt),
+    returning: state.returning.filter(([, remembered]) => remembered.id !== "host").map(([key, { id, capabilities, byHost }]) => [key, { id, capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host"), ...(byHost ? { byHost } : {}) }]),
+    queue: state.queue.map((prompt) => ({ ...past(prompt), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map(past) } : {}) })),
+    // What the old host used stays under their name alone: a room may have had several, and an ID can stand for one of them.
+    usage: state.usage.map((entry) => entry.participants ? { ...entry, participants: entry.participants.filter(({ id }) => id !== "host") } : entry),
     ...(limits ? { promptLimit: limits.prompts, spendLimitUsd: limits.spendUsd } : {}),
   };
 }
