@@ -395,6 +395,8 @@ async function maximal(): Promise<Captured> {
   const running = { ...thread, turnId: "turn-3" };
   await publish({ type: "turn.started", ...running }, { type: "approval.requested", requestId: "approval-1", approvalKind: "commandExecution", details: { command: "echo approved", cwd: workspace, reason: "fixture approval" } });
   // A one-pixel GIF: the queue keeps what is attached, never its bytes.
+  // The host's own changes to a plan count as a prompt of theirs.
+  host.recordPlanFeedback(undefined, "Keep the notes short");
   await bob.send({ type: "prompt.submit", promptId: "prompt-3", text: "Then summarize", model: "m1", effort: "high", images: [{ mediaType: "image/gif", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" }] });
   await rita.send({ type: "prompt.update", promptId: "prompt-3", text: "Then summarize them" });
   host.setPromptLimit(5);
