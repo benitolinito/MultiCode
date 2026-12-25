@@ -1,4 +1,5 @@
 import { closeCode, maxPipeFrameBytes, type RelayControl } from "@multicode/protocol";
+import { resumeProof, resumeProofHeader } from "@multicode/protocol/relay-rules";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Peer } from "../../../packages/relay/src/conformance.js";
@@ -16,9 +17,9 @@ describe("Cloudflare Worker relay bounds", { timeout: 90_000 }, () => {
     await Promise.all(workers.map((worker) => worker.stop()));
   }, 30_000);
 
-  const open = async (worker: TestWorker, path: string, from = "192.0.2.1") => {
+  const open = async (worker: TestWorker, path: string, from = "192.0.2.1", headers: Record<string, string> = {}) => {
     // closeTimeout: see conformance.ts; local workerd ends a closed socket's TCP connection late.
-    const socket = new WebSocket(`${worker.base}${path}`, { maxPayload: maxPipeFrameBytes, closeTimeout: 1_000, headers: { "cf-connecting-ip": from } } as WebSocket.ClientOptions);
+    const socket = new WebSocket(`${worker.base}${path}`, { maxPayload: maxPipeFrameBytes, closeTimeout: 1_000, headers: { "cf-connecting-ip": from, ...headers } } as WebSocket.ClientOptions);
     const peer = new Peer(socket);
     peers.push(peer);
     await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
@@ -42,9 +43,14 @@ describe("Cloudflare Worker relay bounds", { timeout: 90_000 }, () => {
     const busy = { code: closeCode.busy, reason: "The relay is still clearing this room's old connections" };
     expect(await (await open(worker, `/v3/host?room=${code}`, "198.51.100.1")).closed).toEqual(busy);
     expect(await (await open(worker, `/v3/rooms/${code}`, "198.51.100.1")).closed).toEqual(busy);
-    // Another network's are let in, and the host's own connection was never disturbed.
+    expect(await (await open(worker, `/v3/host?room=${code}`, "198.51.100.1", { [resumeProofHeader]: await resumeProof("wrong") })).closed).toEqual(busy);
+    // The host itself gets in even from there: it shows it holds the room before it is let in.
+    const own = await open(worker, `/v3/host?room=${code}`, "198.51.100.1", { [resumeProofHeader]: await resumeProof(resumeToken) });
+    own.send({ t: "resume", code, resumeToken });
+    await own.control("resumed");
+    // Another network's are let in, and the host's connection is not disturbed.
     await open(worker, `/v3/rooms/${code}`, "203.0.113.1");
-    await host.control("open");
+    await own.control("open");
     const back = await open(worker, `/v3/host?room=${code}`, "203.0.113.2");
     back.send({ t: "resume", code, resumeToken });
     expect((await back.control<Extract<RelayControl, { t: "resumed" }>>("resumed")).conns).toHaveLength(1);

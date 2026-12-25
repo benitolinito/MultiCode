@@ -12,23 +12,7 @@ import {
   type ParticipantControl,
   type RelayControl,
 } from "@multicode/protocol/pipe";
-import {
-  type HostHello,
-  type ParticipantBuckets,
-  type Place,
-  type ResumeTokens,
-  admitParticipantFrame,
-  findPlace,
-  issueToken,
-  keepToken,
-  nextStage,
-  outdatedClientRefusal,
-  parseHostHello,
-  parseHostRequest,
-  relayRoute,
-  relayText,
-  resumeTokens,
-} from "@multicode/protocol/relay-rules";
+import { admitParticipantFrame, findPlace, issueToken, keepToken, nextStage, outdatedClientRefusal, parseHostHello, parseHostRequest, relayRoute, relayText, resumeProof, resumeProofHeader, resumeTokens, type HostHello, type ParticipantBuckets, type Place, type ResumeTokens } from "@multicode/protocol/relay-rules";
 import { ViewerFeed, watchHeaders, watchRoute } from "@multicode/protocol/viewer";
 import { KeyedBuckets, TokenBucket, networkGroup, networkGroupShare, networkKey, relayDefaults, relayLimits, roomJoinLimit } from "@multicode/protocol/limits";
 import { HeldBacklogs, type HeldState } from "./held.js";
@@ -72,8 +56,9 @@ const maxSocketBufferedBytes = 4 * 1024 * 1024;
 const heldBacklogMs = 15 * 60_000;
 // Connections that neither host the room nor hold a place in it, but are still attached to it: a host's that has not said
 // hello, and ones the room closed whose other end has not answered (the runtime can't drop them, and still hands over
-// what they send). Clients answer at once, but a whole office whose network died leaves its connections behind. A host
-// is let in past the total, so participants can't keep it out.
+// what they send). Clients answer at once, but a whole office whose network died leaves its connections behind. The host
+// is let in past all of it when it shows that it holds the room (`resumeProofHeader`); one from before that header gets
+// in past the total for participants.
 const maxIdlePerNetwork = 128;
 const maxIdle = { participant: 512, host: 640 } as const;
 
@@ -239,7 +224,8 @@ export class Room extends DurableObject<Env> {
     }
     const route = JSON.parse(request.headers.get(routeHeader) ?? "null") as Route | null;
     if (!route) return new Response("Not found", { status: 404 });
-    const refusal = this.crowded(route) ?? (route.role === "participant" ? this.makePlace(route.ip) : undefined);
+    const crowded = this.crowded(route);
+    const refusal = (crowded && !await this.holdsRoom(route, request) ? crowded : undefined) ?? (route.role === "participant" ? this.makePlace(route.ip) : undefined);
     // The reason is one of `relayText`'s, plain ASCII like any header must be.
     if (refusal) return new Response(null, { status: 409, headers: { [refusalHeader]: JSON.stringify(refusal) } });
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
@@ -334,6 +320,14 @@ export class Room extends DurableObject<Env> {
       if (network !== undefined && networkGroup(network) === group) own += 1;
     }
     return own >= maxIdlePerNetwork || idle >= maxIdle[route.role] ? { reason: relayText.clearing, code: closeCode.busy, fatal: false } : undefined;
+  }
+
+  /** Whether a connecting host shows that it holds a token of this room, before it is let in to say so. */
+  private async holdsRoom(route: Route, request: Request): Promise<boolean> {
+    const proof = request.headers.get(resumeProofHeader);
+    if (route.role !== "host" || !proof || !this.room) return false;
+    for (const token of resumeTokens(this.room)) if (await secretMatches(await resumeProof(token), proof)) return true;
+    return false;
   }
 
   private heldBacklogs(state: HeldState): HeldBacklogs<WebSocket> {

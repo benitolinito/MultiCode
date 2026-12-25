@@ -25,6 +25,7 @@ import {
   type Place,
   type RelayControl,
 } from "@multicode/protocol";
+import { resumeProof, resumeProofHeader } from "@multicode/protocol/relay-rules";
 import { KeyedBuckets, TokenBucket, networkGroup, networkKey, relayDefaults, relayLimits, roomJoinLimit } from "@multicode/protocol/limits";
 import { deliver, drop, refuse, turnAway } from "@multicode/relay";
 import WebSocket, { WebSocketServer } from "ws";
@@ -186,7 +187,7 @@ export class RelayTransport implements RoomTransport {
    */
   async reopen(code: string, resumeToken: string): Promise<{ code: string; reconnecting: number; renewed: boolean }> {
     const { socket, reply: resumed, backlog } = await this.untilNotBusy(async () => {
-      const socket = await this.connectOnce(code);
+      const socket = await this.connectOnce({ code, resumeToken });
       return { socket, ...await this.request(socket, { t: "resume", code, resumeToken, rotate: true }, "resumed") };
     });
     // Stopped while the relay answered: close the room as the stop asked (ending or pausing it), rather than keep it.
@@ -262,7 +263,7 @@ export class RelayTransport implements RoomTransport {
    * slot on this network; a relay that predates that resumes it first.
    */
   async endPausedRoom(code: string, resumeToken: string): Promise<boolean> {
-    const socket = await this.connectOnce(code);
+    const socket = await this.connectOnce({ code, resumeToken });
     try {
       const { backlog } = await this.request(socket, { t: "resume", code, resumeToken, end: true }, "resumed");
       backlog.release();
@@ -342,7 +343,7 @@ export class RelayTransport implements RoomTransport {
     let reported: string | undefined;
     for (let attempt = 0; Date.now() < deadline && !this.stopping; attempt += 1) {
       try {
-        const socket = await this.connectOnce(this.code);
+        const socket = await this.connectOnce({ code: this.code, resumeToken: this.resumeToken });
         const { reply: resumed, backlog } = await this.request(socket, { t: "resume", code: this.code, resumeToken: this.resumeToken }, "resumed");
         // Stopped while the relay answered: close the room as the stop asked (ending or pausing it), rather than keep it.
         if (this.stopping) {
@@ -422,8 +423,9 @@ export class RelayTransport implements RoomTransport {
   }
 
   /** Resuming names the room, so relays that run each room separately can route the connection. */
-  private async connectOnce(resumeCode?: string): Promise<WebSocket> {
-    const socket = new WebSocket(relayHostUrl(this.relayUrl, resumeCode), { maxPayload: maxPipeFrameBytes, handshakeTimeout: this.handshakeTimeoutMs });
+  private async connectOnce(resuming?: { code: string; resumeToken: string }): Promise<WebSocket> {
+    const headers = resuming && { [resumeProofHeader]: await resumeProof(resuming.resumeToken) };
+    const socket = new WebSocket(relayHostUrl(this.relayUrl, resuming?.code), { maxPayload: maxPipeFrameBytes, handshakeTimeout: this.handshakeTimeoutMs, ...(headers ? { headers } : {}) });
     try {
       await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
       return socket;

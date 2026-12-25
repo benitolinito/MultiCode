@@ -112,6 +112,19 @@ const maxIssuedTokens = 4;
 export function resumeTokens(room: ResumeTokens): string[] { return [room.resumeToken, ...(room.issuedTokens ?? [])]; }
 
 /**
+ * On a host's connection to resume a room: shows, before its first message, that it holds a token of the room, so a relay
+ * that is turning strangers away lets it in. Not the token itself, since headers end up in more places than messages do;
+ * it resumes nothing. A relay that doesn't know the header ignores it.
+ */
+export const resumeProofHeader = "x-multicode-resume-proof";
+
+/** What `resumeProofHeader` holds for `token`. */
+export async function resumeProof(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`multicode resume proof\0${token}`));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
  * Give `token`, a new one, to the host that is resuming. The others keep working until `keepToken`, and each resume
  * gets one of its own, so a machine that held the room before never knows the one that is kept.
  */
