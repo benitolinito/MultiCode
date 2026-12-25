@@ -27,8 +27,9 @@ export class ViewerFeed {
   // Distinguish a host revoking a link from a temporary disconnect. No
   // ciphertext survives revocation. Remember only the last ID for one poll window.
   private revoked: { id: string; until: number } | undefined;
-  // One network's readers can't use up the room's whole allowance and leave everyone else's page stale.
-  private readonly networkReads = new KeyedBuckets({ capacity: 48, refillPerSecond: 24 });
+  // One network's readers can't use up the room's whole allowance and leave everyone else's page stale. A page reads every
+  // 1.2 s at most, so a class or a meeting of about 57 behind one address still sees everything as it happens.
+  private readonly networkReads = new KeyedBuckets({ capacity: 96, refillPerSecond: 48 });
   private readonly reads = new TokenBucket({ capacity: 144, refillPerSecond: 72 });
   private readonly writes = new TokenBucket({ capacity: 10, refillPerSecond: 5 });
 
