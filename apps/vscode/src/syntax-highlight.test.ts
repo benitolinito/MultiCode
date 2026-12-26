@@ -78,6 +78,24 @@ describe("syntax highlighting", () => {
     expect(html).toContain('class="diff-gutter">4</span>');
   });
 
+  it("says when a file's mode or kind changes, also when nothing else does", () => {
+    const notes = (...header: string[]) => [...renderWorkspaceDiff(["diff --git a/run.js b/run.js", ...header].join("\n")).matchAll(/diff-meta"[^>]*>.*?<code>(.*?)<\/code>/g)].map((match) => match[1]);
+    expect(notes("old mode 100644", "new mode 100755")).toEqual(["Made executable"]);
+    expect(notes("old mode 100755", "new mode 100644")).toEqual(["No longer executable"]);
+    expect(notes("new file mode 100755", "index 000..111")).toEqual(["New executable file"]);
+    expect(notes("deleted file mode 120000", "index 111..000")).toEqual(["Deleted symbolic link"]);
+    expect(notes("index 111..222 120000", "--- a/run.js", "+++ b/run.js", "@@ -1 +1 @@", "-a", "+b")[0]).toBe("Symbolic link: this is where it points");
+    expect(notes("new file mode 100644", "index 000..111", "@@ -0,0 +1 @@ here", "+new mode 100755")).toEqual(["here"]);
+  });
+
+  it("spells out characters that hide or reorder text, and leaves tabs and emoji alone", () => {
+    const html = renderWorkspaceDiff("diff --git a/a\u202eb.txt b/a\u202eb.txt\n@@ -1 +1 @@\n-x\u2066y\n+\tok \u2764\ufe0f\u200b");
+    expect(html).toContain("a&lt;U+202E&gt;b.txt</div>");
+    expect(html).not.toMatch(/[\u2066\u200b]/);
+    expect(html).toContain("2066");
+    expect(html).toContain("\tok \u2764\ufe0f");
+  });
+
   it("keeps removed `-- ` and added `++ ` lines inside a hunk", () => {
     const html = renderWorkspaceDiff([
       "diff --git a/schema.sql b/schema.sql",

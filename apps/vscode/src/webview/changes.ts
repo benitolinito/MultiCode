@@ -62,7 +62,12 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   const list = node('div', 'change-files');
   const template = node('div');
   template.innerHTML = item.diffHtml || '';
-  const sections = new Map([...template.querySelectorAll('.diff-file-preview')].map(section => [section.querySelector('.diff-file-heading')?.textContent || '', section]));
+  // A file that became a link, or a link a file, has two: one that goes and one that comes.
+  const sections = new Map<string, HTMLElement[]>();
+  for (const section of template.querySelectorAll<HTMLElement>('.diff-file-preview')) {
+    const path = section.dataset.path || '';
+    sections.set(path, [...(sections.get(path) ?? []), section]);
+  }
   if (commits) {
     const rows = commits.subjects.map(subject => {
       const row = node('div', 'change-commit');
@@ -86,13 +91,13 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
       actions.append(actionButton('icon file-action danger', 'discard', 'Discard changes to ' + file.path, 'Discard changes to ' + file.path, () => post('revertFile', { file: file.path })));
       line.append(actions);
     }
-    const section = sections.get(file.path);
+    const shown = sections.get(file.path);
     const separator = file.path.lastIndexOf('/');
     const path = node('span', 'change-path');
     if (separator >= 0) path.append(node('span', 'change-file-dir', file.path.slice(0, separator + 1)));
     path.append(node('span', 'change-file-name', file.path.slice(separator + 1)));
     path.title = file.path;
-    row.append(section ? chevron() : node('span'), path);
+    row.append(shown ? chevron() : node('span'), path);
     if (accepted.has(file.path)) {
       // Its own grid column, so the counts stay aligned with the other rows.
       const badge = node('span', 'file-accepted');
@@ -102,10 +107,10 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
     }
     if (file.binary) row.append(node('span', 'change-binary', 'Binary'));
     else row.append(node('span', 'change-count add num', file.additions ? '+' + file.additions : ''), node('span', 'change-count del num', file.deletions ? '−' + file.deletions : ''));
-    if (section) {
+    if (shown) {
       const previewKey = key + ':' + file.path;
       const preview = node('div', 'diff-preview');
-      preview.append(section.cloneNode(true));
+      preview.append(...shown.map(section => section.cloneNode(true)));
       // Each hunk of the newest card can be discarded on its own; the host undoes only the hunk with this ID.
       if (fileActions && state.canRevertHunks) {
         for (const meta of preview.querySelectorAll<HTMLElement>('.diff-meta[data-hunk]')) {

@@ -1346,6 +1346,17 @@ describe("changes", () => {
     expect(text($(".diff-file-heading", preview))).toBe("src/a.ts");
   });
 
+  it("shows both halves of a file that became a link, whose path has hidden characters", async () => {
+    const file = "src/a\u200bb.ts", header = `diff --git a/${file} b/${file}`;
+    const m = await mountRoom();
+    await m.room(turnStarted("t1"), workspaceDiff("t1", [{ path: file, additions: 1, deletions: 1 }],
+      [header, "deleted file mode 100644", "@@ -1 +0,0 @@", "-old", header, "new file mode 120000", "@@ -0,0 +1 @@", "+../elsewhere"].join("\n")), turnCompleted("t1"));
+    const preview = $("#conversation .diff-preview");
+    expect($$(".diff-file-preview", preview)).toHaveLength(2);
+    expect(text(preview)).toContain("New symbolic link");
+    expect(text(preview)).toContain("old");
+  });
+
   it("gives a viewer no file actions", async () => {
     const m = await mountRoom({ self: viewerPerson });
     await m.room(...changedTurn());

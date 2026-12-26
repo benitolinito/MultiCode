@@ -1,4 +1,4 @@
-import { diffHeaderPath, diffHunks } from "@multicode/protocol";
+import { diffHeaderPath, diffHunks, spellOutHidden, spellOutHiddenInText } from "@multicode/protocol";
 type TokenKind = "comment" | "constant" | "function" | "keyword" | "number" | "operator" | "property" | "string" | "type";
 
 const commonKeywords = new Set([
@@ -150,6 +150,8 @@ interface DiffLine {
   kind: "add" | "context" | "delete" | "meta";
   /** On a hunk's header row: its `diffHunkId`, which a "discard this change" request names. */
   hunk?: string;
+  /** MultiCode's own words about the file, not a line of it. */
+  note?: true;
   oldLine?: number;
   newLine?: number;
   text: string;
@@ -160,6 +162,18 @@ interface DiffFile {
   lines: DiffLine[];
 }
 
+const fileKinds = new Map([["100755", "executable file"], ["120000", "symbolic link"], ["160000", "submodule"]]);
+
+/** What a file's extended header says of its mode or kind, which its lines don't show; undefined when that is ordinary. */
+function modeNote(line: string, oldMode: string | undefined): string | undefined {
+  const [, change, mode = ""] = /^(new file mode|deleted file mode|new mode) (\d{6})$/.exec(line) ?? /^(index) \S+ (120000)$/.exec(line) ?? [];
+  if (change === "new mode") return mode === "100755" ? "Made executable" : oldMode === "100755" ? "No longer executable" : `Mode changed from ${oldMode ?? "?"} to ${mode}`;
+  const kind = fileKinds.get(mode);
+  if (!change || !kind) return undefined;
+  if (change === "index") return "Symbolic link: this is where it points";
+  return change === "new file mode" ? `New ${kind}` : `Deleted ${kind}`;
+}
+
 function parseWorkspaceDiff(source: string): DiffFile[] {
   const files: DiffFile[] = [];
   let current: DiffFile | undefined;
@@ -167,6 +181,7 @@ function parseWorkspaceDiff(source: string): DiffFile[] {
   let newLine = 0;
   // Inside a hunk, `--- ` and `+++ ` are a removed `-- ` line and an added `++ ` line, not file headers.
   let inHunk = false;
+  let oldMode: string | undefined;
   // Keyed by line index: diffHunks splits on "\n" and drops a trailing "\r", so its lines are these lines.
   const hunkIds = new Map(diffHunks(source).map((hunk) => [hunk.start, hunk.id]));
   const lines = source.split(/\r?\n/);
@@ -177,6 +192,7 @@ function parseWorkspaceDiff(source: string): DiffFile[] {
       current = { path: filePath, lines: [] };
       files.push(current);
       inHunk = false;
+      oldMode = undefined;
       continue;
     }
     if (!current) continue;
@@ -188,6 +204,11 @@ function parseWorkspaceDiff(source: string): DiffFile[] {
       const id = hunkIds.get(index);
       current.lines.push({ kind: "meta", text: (hunk[3] as string).trim() || line, ...(id ? { hunk: id } : {}) });
       continue;
+    }
+    if (!inHunk) {
+      oldMode = /^old mode (\d{6})$/.exec(line)?.[1] ?? oldMode;
+      const note = modeNote(line, oldMode);
+      if (note) { current.lines.push({ kind: "meta", note: true, text: note }); continue; }
     }
     if (!inHunk && /^(?:index |--- |\+\+\+ |new file mode |deleted file mode |similarity index |rename (?:from|to) )/.test(line)) continue;
     if (line.startsWith("+")) current.lines.push({ kind: "add", newLine: newLine++, text: line.slice(1) });
@@ -208,15 +229,17 @@ export function renderWorkspaceDiff(source: string, maxLines = 800): string {
   for (const file of files) {
     if (remaining <= 0) { truncated = true; break; }
     const language = languageForPath(file.path);
+    // Characters that draw nothing or reorder the ones around them would show another line than the file holds.
+    const code = (text: string) => highlightCode(spellOutHiddenInText(text), language);
     const visible = file.lines.slice(0, remaining);
     remaining -= visible.length;
     if (visible.length < file.lines.length) truncated = true;
     const rows = visible.map((line) => {
-      if (line.kind === "meta") return `<div class="diff-line diff-meta"${line.hunk ? ` data-hunk="${line.hunk}"` : ""}><span class="diff-gutter"></span><span class="diff-gutter"></span><code>${highlightCode(line.text, language)}</code></div>`;
+      if (line.kind === "meta") return `<div class="diff-line diff-meta"${line.hunk ? ` data-hunk="${line.hunk}"` : ""}><span class="diff-gutter"></span><span class="diff-gutter"></span><code>${line.note ? escapeHtml(line.text) : code(line.text)}</code></div>`;
       const marker = line.kind === "add" ? "+" : line.kind === "delete" ? "−" : "";
-      return `<div class="diff-line diff-${line.kind}"><span class="diff-marker">${marker}</span><span class="diff-gutter">${line.oldLine ?? ""}</span><span class="diff-gutter">${line.newLine ?? ""}</span><code>${highlightCode(line.text, language)}</code></div>`;
+      return `<div class="diff-line diff-${line.kind}"><span class="diff-marker">${marker}</span><span class="diff-gutter">${line.oldLine ?? ""}</span><span class="diff-gutter">${line.newLine ?? ""}</span><code>${code(line.text)}</code></div>`;
     }).join("");
-    sections.push(`<section class="diff-file-preview"><div class="diff-file-heading">${escapeHtml(file.path)}</div><div class="diff-lines">${rows}</div></section>`);
+    sections.push(`<section class="diff-file-preview" data-path="${escapeHtml(file.path)}"><div class="diff-file-heading">${escapeHtml(spellOutHidden(file.path))}</div><div class="diff-lines">${rows}</div></section>`);
   }
   if (truncated) sections.push('<div class="diff-preview-truncated">Preview truncated. Open Source Control to review the complete diff.</div>');
   return sections.join("");

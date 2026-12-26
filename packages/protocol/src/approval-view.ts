@@ -92,6 +92,8 @@ function revealed(value: unknown, found: () => void, prose = false): unknown {
 export function spellOutHidden(value: string): string {
   return value.replace(hiddenCharacters, (character) => spelledOut(character)).replace(/[\t\n\r]/g, (character) => spelledOut(character));
 }
+/** One line of text or code with its hidden characters spelled out, but for its tabs and what ordinary text needs (see proseCharacter). */
+export const spellOutHiddenInText = (value: string): string => revealed(value, () => undefined, true) as string;
 /** Invisible characters real text uses one at a time: soft hyphen, Arabic letter mark, ZWSP, ZWNJ, ZWJ, LRM, RLM, word joiner, BOM. */
 const ordinaryInvisible = /^[\u00ad\u061c\u200b-\u200f\u2060\ufeff]$/u;
 /**
