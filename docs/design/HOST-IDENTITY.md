@@ -49,7 +49,7 @@ A request ID isn't enough to say what someone agreed to: the request behind it c
 - The digest comes from the thing on the screen: the card in the VS Code chat, the panel in the terminal UI, the printed block in the plain terminal. `RoomClient` never fills it in, and throws if a caller leaves it out.
 - The same check covers the host's control socket, which the host's own VS Code window and terminal UI use.
 - When a request changes, the client shows the new one, says so, and asks again.
-- An answer without a digest is accepted where it was before: clients without one, and `multicode approve <id>`, which can't know what was on a screen. A reviewer invite's channel has always required it.
+- An answer without a digest is accepted where it was before: clients without one, and `multicode approve <id>`, which can't know what was on a screen. To allow a request that can't plainly be seen, such an answer has to say so (`--partial`). A reviewer invite's channel has always required it.
 
 ## The host's own window
 

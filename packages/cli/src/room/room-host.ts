@@ -299,7 +299,7 @@ export class RoomHost {
    * Open approvals and questions by request ID: the `decisionDigest` a remote answer must carry, whether the request went
    * out cut, and whether it offered "Allow for this session" (only then may an accept carry that scope).
    */
-  private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true; session?: true; plan?: true }>();
+  private readonly openDecisions = new Map<DecisionKey, { digest: string; truncated?: true; cautions?: true; session?: true; plan?: true }>();
   /** When a drop notice last went out, per message type (keyed "<conn>:<type>" for one connection's). */
   private readonly droppedNotices = new Map<string, number>();
   /** Whether prompts may start; see `holdDispatch`. */
@@ -529,6 +529,7 @@ export class RoomHost {
       return {
         digest: decisionDigest(request),
         ...(request.type === "approval.requested" && request.truncated ? { truncated: true as const } : {}),
+        ...(view?.cautions ? { cautions: true as const } : {}),
         ...(view?.sessionOption ? { session: true as const } : {}),
         ...(view?.isPlan ? { plan: true as const } : {}),
       };
@@ -1193,9 +1194,15 @@ export class RoomHost {
     return undefined;
   }
 
-  /** Throws unless the request a host's own answer names is open and is the one its window showed. An answer from a program that predates saying which passes. */
-  requireShown(answer: { type: "approval.resolve" | "input.resolve"; requestId: string | number; digest?: string }): void {
+  /**
+   * Throws unless the request a host's own answer names is open and is the one its window showed. An answer that doesn't
+   * say which (`multicode approve`) passes, but allows a request nobody can plainly see only with an acknowledgement.
+   */
+  requireShown(answer: { type: "approval.resolve" | "input.resolve"; requestId: string | number; digest?: string; decision?: ApprovalDecision; acknowledgeTruncated?: true }): void {
     if (answer.digest !== undefined) this.matchesDecision(decisionKey(answer), answer.digest, (text) => { throw new Error(text); });
+    else if (answer.decision === "accept" && !answer.acknowledgeTruncated && this.openDecisions.get(decisionKey(answer))?.cautions) {
+      throw new Error(`Nothing was allowed: you can't plainly see all that request ${answer.requestId} does. To allow it anyway, add --partial.`);
+    }
   }
 
   /**

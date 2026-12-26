@@ -148,7 +148,7 @@ A program that starts `multicode join` for someone, as the VS Code extension and
 
 Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/allow-newcomers`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/approve <request> decline "what to change"` to send a plan back with changes, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
 
-`/approve <request> accept` allows a request the terminal showed whole. When MultiCode says part of it can't be shown, or that it holds hidden characters, add `--partial` to allow it anyway.
+`/approve <request> accept` allows a request the terminal showed whole. When MultiCode says part of it can't be shown, or that it holds hidden characters, add `--partial` to allow it anyway. `multicode approve` takes `--partial` too.
 
 Anyone with an invite can use any name. When two people in the room have names that look alike, MultiCode shows the start of each one's id after the name, everywhere but on the host's own, and says so when the second one arrives.
 

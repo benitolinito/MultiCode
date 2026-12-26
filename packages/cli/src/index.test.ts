@@ -58,6 +58,7 @@ describe("public join command", () => {
     const { stdout } = await execFileAsync(process.execPath, [cli, "approve", "--help"]);
     expect(stdout).toContain("<request-id>");
     expect(stdout).toContain("<decision>");
+    expect(stdout).toContain("--partial");
   });
 });
 
