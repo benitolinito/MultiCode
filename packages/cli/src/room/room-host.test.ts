@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { wireFrames } from "../../../protocol/src/testing/wire-fixtures.js";
 import WebSocket, { WebSocketServer } from "ws";
 import { relayDefaults, relayLimits } from "@multicode/protocol/limits";
-import { RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomHostSnapshot, type RoomTransport } from "./room-host.js";
+import { PromptStoppedError, RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomHostSnapshot, type RoomTransport } from "./room-host.js";
 import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
@@ -830,6 +830,31 @@ describe("RoomHost over the relay", () => {
     // Nothing to seal between handoffs.
     room.sealForHandoff();
     expect(room.allowNewcomers()).toEqual({ allowed: true });
+  });
+
+  it("lets a stop reach a prompt the host is still preparing, which then counts for nobody", async () => {
+    const waiting: Array<{ text: string; go: () => void }> = [], sent: string[] = [];
+    const { room, join } = await setUp({ onPrompt: async (prompt, _images, stopped) => {
+      await new Promise<void>((resolve) => { waiting.push({ text: prompt.text, go: resolve }); });
+      if (stopped()) throw new PromptStoppedError();
+      sent.push(prompt.text);
+    } });
+    const grace = await join("Grace"), lin = await join("Lin");
+    for (const text of ["one", "two", "three"]) grace.send({ type: "prompt.submit", promptId: text, text });
+    await grace.next("prompt.queued", (message) => message.prompt.text === "three");
+    lin.send({ type: "agent.interrupt.request" });
+    expect((await grace.next("agent.interrupt.requested")).name).toBe("Lin");
+    waiting[0]!.go();
+    await grace.next("prompt.removed", (message) => message.promptId === "one");
+    await grace.next("prompt.started", (message) => message.prompt.text === "two");
+    room.noteHostInterrupt();
+    waiting[1]!.go();
+    // A stop is for one prompt, not for the next.
+    await grace.next("prompt.started", (message) => message.prompt.text === "three");
+    waiting[2]!.go();
+    await vi.waitFor(() => expect(sent).toEqual(["three"]));
+    await vi.waitFor(() => expect(room.usageReport().usage).toMatchObject([{ name: "Grace", prompts: 1 }]));
+    expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
   });
 
   it("says who removed or steered a prompt another person queued", async () => {

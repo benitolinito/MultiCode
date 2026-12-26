@@ -22,7 +22,7 @@ import { MirrorPublisher } from "./mirror-publisher.js";
 import { restoringPausedRoom } from "./resume.js";
 import { buildShareDocument } from "./share-document.js";
 import { renderShareHtml, writeShareFile } from "./share-html.js";
-import { RoomHost } from "./room-host.js";
+import { PromptStoppedError, RoomHost } from "./room-host.js";
 import { RoomSaver } from "./room-saver.js";
 import { resumableForMs, savedAgentModeFields, savedClaudeSandbox, savedConversation, type RoomStateStore, type SavedRoom } from "./room-state.js";
 import { currentRoomStateVersion } from "./room-state-schema.js";
@@ -247,11 +247,14 @@ export class HostedRoom implements HostEngine {
       ...(saved ? { restore: saved.room } : {}),
       // Through the field, not this closure's saver: whatever saver the room has when it changes saves it.
       onChange: (message) => { this.saver?.saveSoon(message); this.tellNewcomers(); },
-      onPrompt: async (prompt, images) => {
+      onPrompt: async (prompt, images, stopped) => {
         await this.publishUnlessPaused();
-        const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withArrivalNote(this.withWorkspaceNote(composed)));
+        const composed = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (text) => text);
         await turns.beforePrompt(promptAuthorText(prompt, (person) => this.room.labelOf(person)));
         this.turnStart = await readTurnStart(workspacePath);
+        // Last, as the agent has nothing to interrupt before this; then the notes, which only a prompt that goes out uses up.
+        if (stopped()) throw new PromptStoppedError();
+        const text = this.withArrivalNote(this.withWorkspaceNote(composed));
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
         if (this.threadId) void rememberAgentSession(adapter, this.threadId, prompt.text);

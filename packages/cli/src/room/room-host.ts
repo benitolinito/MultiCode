@@ -138,8 +138,10 @@ export interface RoomHostOptions {
   /**
    * `images`: what the prompt's author attached, which only the host keeps. Missing when the prompt has `attachments`
    * the host no longer holds (it was saved and restored); the host says so to the agent.
+   * `stopped`: whether someone has stopped the turn since. Ask just before the agent gets the prompt, which can't be
+   * interrupted sooner, and reject with `PromptStoppedError` instead of sending it.
    */
-  onPrompt: (prompt: QueuedPrompt, images?: PromptImage[]) => Promise<void>;
+  onPrompt: (prompt: QueuedPrompt, images: PromptImage[] | undefined, stopped: () => boolean) => Promise<void>;
   onSteer: (prompt: QueuedPrompt, images?: PromptImage[]) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
   onWorkspaceAction: (participant: RoomParticipant, action: WorkspaceAction) => Promise<void>;
@@ -163,6 +165,9 @@ export interface RoomHostOptions {
 
 /** Who a handoff can go to: an admitted participant with a verified rejoin key whose client can take a room over. */
 export interface TransferPeer { participantId: string; name: string; rejoinKey: string }
+
+/** Thrown by `RoomHostOptions.onPrompt` for a prompt someone stopped before the agent got it: it leaves the room and counts for nobody. */
+export class PromptStoppedError extends Error { override readonly name = "PromptStoppedError"; }
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout>; exchange?: ReviewerExchange }
@@ -275,6 +280,8 @@ export class RoomHost {
   private activePrompt: QueuedPrompt | null = null;
   /** The active prompt while the agent is still taking it: not yet counted in usage, so the prompt limit counts it here. */
   private startingPrompt: QueuedPrompt | null = null;
+  /** Whether someone stopped `startingPrompt`; see `RoomHostOptions.onPrompt`. */
+  private startStopped = false;
   private latestDiff: WorkspaceDiff | null = null;
   private latestPreview: CollaborationEvent | undefined;
   private currentStatus: AgentStatusEvent | undefined;
@@ -506,7 +513,12 @@ export class RoomHost {
 
   /** Tells the room the host is stopping the turn, as a participant's stop does; there is nothing to announce between turns. */
   noteHostInterrupt(): void {
-    if (this.activePrompt) this.broadcast({ type: "agent.interrupt.requested", participantId: this.host.id, name: this.host.name });
+    if (this.activePrompt) this.stopTurn(this.host);
+  }
+
+  private stopTurn({ id, name }: RoomParticipant): void {
+    if (this.startingPrompt) this.startStopped = true;
+    this.broadcast({ type: "agent.interrupt.requested", participantId: id, name });
   }
 
   setPromptLimit(limit: number | null): void {
@@ -1066,7 +1078,7 @@ export class RoomHost {
       case "agent.interrupt.request": {
         if (!can("prompter") || !allow("interrupt", 10)) return;
         if (!this.activePrompt) { fail("There is no active turn to stop"); return; }
-        this.broadcast({ type: "agent.interrupt.requested", participantId: participant.id, name: participant.name });
+        this.stopTurn(participant);
         void this.options.onInterrupt(participant).catch(failWith("Could not stop the turn: "));
         return;
       }
@@ -1380,13 +1392,14 @@ export class RoomHost {
     this.activePrompt = prompt;
     this.broadcast({ type: "prompt.started", prompt });
     this.startingPrompt = prompt;
+    this.startStopped = false;
     const settled = () => { if (this.startingPrompt === prompt) this.startingPrompt = null; };
     // Counted once the agent has it: a prompt that never started costs its author nothing.
-    void this.options.onPrompt(prompt, images).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
+    void this.options.onPrompt(prompt, images, () => this.startingPrompt === prompt && this.startStopped).then(() => { settled(); this.recordPrompt(prompt); }, (error: unknown) => {
       settled();
       if (error instanceof PromptNotSentError) { this.putBack(prompt, images); return; }
       this.promptAuthors.delete(prompt.promptId);
-      this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });
+      if (!(error instanceof PromptStoppedError)) this.broadcast({ type: "room.error", message: `Could not start prompt: ${error instanceof Error ? error.message : String(error)}` });
       if (this.activePrompt?.promptId === prompt.promptId) {
         this.activePrompt = null;
         // Clients showed it as started; no turn will complete it, so tell them it is gone.
