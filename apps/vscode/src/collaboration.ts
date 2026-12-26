@@ -77,8 +77,8 @@ export class CollaborationBridge implements vscode.Disposable {
   private mirrorWorkspace = true;
   /** Receives workspace checkpoints into the participant mirror; present when there is a data directory to mirror into. */
   private readonly mirror: MirrorReceiver | undefined;
-  /** While a transferred checkpoint is applied: the commit the mirror held before it, when that could be read. */
-  private transferring: { previous: string | undefined } | undefined;
+  /** While a transferred checkpoint is applied: the commit the mirror held before it, when that could be read, and the room's address. */
+  private transferring: { previous: string | undefined; origin: string } | undefined;
 
   constructor(
     private readonly onRoomMessage?: (message: RoomServerMessage) => void,
@@ -404,7 +404,8 @@ export class CollaborationBridge implements vscode.Disposable {
       const previous = this.workspaceDataDirectory && this.roomId && checkpointKey && this.inviteOrigin
         ? (await readMirrorState({ dataDirectory: this.workspaceDataDirectory, roomId: this.roomId, checkpointKey, origin: this.inviteOrigin }))?.commit
         : undefined;
-      this.transferring = { previous };
+      this.transferring = { previous, origin: this.inviteOrigin };
+      const room = this.room;
       try { await receiver.complete(message.sequence); }
       catch (error) {
         // Part of its files are in the mirror, where they count as much as those of a whole one.
@@ -412,6 +413,8 @@ export class CollaborationBridge implements vscode.Disposable {
         throw error;
       }
       finally { this.transferring = undefined; }
+      // A room joined meanwhile had to wait for its own checkpoint.
+      if (this.room !== room) this.mirror?.hostBack();
       return;
     }
     if (message.type === "collab.event") await this.applyReadOnlyEvent(message.event);
@@ -422,6 +425,8 @@ export class CollaborationBridge implements vscode.Disposable {
     const transfer = this.transferring;
     this.transferring = undefined;
     const controlFilesNote = await this.mirrorChanges.applied(workspace, transfer);
+    // Applying takes a while, and the person may have joined another room by now, whose workspace this is not.
+    if (workspace.roomId.toLowerCase() !== this.inviteRoomId.toLowerCase() || (transfer && transfer.origin !== this.inviteOrigin)) return;
     await this.onWorkspaceSynchronized?.(controlFilesNote ? { ...workspace, controlFilesNote } : workspace);
   }
 

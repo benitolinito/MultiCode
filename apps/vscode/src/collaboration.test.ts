@@ -425,6 +425,34 @@ describe("CollaborationBridge workspace checkpoints", () => {
     expect(diagnostics).toContain("room.welcome_room_mismatch");
   });
 
+  it("doesn't take a checkpoint of the last room for the workspace of the one joined while it was applied", async () => {
+    const [last, next] = [await hostCheckpoint(5, 1), await hostCheckpoint(1, 1)];
+    const { bridge, messages, synchronized, requests, announce, transfer, mirrorChanges, toasts } = await mirroringBridge();
+    const other = await startHost();
+    cleanups.push(other.close);
+    const requested = () => other.received.filter((message) => (message as { type: string }).type === "workspace.checkpoint.request");
+    vi.spyOn(mirrorChanges, "applied").mockImplementationOnce(async () => {
+      bridge.connect(other.url, `${code}.${secret}`, "Grace");
+      await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
+      other.sendToLatest({ type: "workspace.checkpoint.available", checkpoint: next.descriptor });
+      await waitFor(() => expect(messages.some((message) => message.type === "workspace.checkpoint.available" && message.checkpoint.sequence === 1)).toBe(true));
+      return undefined;
+    });
+    announce(last.descriptor);
+    await waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(last.descriptor, last.chunks);
+
+    // The next room's own checkpoint, announced meanwhile, is asked for as soon as the other is done.
+    await waitFor(() => expect(requested()).toEqual([{ type: "workspace.checkpoint.request", sequence: 1, windowed: true }]));
+    expect(synchronized).toEqual([]);
+    other.sendToLatest({ type: "workspace.checkpoint.start", checkpoint: next.descriptor });
+    other.sendToLatest({ type: "workspace.checkpoint.chunk", chunk: { sequence: 1, index: 0, data: next.chunks[0] as string } });
+    other.sendToLatest({ type: "workspace.checkpoint.complete", sequence: 1 });
+    await waitFor(() => expect(synchronized).toHaveLength(1));
+    expect(synchronized[0]?.commit).toBe(next.descriptor.commit);
+    expect(toasts()).toEqual([]);
+  });
+
   it("keeps a room with the same code and key at another address out of the room's mirror", async () => {
     // Someone once invited to the room runs a direct room with its code and key at their own address, at the highest sequence.
     const pinned = await hostCheckpoint(Number.MAX_SAFE_INTEGER, 1);
