@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfig, HostStatus, UsageReport } from "@multicode/protocol";
-import { pullRequestHiddenCharactersWarning } from "@multicode/protocol";
+import { pullRequestHiddenCharactersWarning, sessionStatusFdEnv } from "@multicode/protocol";
 import { agentPolicySummary } from "@multicode/agent-adapters";
 import { parseSlashCommand, renderForTerminal, usageLines } from "./host-commands.js";
 import { hostReporter, printPolicyStatement } from "./room/host-reporter.js";
@@ -37,6 +37,29 @@ describe("parseSlashCommand /undo", () => {
     expect(withLastTurn("command" in named && named.command.type === "workspace.action" ? named.command.action : undefined, "t2")).toEqual({ action: "undo-turn", turnId: "t1" });
     expect(parseSlashCommand("/undo")).toEqual({ command: { type: "workspace.action", action: { action: "undo-turn" } } });
     expect(parseSlashCommand("/undo is a word")).toEqual({ prompt: "/undo is a word" });
+  });
+});
+
+describe("the banner of a room that is up", () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+  const agentConfig: AgentConfig = { provider: "codex", displayName: "Codex", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
+  const printed = (transport: { relayUrl: string } | { listenHost: string; port: number }) => {
+    const lines: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => { lines.push(String(line)); });
+    hostReporter.ready({ hostName: "Ada", code: "K7MNP-4XQ2R", token: "K7MNP-4XQ2R.secret", reviewerToken: () => "K7MNP-4XQ2R.reviewer", join: (invite) => ({ command: "npx multicode join", invite }), agentConfig, transport });
+    return lines.join("\n");
+  };
+
+  it("holds the invite, unless the program that started the host has it from the status and logs the rest", () => {
+    vi.stubEnv(sessionStatusFdEnv, "");
+    expect(printed({ relayUrl: "wss://relay" })).toContain("K7MNP-4XQ2R.secret");
+    // Too low to be a pipe of its own, so nothing is written to it here.
+    vi.stubEnv(sessionStatusFdEnv, "1");
+    const logged = printed({ relayUrl: "wss://relay" });
+    expect(logged).toContain("K7MNP-4XQ2R");
+    expect(logged).not.toMatch(/K7MNP-4XQ2R\./);
+    // A room without a relay reports no invite, so its banner is the only place that has it.
+    expect(printed({ listenHost: "127.0.0.1", port: 7337 })).toContain("K7MNP-4XQ2R.secret");
   });
 });
 
