@@ -2007,6 +2007,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     if (verdicts.some((entry) => entry.decision === "deny")) return { refused: hostControlRefusal };
     if (refused) return { refused };
+    // No one looks at a patch auto-edit accepts, and a command still running can have put a link in the way since it was judged.
+    const moved = patchAllowed ? await this.movedTarget(targets) : undefined;
+    if (moved) return { refused: `${noticePath(moved)} no longer leads where it did when MultiCode checked it, so Codex's change to it was declined.` };
     let checked = approval;
     if (real.size) {
       const shown = { ...params, ...(params.cwd ? { cwd: real.get(String(params.cwd)) ?? params.cwd } : {}), permissions: shownPermissions(object(params.permissions), real), additionalPermissions: shownPermissions(object(params.additionalPermissions), real), ...(params.grantRoot ? { grantRoot: real.get(path.resolve(cwd, String(params.grantRoot))) ?? params.grantRoot } : {}) };

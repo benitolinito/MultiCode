@@ -2886,6 +2886,26 @@ describe("CodexAppServerAdapter permission profile", () => {
       for (const id of [101, 102, 103, 104, 105, 106, 107, 108]) expect(reply(fake, id)).toBeUndefined();
     });
 
+    it("auto-edit declines a patch whose folder became a link elsewhere once it was judged", async () => {
+      const paths = await profileFixture();
+      const folder = path.join(paths.workspace, "out");
+      await mkdir(folder);
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit" });
+      const policy = adapter["policy"]!;
+      const evaluate = policy.evaluate.bind(policy);
+      vi.spyOn(policy, "evaluate").mockImplementation(async (access) => {
+        const verdict = await evaluate(access);
+        await rm(folder, { recursive: true });
+        await symlink(paths.home, folder, "junction");
+        return verdict;
+      });
+      patch(fake, "fc_1", [path.join(folder, "a.ts")]);
+      askToPatch(fake, 175, "fc_1");
+      await vi.waitFor(() => expect(reply(fake, 175)).toEqual({ id: 175, result: { decision: "decline" } }));
+      await adapter.stop();
+      expect(await drain(adapter)).toContainEqual(expect.objectContaining({ type: "agent.status", text: expect.stringContaining("no longer leads where it did") }));
+    });
+
     it("auto-edit puts to the room a patch to a protected path spelled as a case-insensitive volume would read it", async () => {
       const paths = await profileFixture();
       const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit", platform: "darwin" });
