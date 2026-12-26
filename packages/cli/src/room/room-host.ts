@@ -171,7 +171,7 @@ export class PromptStoppedError extends Error { override readonly name = "Prompt
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout>; exchange?: ReviewerExchange }
-  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; author?: GitAuthor; history?: boolean; roles: Pick<AdmittedRoles, "reviewerByInvite" | "held">; rejoinKey?: string; features: ReadonlySet<string>; windowedCheckpoints?: boolean };
+  | { stage: "admitted"; channel: HostChannel; participant: RoomParticipant; author?: GitAuthor; history?: boolean; roles: Pick<AdmittedRoles, "reviewerByInvite" | "held">; rejoinKey?: string; features: ReadonlySet<string>; windowedCheckpoints?: boolean; unreadable?: number };
 
 /** The room's own state, as saved for a restarted host. Connections are not part of it: every participant reconnects. */
 export interface RoomHostSnapshot {
@@ -246,6 +246,17 @@ const maxPromptEditors = 8;
 
 /** Participants whose request rates are remembered, so a reconnect keeps its window. */
 const maxRateParticipants = 512;
+
+/** How long a request counts against its rate limit. */
+const rateWindowMs = 60_000;
+
+/** How many people's worth of requests everyone who arrived within `rateWindowMs` may make together. */
+const newcomerRateShare = 4;
+
+type RateWindows = Map<string, { startedAt: number; count: number }>;
+
+/** Frames in a row that a connection may send unreadable before it has to reconnect. */
+const maxUnreadableFrames = 20;
 
 /** A queued prompt's size as it goes out in a message. */
 function queuedBytes(prompt: QueuedPrompt): number {
@@ -332,7 +343,12 @@ export class RoomHost {
   /** Set once that handoff has packed the room's state; see `sealForHandoff`. */
   private sealed = false;
   /** Request rate windows by participant ID, so reconnects share one budget. */
-  private readonly rates = new Map<string, Map<string, { startedAt: number; count: number }>>();
+  private readonly rates = new Map<string, RateWindows>();
+  /** When the people the room didn't know arrived, by participant ID, and the windows they share; see `allowRate`. */
+  private readonly arrivals = new Map<string, number>();
+  private readonly newcomerRates: RateWindows = new Map();
+  /** When the host was last told about frames that can't be read. */
+  private unreadableWarnedAt = 0;
 
   constructor(private readonly options: RoomHostOptions) {
     this.checkpointSender = new CheckpointSender({ transport: options.transport, send: (conn, message) => this.sendTo(conn, message) });
@@ -830,8 +846,8 @@ export class RoomHost {
 
   /**
    * Tells the host what a newcomer's join means for their earlier decisions, since anyone can come back as someone new:
-   * that they only view (see `newcomersView`), or that they start their own count of prompts while someone who used
-   * theirs is gone.
+   * that they only view (see `newcomersView`), or that they start their own count of prompts while someone here or gone
+   * has used theirs up, or someone of their name is gone.
    */
   private noteNewcomer(participant: RoomParticipant, wantsToPrompt: boolean, known = false): void {
     const { capabilities } = participant, name = this.labelOf(participant), limit = this.usage.promptLimit;
@@ -842,9 +858,10 @@ export class RoomHost {
       return;
     }
     if (limit === null) return;
-    const gone = this.usage.prompters().find((other) => other.id !== this.host.id && !(other.id && (this.findParticipant(other.id) || this.isReviewer(other.id)))
-      && (other.prompts >= limit || sameParticipantName(other.name, participant.name)));
-    if (gone) this.options.onWarning?.(`${name} is new to this room and has ${limit === 1 ? "1 prompt" : `${limit} prompts`} of their own. If they are ${gone.name}, who left after ${gone.prompts === 1 ? "1 prompt" : `${gone.prompts} prompts`}, you can stop them with /revoke ${handle} prompter.`);
+    const here = (other: { id?: string }) => Boolean(other.id && this.findParticipant(other.id));
+    const earlier = this.usage.prompters().find((other) => !(other.id && (this.isHostSelf(other.id) || this.isReviewer(other.id)))
+      && (other.prompts >= limit || (!here(other) && sameParticipantName(other.name, participant.name))));
+    if (earlier) this.options.onWarning?.(`${name} is new to this room and has ${limit === 1 ? "1 prompt" : `${limit} prompts`} of their own. If they are ${earlier.name}, who ${here(earlier) ? "is here and has run" : "left after"} ${earlier.prompts === 1 ? "1 prompt" : `${earlier.prompts} prompts`}, you can stop them with /revoke ${handle} prompter.`);
   }
 
   /**
@@ -940,9 +957,21 @@ export class RoomHost {
     try {
       value = connection.channel.open(frame);
     } catch (error) {
-      this.options.onWarning?.(`Ignored a room frame from ${connection.participant.name}: ${error instanceof Error ? error.message : String(error)}`);
+      // Anyone can send these as fast as the transport carries them: the host hears of it now and then, and a
+      // connection that only sends them starts over, which also mends one that lost its place in the sequence.
+      const now = Date.now();
+      if (now - this.unreadableWarnedAt >= droppedNoticeMs) {
+        this.unreadableWarnedAt = now;
+        this.options.onWarning?.(`Ignored a room frame from ${this.labelOf(connection.participant)}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      connection.unreadable = (connection.unreadable ?? 0) + 1;
+      if (connection.unreadable >= maxUnreadableFrames) {
+        this.disconnected(conn);
+        this.options.transport.kick(conn, "The host couldn't read what this connection sent", "reconnect");
+      }
       return;
     }
+    connection.unreadable = 0;
     const parsed = roomClientMessageSchema.safeParse(value);
     if (!parsed.success) {
       const type = (value as { type?: unknown } | null)?.type;
@@ -1016,6 +1045,7 @@ export class RoomHost {
     this.admittedNames.add(participant.name);
     if (this.admittedNames.size > maxNames) this.admittedNames.delete(this.admittedNames.values().next().value as string);
     if (remembered) this.usage.recognised(participant);
+    else this.noteArrival(participant.id);
     if (rejoinKey) this.returning.admitted(rejoinKey, participant, roles);
     // Announce the arrival before admitting, so the newcomer is not told about itself.
     this.broadcast({ type: "participant.joined", participant });
@@ -1301,19 +1331,25 @@ export class RoomHost {
     return undefined;
   }
 
-  /** A 60-second window per participant and key, shared by every connection that participant opens. */
-  private allowRate(participantId: string, key: string, limit: number): boolean {
+  private noteArrival(participantId: string): void {
     const now = Date.now();
+    for (const [id, at] of this.arrivals) { if (now - at < rateWindowMs) break; this.arrivals.delete(id); }
+    this.arrivals.set(participantId, now);
+  }
+
+  /**
+   * A 60-second window per participant and key, shared by every connection that participant opens. Leaving and joining
+   * again as someone new costs nothing, so people the room met less than a window ago share a further one.
+   */
+  private allowRate(participantId: string, key: string, limit: number): boolean {
     let windows = this.rates.get(participantId);
     if (!windows) {
       windows = new Map();
       this.rates.set(participantId, windows);
       if (this.rates.size > maxRateParticipants) this.rates.delete(this.rates.keys().next().value as string);
     }
-    let window = windows.get(key);
-    if (!window || now - window.startedAt >= 60_000) { window = { startedAt: now, count: 0 }; windows.set(key, window); }
-    window.count += 1;
-    return window.count <= limit;
+    if (!countRequest(windows, key, limit)) return false;
+    return Date.now() - (this.arrivals.get(participantId) ?? -Infinity) >= rateWindowMs || countRequest(this.newcomerRates, key, limit * newcomerRateShare);
   }
 
   /** Why the prompt limit keeps a participant from one more prompt, or undefined when it doesn't; reviewers are exempt. */
@@ -1556,6 +1592,15 @@ function editorsAfter(prompt: QueuedPrompt, participant: RoomParticipant): Promp
   const before = prompt.editedBy ?? [];
   if (!before.length && prompt.participantId === participant.id) return undefined;
   return [...before.filter((editor) => editor.participantId !== participant.id), { participantId: participant.id, participantName: participant.name }].slice(-maxPromptEditors);
+}
+
+/** Counts a request in its window; false once that is past `limit`. */
+function countRequest(windows: RateWindows, key: string, limit: number): boolean {
+  const now = Date.now();
+  let window = windows.get(key);
+  if (!window || now - window.startedAt >= rateWindowMs) { window = { startedAt: now, count: 0 }; windows.set(key, window); }
+  window.count += 1;
+  return window.count <= limit;
 }
 
 /** What a settings update changed, as "switched the model to X", or undefined when it changed nothing. */

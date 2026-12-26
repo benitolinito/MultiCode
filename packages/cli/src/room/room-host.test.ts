@@ -329,9 +329,9 @@ describe("RoomHost over the relay", () => {
     expect(onWarning).not.toHaveBeenCalled();
     mal.send({ type: "prompt.submit", promptId: "m1", text: "One" });
     await mal.next("room.usage", (message) => message.usage.length === 1);
-    // While they are here, a newcomer is someone else.
+    // Also while they are still here: one person can be two people to the room.
     await join("Lin");
-    expect(onWarning).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^Lin is new to this room and has 1 prompt of their own\. If they are Mal, who is here and has run 1 prompt, you can stop them with \/revoke [0-9a-f]{8} prompter/)));
     mal.socket.terminate();
     const other = await join("Someone else");
     await vi.waitFor(() => expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^Someone else is new to this room and has 1 prompt of their own\. If they are Mal, who left after 1 prompt.*\/revoke [0-9a-f]{8} prompter/)));
@@ -1671,6 +1671,42 @@ describe("RoomHost over the relay", () => {
     expect(queue.length).toBeLessThan(defaultQueueLimits.prompts);
     expect(queue.reduce((sum, prompt) => sum + Buffer.byteLength(JSON.stringify(prompt)), 0)).toBeLessThanOrEqual(defaultQueueLimits.bytes);
   }, 30_000);
+
+  it("holds people who keep arriving as someone new to one shared request rate", async () => {
+    const { room, join } = await setUp();
+    const known = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: known });
+    const { selfId } = await grace.welcome;
+    // 20 settings updates a minute each, and four times that for everyone new together.
+    const spend = async (client: Client, answered = 20) => {
+      for (let index = 0; index < 20; index += 1) client.send({ type: "agent.settings.update", model: "m1", effort: "high" });
+      await vi.waitFor(() => expect(client.messages.filter(({ type }) => type === "agent.config")).toHaveLength(answered));
+    };
+    for (let index = 0; index < 4; index += 1) await spend(await join(`Mal ${index}`));
+    const late = await join("Mal again");
+    late.send({ type: "agent.settings.update", model: "m1", effort: "high" });
+    expect((await late.next("room.error")).message).toBe("Slow down: too many requests");
+
+    // Someone the room knew for longer has their own allowance.
+    const again = await setUp({ restore: room.snapshot() });
+    const back = await again.join("Grace", undefined, undefined, { rejoin: known });
+    expect((await back.welcome).selfId).toBe(selfId);
+    for (let index = 0; index < 5; index += 1) await spend(await again.join(`Mal ${index}`), index < 4 ? 20 : 0);
+    back.send({ type: "agent.settings.update", model: "no-such-model", effort: "high" });
+    expect((await back.next("room.error")).message).toBe("Selected model is not available in this room");
+  });
+
+  it("warns once about frames it can't read, and has a connection that only sends them start over", async () => {
+    const onWarning = vi.fn();
+    const { room, join } = await setUp({ onWarning });
+    const mal = await join("Mal"), grace = await join("Grace");
+    const { selfId } = await mal.welcome;
+    for (let index = 0; index < 25; index += 1) mal.socket.send(randomBytes(64));
+    expect(await mal.closed).toMatchObject({ code: closeCode.reconnect });
+    expect(onWarning.mock.calls.filter(([text]) => /^Ignored a room frame from Mal/.test(text as string))).toHaveLength(1);
+    await grace.next("participant.left", (message) => message.participantId === selfId);
+    expect(room.participants().map(({ name }) => name)).toEqual(["Grace"]);
+  });
 
   it("carries a room on in a restarted host: same invite, roles, history, and queue", async () => {
     const { room, join, code, relayUrl, transport, key } = await setUp();
