@@ -8,6 +8,8 @@ import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./to
 
 /** How long a Monitor runs when its call sets no timeout_ms, and the most it runs (Claude Code's MonitorInput). */
 const claudeMonitorDefaultTimeoutMs = 300_000, claudeMonitorMaxTimeoutMs = 1_800_000;
+/** The Monitor options a request shows, or that only gloss it; with any other, the reviewer reads the call's own arguments too. */
+const monitorOptions: ReadonlySet<string> = new Set(["command", "description", "timeout_ms", "persistent"]);
 
 export function toolDisplayName(name: string): string {
   // `mcp__server__tool`, named as Codex's MCP steps are.
@@ -73,12 +75,18 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   if (command !== undefined) {
     // For Bash and PowerShell, the options that change where or how the command runs (`description` only glosses it, so it isn't shown).
     // Any timeout the call sets is shown: its default differs in the background, and in the foreground it can background the command.
-    // A Monitor always runs in the background, until its timeout_ms deadline (Claude Code's default when unset).
-    const limit = toolName !== "Monitor" ? input.timeout : Math.min(typeof input.timeout_ms === "number" ? input.timeout_ms : claudeMonitorDefaultTimeoutMs, claudeMonitorMaxTimeoutMs);
+    // A Monitor always runs in the background, until its timeout_ms deadline (Claude Code's default when unset); `persistent`,
+    // which older versions take (2.1.327), leaves it without one.
+    const endless = toolName === "Monitor" && input.persistent === true;
+    const limit = endless ? undefined : toolName !== "Monitor" ? input.timeout : Math.min(typeof input.timeout_ms === "number" ? input.timeout_ms : claudeMonitorDefaultTimeoutMs, claudeMonitorMaxTimeoutMs);
     const timeout = typeof limit === "number" && Number.isFinite(limit) ? { timeoutMs: limit } : {};
     const background = toolName === "Monitor" || input.run_in_background === true;
     const run = { ...(toolName !== "Monitor" && options.outsideSandbox ? { outsideSandbox: true as const } : {}), ...(background ? { background: true as const } : {}), ...timeout };
-    return { kind: "command", ...base, ...(command ? { command } : {}), ...(options.runsIn ? { cwd: options.runsIn } : {}), ...run };
+    const unnamed = toolName === "Monitor" && Object.keys(input).some((key) => !monitorOptions.has(key));
+    return {
+      kind: "command", ...base, ...(endless ? { reason: [reason, "It has no time limit: it runs until it is stopped or the room ends."].filter(Boolean).join(" ") } : {}),
+      ...(command ? { command } : {}), ...(options.runsIn ? { cwd: options.runsIn } : {}), ...run, ...(unnamed ? { arguments: claudeToolArguments(input).text } : {}),
+    };
   }
   if (toolName === "Write" && shown) return files([{ path: shown, change: exists ? "overwrite" : "create", content: text(input.content) ?? "" }]);
   if (toolName === "Edit" && shown) return files([{ path: shown, change: "edit", edits: edit(input) }]);

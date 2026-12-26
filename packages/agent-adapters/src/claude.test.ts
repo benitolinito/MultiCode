@@ -720,6 +720,12 @@ describe("ClaudeAgentAdapter", () => {
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, plain, false)).toMatchObject({ kind: "command", command: "tail -f log", background: true, timeoutMs: 60_000 });
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log" }, plain, false)).toMatchObject({ background: true, timeoutMs: 300_000 });
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 10 ** 9 }, plain, false)).toMatchObject({ timeoutMs: 1_800_000 });
+      // Claude Code 2.1.327 has an option that takes the limit away. One MultiCode doesn't know is shown as Claude sent it.
+      const endless = claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000, persistent: true }, plain, false);
+      expect(endless).toMatchObject({ background: true, reason: expect.stringMatching(/It has no time limit/) });
+      expect(endless).not.toHaveProperty("timeoutMs");
+      expect(endless).not.toHaveProperty("arguments");
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000, forever: 1 }, plain, false).arguments).toContain('"forever": 1');
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, { ...plain, outsideSandbox: true }, false)).not.toHaveProperty("outsideSandbox");
       expect(claudeApprovalRequest(cwd, "PowerShell", { command: "Get-ChildItem" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "PowerShell", command: "Get-ChildItem" });
       expect(claudeApprovalRequest(cwd, "PowerShell", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 600_000 }, { ...plain, outsideSandbox: true }, false)).toMatchObject({ outsideSandbox: true, background: true, timeoutMs: 600_000 });
