@@ -118,7 +118,7 @@ function claudeAdapter(player: ReturnType<typeof playClaude>): ClaudeAgentAdapte
 function claudeEdit(file: string, hookDecision: Record<string, unknown>, permission: Record<string, unknown>): ClaudeEntry[] {
   const input = { file_path: file, old_string: "a", new_string: "b" };
   return [
-    { k: "hook", id: "hook_1", input: { hook_event_name: "PreToolUse", session_id: "recorded-session", transcript_path: "{{home}}/session.jsonl", cwd: "{{workspace}}", tool_name: "Edit", tool_input: input, tool_use_id: "toolu_1" } },
+    { k: "hook", id: "hook_1", input: { hook_event_name: "PreToolUse", session_id: "recorded-session", permission_mode: "default", transcript_path: "{{home}}/session.jsonl", cwd: "{{workspace}}", tool_name: "Edit", tool_input: input, tool_use_id: "toolu_1" } },
     { k: "hook.result", id: "hook_1", result: hookDecision },
     { k: "permission", id: "perm_1", toolName: "Edit", input, options: { toolUseID: "toolu_1", requestId: "perm_1" } },
     { k: "permission.result", id: "perm_1", result: permission },

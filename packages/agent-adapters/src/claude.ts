@@ -51,9 +51,10 @@ import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./
 import { cappedSummary, claudeApprovalRequest, claudeModels, claudeToolArguments, createClaudeNormalizationState, legacyApprovalInput, normalizeClaudeMessage, toolDisplayName, toolSummary } from "./claude-normalize.js";
 import { commandInvocation, expandProjectCommand, projectCommandSummaries, type ProjectCommandDefinition } from "./project-commands.js";
 import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince, modeChangeNotices, multicodePermissionModes, promptCommandRefusal, reportedModeNotices, sdkPermissionModes, skillShellApprovalTimeoutMs, skillShellDecision, skillShellHookTimeoutSeconds, unsafeModeRefusal, unsafeModeSkillShellRefusal } from "./claude-permissions.js";
-import { actsBeyondRoom, beyondRoomRefusal, beyondRoomTools, grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict, unknownTool } from "./claude-tool-access.js";
+import { actsBeyondRoom, beyondRoomRefusal, beyondRoomTools, claudeToolAccesses, grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict, unknownTool } from "./claude-tool-access.js";
 import { claudeConfigDirectory, claudeSessionPlanSlug } from "./claude-transcript.js";
 import { type JsonObject, object, string as text } from "./json.js";
+import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
 
 export { claudeApprovalRequest, claudeModels, claudeToolArguments, type ClaudeNormalizationState, createClaudeNormalizationState, normalizeClaudeMessage } from "./claude-normalize.js";
 export { claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, type ClaudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince } from "./claude-permissions.js";
@@ -85,6 +86,8 @@ export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
   close(): void;
   /** Absent from older SDKs; the context meter then stays hidden. */
   getContextUsage?(): Promise<Pick<SDKControlGetContextUsageResponse, "totalTokens" | "maxTokens" | "rawMaxTokens">>;
+  /** What the session has cost so far. The SDK may rename or drop it; without it, a resumed room's first turn is charged as if the session were new. */
+  usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?(options?: { skipBehaviors?: boolean }): Promise<{ session: { total_cost_usd: number } }>;
   /**
    * Claude Code's answer to the SDK's initialize request. Optional so fakes
    * and recordings can leave it out; without it, or without a version in it,
@@ -242,12 +245,25 @@ export interface ClaudeAgentAdapterOptions {
  * other services through them. A command that needs more asks to run outside
  * the sandbox, which goes to the room.
  */
-function claudeSandboxSettings(policy: AgentPolicy, allowedDomains: readonly string[] = []): SandboxSettings {
+function claudeSandboxSettings(policy: AgentPolicy, environment: NodeJS.ProcessEnv, allowedDomains: readonly string[] = []): SandboxSettings {
   return {
     enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true,
     network: { allowedDomains: [...allowedDomains], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false },
     filesystem: { denyRead: policy.sandboxDenyRead() },
+    credentials: { envVars: secretVariables(environment).map((name) => ({ name, mode: "deny" as const })) },
   };
+}
+
+const secretVariableName = /(?:token|secret|password|passwd|passphrase|credential|api_?key|access_?key|private_?key)s?(?=_|$)|_(?:pass|pwd)$/i;
+
+/**
+ * The variables of `environment` that hold a secret by their name, or a password in a URL. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+ * removes only the ones Claude Code knows, so `GITHUB_TOKEN` and the like would reach every command. Not the proxy
+ * settings, which the sandbox replaces with its own.
+ */
+export function secretVariables(environment: NodeJS.ProcessEnv): string[] {
+  return Object.entries(environment).flatMap(([name, value]) =>
+    value && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/_proxy$/i.test(name) && (secretVariableName.test(name) || /:\/\/[^/\s:@]*:[^/\s@]+@/.test(value)) ? [name] : []);
 }
 
 /**
@@ -291,6 +307,9 @@ const outsideSandboxWhy = "Claude asks to run this command outside the sandbox, 
  * (`git remote -v`, `grep -r TOKEN .`, `git show HEAD:.env`).
  */
 const shellCommandWhy = "MultiCode asks the room before every shell command, including read-only ones.";
+
+/** Why the room is asked about a change that Claude Code would make without asking in the mode it has for the call. */
+const otherModeWhy = "This change comes from an agent that runs in a mode of its own, and the room approves file edits.";
 
 /** Why the room is asked about a Monitor that opens a WebSocket rather than running a command. */
 const monitorWhy = "MultiCode asks the room before every Monitor, including one that only watches a WebSocket.";
@@ -413,6 +432,9 @@ interface PendingInput {
   cleanup: () => void;
 }
 
+/** How long a resumed session may take to say what it has cost so far, on which nothing else waits. */
+const sessionCostTimeoutMs = 5_000;
+
 /** How long ownPlanFile waits for the transcript to name the plan file: up to 2 s. */
 const planSlugAttempts = 21;
 const planSlugRetryMs = 100;
@@ -470,6 +492,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private readonly toolCwds = new Map<string, string>();
   /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
   private sandbox: "off" | "on" | "unavailable" = "off";
+  /** start() has returned, so the room has a configuration that a later change must replace. */
+  private started = false;
   /** Bubblewrap can't nest user namespaces here: Claude Code would start its sandbox, and every sandboxed command would fail. */
   private sandboxCantNest = false;
   /** The only domains sandboxed commands may reach (the host's --claude-sandbox-allow-domain); none by default. */
@@ -501,6 +525,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * initialization timeout, before they rule (see modeSettled).
    */
   private modeRestore: { done: Promise<void>; mode: ClaudePermissionMode } | undefined;
+  /** The host's latest mode change until Claude Code answers it, then whether it did. */
+  private modeChange: Promise<boolean> | undefined;
   /** Mode changes asked of Claude Code and not yet answered; while any is, its answer decides and init frames are not checked. */
   private modeChangesPending = 0;
   /**
@@ -573,10 +599,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // the room, even one Claude Code counts as read-only or an MCP server marks so.
       const mcpServer = mcpToolServer(hookInput.tool_name);
       const unknown = mcpServer === undefined && unknownTool(hookInput.tool_name);
-      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name) || mcpServer !== undefined || unknown) {
+      // Claude Code goes by its own mode to ask about edits, and a subagent can have another than the room's: one
+      // that the project defines with `permissionMode: acceptEdits` would edit unasked in any room.
+      const otherMode = verdict === undefined && this.permissionMode !== "auto-edit" && hookInput.permission_mode !== sdkPermissionModes[this.permissionMode]
+        && claudeToolAccesses(hookInput.tool_name, input).some((access) => access.operation === "write");
+      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name) || mcpServer !== undefined || unknown || otherMode) {
         const why = verdict?.decision === "ask" ? verdict.why ?? "MultiCode's agent policy asks the room first."
           : mcpServer !== undefined ? mcpWhy(mcpServer)
           : unknown ? unknownToolWhy
+          : otherMode ? otherModeWhy
           : this.outsideSandbox(hookInput.tool_name, input) ? outsideSandboxWhy
           : shellCommand(hookInput.tool_name, input) === undefined ? monitorWhy : shellCommandWhy;
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: why } };
@@ -596,6 +627,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         return skillShellDecision("deny", `MultiCode could not check this command: ${error instanceof Error ? error.message : String(error)}`);
       }
     };
+    // Beside the launch, which takes longer. Best effort: a workspace too large to walk whole has the root's links only.
+    const linksProtected = scanWorkspaceSensitivePaths(this.cwd, { maxResults: Infinity }).then((scan) => policy.protectLinks(scan.protectedLinks)).catch(() => undefined);
     const loadProjectSettings = this.options.loadProjectSettings === true;
     const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd, policy);
     // MultiCode owns its stable thread identity just as it owns turn IDs, and
@@ -669,7 +702,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Passed even when the probe found no sandbox, in case Claude Code can start it after all; the statement stays partial.
       // Not where bubblewrap can't nest: Claude Code would start the sandbox and every command in it would fail, so
       // approved commands run without it, as the host and the statement are told.
-      ...(this.sandbox !== "off" && !this.sandboxCantNest ? { sandbox: claudeSandboxSettings(policy, this.sandboxDomains) } : {}),
+      ...(this.sandbox !== "off" && !this.sandboxCantNest ? { sandbox: claudeSandboxSettings(policy, environment, this.sandboxDomains) } : {}),
       ...(this.options.executablePath ? { pathToClaudeCodeExecutable: claudeCodeExecutable(this.options.executablePath, environment, policy.platform) } : {}),
       // Claude Code's stderr is for the host's log, never the room.
       stderr: (data) => this.logStderr(data),
@@ -679,6 +712,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.normalizer.threadId = threadId;
     this.sessionFresh = !resumeSessionId;
     await this.launch(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }, { model: options.model, effort: options.effort });
+    await linksProtected;
+    this.started = true;
     // Claude starts, and can read and edit files, but every shell command will fail: the room should know why.
     if (shellBlocked) this.eventQueue.push(agentStatus(threadId, "sandbox-unavailable", linuxSandboxRoomWarning("claude"), { tone: "warning" }));
     return { threadId };
@@ -750,6 +785,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     await this.enableSkillShell(query, initialization, deadline);
     this.checkComposedPrompts(initialization);
     if (this.query !== query) throw new Error("Claude exited during startup");
+    // Claude Code reports a session's running total, which a new session starts at zero and a resumed one goes on from.
+    if (session.resume) this.normalizer.costUsd = await this.sessionCost(query, deadline) ?? this.normalizer.costUsd;
+    else this.normalizer.costUsd = undefined;
+    if (this.query !== query) throw new Error("Claude exited during startup");
     const models = claudeModels(discoveredModels);
     const selectedModel = selection.model ?? models.find((model) => model.isDefault)?.model;
     const selected = models.find((model) => model.model === selectedModel);
@@ -799,8 +838,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * frame at the start of each turn is checked too (see checkInitMode).
    */
   private async switchPermissionMode(requested: ClaudePermissionMode): Promise<string | undefined> {
-    const response = await this.askPermissionMode(requested);
-    return this.recordReportedMode(requested, claudeModeAnswer(requested, response), modeChangeNotices(requested));
+    const change = this.askPermissionMode(requested).then((response) => this.recordReportedMode(requested, claudeModeAnswer(requested, response), modeChangeNotices(requested)));
+    const settled = change.then(() => true, () => false);
+    this.modeChange = settled;
+    try {
+      return await change;
+    } finally {
+      if (this.modeChange === settled) this.modeChange = undefined;
+    }
   }
 
   /**
@@ -857,8 +902,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * mode all the same. An ask room does not: default is where Claude Code
    * starts, and the init frame at the first turn's start catches anything
    * else before its first tool call.
+   *
+   * A mode the host set meanwhile, while Claude Code was launched again, decides instead: asking for the mode it had
+   * at launch would undo it.
    */
   private async checkStartMode(reported: string | undefined): Promise<void> {
+    while (this.modeChange) if (await this.modeChange) return;
     const roomMode = this.permissionMode;
     if (reported === sdkPermissionModes[roomMode] || (reported === undefined && roomMode === "ask")) return;
     await this.restoreRoomMode(roomMode, reported, reportedModeNotices(roomMode, "start"));
@@ -1486,6 +1535,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     await this.consumeTask?.catch(() => undefined);
     this.query = undefined;
     const rewoundThreadId = session.sessionId ?? threadId;
+    const costUsd = this.normalizer.costUsd;
     this.threadId = this.normalizer.threadId = rewoundThreadId;
     try {
       await this.launch(session, selection, true);
@@ -1497,6 +1547,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const message = this.redact(error instanceof Error ? error.message : String(error));
       this.diagnose({ level: "notice", text: `Claude Code could not resume the shortened conversation: ${message}` });
       this.threadId = this.normalizer.threadId = threadId;
+      this.normalizer.costUsd = costUsd;
       try {
         await this.launch({ resume: threadId }, selection, true);
       } catch (resumeError) {
@@ -1640,11 +1691,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return this.sandbox !== "off" && (toolName === "Bash" || toolName === "PowerShell") && input.dangerouslyDisableSandbox === true;
   }
 
-  /** Marks the sandbox unavailable and tells the host; the next published statement reports partial enforcement. */
+  /** Marks the sandbox unavailable and tells the host, and a room that has started: its statement says so again at a status event. */
   private sandboxUnavailable(reason: string): void {
     if (this.sandbox !== "on") return;
     this.sandbox = "unavailable";
     this.diagnose({ level: "notice", text: `Claude's sandbox is not available on this host (${reason}), so approved shell commands run without it and can read MultiCode's room secrets. The room's policy statement says enforcement is partial.` });
+    if (this.started) this.eventQueue.push(agentStatus(this.threadId ?? "", "sandbox-unavailable", `${claudeSandboxUnavailableWarning}. Commands approved from now on run that way`, { turnId: this.activeTurnId, tone: "warning" }));
   }
 
   /** The agent policy's strictest verdict on a tool call made from `cwd`; a failed check refuses (fails closed). */
@@ -1653,7 +1705,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (!this.policy) throw new Error("the Claude adapter is not started");
       const verdict = await strictestVerdict(this.policy, toolName, input, cwd);
       // Only "outside the workspace" gives way: MultiCode's data and credential paths stay refused.
-      if (verdict?.decision === "deny" && verdict.rule === "outside-workspace" && await this.ownPlanFile(toolName, input)) return undefined;
+      if (verdict?.decision === "deny" && verdict.rule === "outside-workspace" && await this.ownPlanFile(toolName, input)) return { decision: "allow", sessionGrantable: false };
       return verdict;
     } catch (error) {
       return { decision: "deny", message: `could not be checked: ${error instanceof Error ? error.message : String(error)}`, sessionGrantable: false };
@@ -1681,6 +1733,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       this.planSlug = await claudeSessionPlanSlug(this.threadId, this.cwd, environment);
     }
     return this.planSlug !== undefined && path.basename(target) === `${this.planSlug}.md`;
+  }
+
+  /** What Claude Code says the session has cost so far; undefined when it can't say, or not in time. */
+  private async sessionCost(query: ClaudeQuery, deadline: number): Promise<number | undefined> {
+    const asked = query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({ skipBehaviors: true }).then((usage) => usage.session.total_cost_usd).catch(() => undefined);
+    const cost = asked && await this.withinDeadline(asked, Math.min(deadline, Date.now() + sessionCostTimeoutMs));
+    return typeof cost === "number" && Number.isFinite(cost) ? cost : undefined;
   }
 
   /**
@@ -1815,7 +1874,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const policy = verdict?.decision === "ask" ? verdict : undefined;
     // Checked before the abort test below, so no await separates that test from the abort listener.
     const filePath = toolName === "Write" ? text(input.file_path) : undefined;
-    const exists = filePath ? await stat(path.resolve(cwd ?? this.cwd, filePath)).then(() => true, () => false) : false;
+    const targets = filePath ? this.policy?.openedPaths(filePath, cwd ?? this.cwd) ?? [] : [];
+    const exists = (await Promise.all(targets.map((file) => stat(file).then(() => true, () => false)))).includes(true);
     // Already withdrawn: nothing was announced, so nothing needs settling.
     if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
     // The run of a cancelled steer (see trackInjected) is being interrupted; none of it may act or reach the room.

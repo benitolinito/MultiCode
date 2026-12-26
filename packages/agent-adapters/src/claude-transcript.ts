@@ -83,16 +83,16 @@ export async function exportClaudeTranscript(sessionId: string, cwd: string): Pr
   return { sessionId, root, files: [...files.values()] };
 }
 
-/** `entry` with its working directory moved from `from` to `to`, when it was in `from`. */
+/** `entry` with its working directory moved from `from` to `to`: the same folder there, or `to` itself for one that was not in `from`. */
 export function movedTranscriptEntry(entry: SessionStoreEntry, from: string, to: string): SessionStoreEntry {
   const cwd = entry.cwd;
-  if (typeof cwd !== "string" || from === to) return entry;
-  if (cwd === from) return { ...entry, cwd: to };
+  if (typeof cwd !== "string") return entry;
   // The old host may run another system, so its paths may use either separator.
   const base = from.replace(/[\\/]+$/, "");
   const separator = cwd[base.length];
-  if (!cwd.startsWith(base) || (separator !== "/" && separator !== "\\")) return entry;
-  return { ...entry, cwd: path.join(to, ...cwd.slice(base.length + 1).split(/[\\/]+/).filter(Boolean)) };
+  const parts = cwd.startsWith(base) && (separator === "/" || separator === "\\") ? cwd.slice(base.length + 1).split(/[\\/]+/).filter(Boolean) : [];
+  // The entry is the old host's word: a `..`, or a drive on Windows, would lead out of the checkout.
+  return { ...entry, cwd: !parts.length || parts.some((part) => part === ".." || part.includes(":")) ? to : path.join(to, ...parts) };
 }
 
 /** Where each file of a transcript goes, relative to the project directory; throws on a name that would leave it. */

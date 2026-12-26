@@ -25,7 +25,7 @@ import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestio
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, linkedRepositoryWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning, unreadableFoldersWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName, roomPath } from "./tools.js";
@@ -393,7 +393,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** The protected paths the room was told lead elsewhere now (checkMovedPaths). */
   private readonly movedPaths = new Set<string>();
   /** The nested protected names to look for after commands, and the workspace-relative copies already known. */
-  private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string> } | undefined;
+  private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string>; links: Set<string>; unreadable: Set<string> } | undefined;
   /**
    * The running checkNestedArrivals walk; `again` asks it for one more, and `done` settles after the last.
    * `last` is set once stop() has asked for its final walk, after which no more are added.
@@ -542,15 +542,19 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const policyOptions = { environment: this.options.environment ?? process.env, ...this.options.policy, workspace: cwd };
     let policy = await AgentPolicy.create(policyOptions);
     this.policy = policy;
+    const workspace = policy.workspace;
     let { sensitiveFiles, nestedProtected, nestedInSensitive, gitDirectories } = this.options;
     let truncated = false;
+    let links: { protectedLinks: string[]; outsideRepositories: string[]; unreadable: string[] } = { protectedLinks: [], outsideRepositories: [], unreadable: [] };
     if (!sensitiveFiles || !nestedProtected || !nestedInSensitive || !gitDirectories) {
-      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], gitDirectories: [], truncated: true }));
+      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], gitDirectories: [], protectedLinks: [], outsideRepositories: [], unreadable: [], truncated: true }));
       sensitiveFiles ??= scan.sensitiveFiles;
       nestedProtected ??= scan.nestedProtected;
       nestedInSensitive ??= scan.nestedInSensitive;
       gitDirectories ??= scan.gitDirectories;
       truncated = scan.truncated;
+      links = scan;
+      if (scan.unreadable.length) this.warn(unreadableFoldersWarning(scan.unreadable.map((folder) => path.relative(workspace, folder) || ".")));
       if (scan.truncated) {
         this.sandbox.warnings.push(scanTruncatedWarning);
         this.diagnose({ level: "notice", text: `${scanTruncatedWarning}.` });
@@ -560,14 +564,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // runs too: read-only in the profile (gitDirectoryPaths), and a write to it asks the room with gitDirectoryWhy
     // in the approval screens (screenPath, evaluate, evaluateCommand), which go by the policy's git directories.
     // Not the root, which would take the whole workspace with it; it is still watched below.
-    const workspace = policy.workspace;
     const repositories = gitDirectories.map((folder) => path.resolve(workspace, folder)).filter((folder) => folder !== workspace);
     if (repositories.length) {
       policy = await AgentPolicy.create({ ...policyOptions, gitDirectories: [...(policyOptions.gitDirectories ?? []), ...repositories] });
       this.policy = policy;
     }
+    await policy.protectLinks(links.protectedLinks);
     const { TMPDIR } = policyOptions.environment;
-    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, repositories, ...(TMPDIR && path.isAbsolute(TMPDIR) ? { temporary: [TMPDIR] } : {}) });
+    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, nestedInSensitive, repositories, ...(TMPDIR && path.isAbsolute(TMPDIR) ? { temporary: [TMPDIR] } : {}) });
     for (const warning of profile.warnings) this.warn(warning);
     if (profile.nestedUnguarded.length) {
       const warning = nestedUnguardedWarning(profile.nestedUnguarded, !truncated);
@@ -583,6 +587,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
         names: new Set([...profile.nestedGuarded, ...profile.nestedUnguarded]),
         known: new Set([...nestedProtected, ...nestedInSensitive].map(relative)),
         repositories: new Set(gitDirectories.map(relative)),
+        links: new Set(links.outsideRepositories.map(relative)),
+        unreadable: new Set(links.unreadable.map(relative)),
       };
     }
     return profile;
@@ -646,7 +652,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
             watch.repositories.add(folder);
           }
         }
-        const complete = scan !== undefined && !scan.truncated;
+        // Only a warning: what a link leads to is not in the workspace, so not MultiCode's to rename.
+        const linked = (scan?.outsideRepositories ?? []).map((file) => path.relative(workspace, file)).filter((file) => !watch.links.has(file));
+        for (const file of linked) watch.links.add(file);
+        // A folder that can no longer be listed (`chmod 311`) can still be opened by name, and hold a repository.
+        const complete = scan !== undefined && !scan.truncated && scan.unreadable.every((folder) => watch.unreadable.has(path.relative(workspace, folder)));
         if (!complete) this.nestedWatch = undefined;
         // Unchecked, sandboxed commands and auto-edit's patches (which may write a HEAD, objects and refs anywhere) could
         // bring a repository in unseen for the rest of the room, and a command or patch can stop the walk on purpose (by
@@ -661,6 +671,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const warnings = [
           ...quarantined.length ? [nestedQuarantinedWarning(quarantined)] : [],
           ...left.length ? [nestedArrivedWarning(left)] : [],
+          ...linked.length ? [linkedRepositoryWarning(linked)] : [],
           ...complete ? [] : [nestedUncheckableWarning(heldBack)],
         ];
         for (const text of warnings) {

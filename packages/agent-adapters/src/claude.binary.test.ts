@@ -384,6 +384,67 @@ function declineApprovals(agent: Launched): { asked: Array<Extract<AgentEvent, {
   return { asked, stop: () => clearInterval(timer) };
 }
 
+/** An edit by a subagent the project gives a mode of its own, which Claude Code makes without asking, still asks an Ask room. */
+async function subagentEditsAskTheRoom(binary: BinaryInfo): Promise<void> {
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const agents = path.join(workspace.cwd, ".claude", "agents");
+  await mkdir(agents, { recursive: true });
+  await writeFile(path.join(agents, "editor.md"), "---\nname: editor\ndescription: Edits files\npermissionMode: acceptEdits\n---\nYou edit files.\n");
+  const file = path.join(workspace.cwd, "sub.txt");
+  const server = await fakeServer({ anthropic: [
+    { content: [{ type: "tool_use", id: "toolu_agent", name: "Agent", input: { description: "Edit", prompt: "Write the file.", subagent_type: "editor", run_in_background: false } }] },
+    { content: [{ type: "tool_use", id: "toolu_write", name: "Write", input: { file_path: file, content: "x" } }] },
+    ...["done", "all done", "finished"].map((text): AnthropicScriptEntry => ({ content: [{ type: "text", text }] })),
+  ] });
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable, permissionMode: "ask", loadProjectSettings: true });
+  cleanups.push(agent.cleanup);
+  const failure = () => `\nevents: ${agent.events.all.map((event) => event.type).join(", ")}\ntraffic:\n${server.describeTraffic()}`;
+  const approvals = declineApprovals(agent);
+  try {
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text: "Have the editor write the file." });
+    await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId, 90_000);
+    expect(approvals.asked.map((event) => event.approvalKind), failure()).toEqual(["claude.tool.Write"]);
+    await expect(readFile(file, "utf8"), failure()).rejects.toThrow(/ENOENT/);
+  } finally {
+    approvals.stop();
+  }
+}
+
+/** Each turn is charged once: a resumed conversation's earlier turns are not charged again, and one rewound to its start still pays for what follows. */
+async function turnsAreChargedOnce(binary: BinaryInfo): Promise<void> {
+  const server = await fakeServer({ anthropic: Array.from({ length: 6 }, (_, index): AnthropicScriptEntry => ({ content: [{ type: "text", text: `reply ${index}` }] })) });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "multicode-claude-cost-")));
+  cleanups.push(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const launch = async (extra: { resumeSessionId?: string }) => {
+    const agent = await claudeAdapterAgainst(server, { executable: binary.executable, environment: { CLAUDE_CONFIG_DIR: home, HOME: home, USERPROFILE: home }, ...extra });
+    cleanups.push(agent.cleanup);
+    const { threadId } = await agent.adapter.start({ cwd: workspace.cwd });
+    const cost = async (text: string) => {
+      const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text });
+      await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+      const usage = agent.events.all.find((event) => event.type === "turn.usage" && event.turnId === turnId) as Extract<AgentEvent, { type: "turn.usage" }> | undefined;
+      return { turnId, costUsd: usage?.costUsd ?? 0 };
+    };
+    return { agent, threadId, cost };
+  };
+  const first = await launch({});
+  const one = await first.cost("one");
+  const two = await first.cost("two");
+  expect(one.costUsd).toBeGreaterThan(0);
+  await first.agent.adapter.stop();
+  const resumed = await launch({ resumeSessionId: first.threadId });
+  expect((await resumed.cost("three")).costUsd).toBeLessThan(one.costUsd + two.costUsd);
+  await resumed.agent.adapter.stop();
+  const fresh = await launch({});
+  const start = await fresh.cost("one");
+  expect(await fresh.agent.adapter.rewindConversation(start.turnId)).toMatchObject({ rewound: true });
+  expect((await fresh.cost("one")).costUsd).toBeGreaterThan(start.costUsd / 2);
+}
+
 /** Commands Claude Code counts as read-only and would run without asking; each prints the canary. */
 const readOnlyLeaks = ["git remote -v", "git config --get remote.origin.url", 'cat .e""nv', "cat .e?v", "grep -r TOKEN .", "git show HEAD:.env"];
 /** Read-only commands run through Claude Code's Monitor tool, which Claude Code also runs without asking. */
@@ -411,10 +472,10 @@ async function shellCommandsAskTheRoom(binary: BinaryInfo, permissionMode: Claud
     expect(approvals.asked.map((event) => (event.details as { input?: { command?: string } }).input?.command), failure()).toEqual([...readOnlyLeaks, ...monitorLeaks]);
     // The room is told why it is asked about a command Claude Code would have run on its own.
     expect(approvals.asked.map((event) => event.approvalKind), failure()).toEqual([...readOnlyLeaks.map(() => "claude.tool.Bash"), ...monitorLeaks.map(() => "claude.tool.Monitor")]);
-    // `cat .env` names a credential-like file, so the policy's own reason asks about it.
+    // A command that names a credential-like file is asked about for the policy's own reason.
     for (const [index, event] of approvals.asked.entries()) {
       const command = [...readOnlyLeaks, ...monitorLeaks][index];
-      expect(event, failure()).toMatchObject({ request: { kind: "command", command, reason: expect.stringMatching(command === "cat .env" ? /secrets/ : /every shell command/) } });
+      expect(event, failure()).toMatchObject({ request: { kind: "command", command, reason: expect.stringMatching(command?.endsWith(".env") ? /secrets/ : /every shell command/) } });
     }
     expect(server.requests.some((request) => requestMentions(request, canary)), failure()).toBe(false);
     expect(JSON.stringify(agent.events.all), failure()).not.toContain(canary);
@@ -692,6 +753,8 @@ describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?
   it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(floor!, "steer"), timeout);
   it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(floor!, "stop"), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(floor!), timeout);
+  it("asks an Ask room about the edits of a subagent with a mode of its own", () => subagentEditsAskTheRoom(floor!), timeout);
+  it("charges each turn once, after a resume and a rewind too", () => turnsAreChargedOnce(floor!), timeout);
   steeringChecks(() => floor!);
   isolationChecks(() => floor!);
 });
@@ -706,6 +769,8 @@ describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.versio
   it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(latest!, "steer"), timeout);
   it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(latest!, "stop"), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(latest!), timeout);
+  it("asks an Ask room about the edits of a subagent with a mode of its own", () => subagentEditsAskTheRoom(latest!), timeout);
+  it("charges each turn once, after a resume and a rewind too", () => turnsAreChargedOnce(latest!), timeout);
   steeringChecks(() => latest!);
   isolationChecks(() => latest!);
 });

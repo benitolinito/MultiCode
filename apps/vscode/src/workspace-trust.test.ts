@@ -62,6 +62,7 @@ vi.mock("vscode", () => {
 
 // Imported after the mocks so they see the stubbed modules.
 import type { ExtensionContext } from "vscode";
+import { isWorkspaceControlPath, protectedWorkspaceRules } from "@multicode/protocol/policy";
 import { programNotFound } from "@multicode/protocol/windows-command";
 import { activate, MultiCodeController } from "./extension.js";
 import { minimumNodeVersion } from "./node-runtime.js";
@@ -126,6 +127,16 @@ describe("ControlFileReader", () => {
     expect(changes.files).toHaveLength(200);
     expect(changes.files.slice(0, 3)).toEqual([".vscode/tasks.json", ".husky/pre-commit", skills[0]]);
     expect(trustedMirrorWarning(changes)).toMatch(/"\.vscode\/tasks\.json".* and 4986 more not shown\.$/);
+  });
+
+  it("has room for every kind in the names a message shows, wildcard names included", () => {
+    const reader = new ControlFileReader();
+    for (let index = 0; index < 300; index += 1) reader.read(Buffer.from(`.vscode/${index}.json\0`));
+    const rules = protectedWorkspaceRules.filter((rule) => rule.names.every((name) => isWorkspaceControlPath(name)));
+    for (const name of rules.flatMap((rule) => rule.names)) reader.read(Buffer.from(`${name.replace("*", "app")}\0`));
+    const shown = trustedMirrorWarning(reader.result());
+    for (const rule of rules) expect(rule.names.some((name) => shown.includes(`"${name.replace("*", "app")}`)), rule.id).toBe(true);
+    for (const name of [".claude", ".codex", ".agents", ".idea", ".cursor", ".windsurf", "app.code-workspace"]) expect(shown).toContain(`"${name}"`);
   });
 
   it("names the file of each folder that runs something, not another in it or a deeper one", () => {

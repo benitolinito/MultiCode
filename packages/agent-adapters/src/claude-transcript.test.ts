@@ -62,7 +62,9 @@ describe("Claude transcript handoff", () => {
     const at = (cwd: string) => transcript.movedTranscriptEntry({ type: "user", cwd }, "C:\\x\\ws", "/home/b/ws").cwd;
     expect(at("C:\\x\\ws")).toBe("/home/b/ws");
     expect(at("C:\\x\\ws\\src\\lib")).toBe(path.join("/home/b/ws", "src", "lib"));
-    expect(at("C:\\x\\ws-other\\src")).toBe("C:\\x\\ws-other\\src");
+    // One that was elsewhere, or that would climb out, becomes the checkout itself.
+    for (const cwd of ["C:\\x\\ws-other\\src", "/etc", "C:\\x\\ws\\..\\..\\secrets", "C:\\x\\ws\\src/../../../etc", "C:\\x\\ws\\D:\\y"]) expect(at(cwd), cwd).toBe("/home/b/ws");
+    expect(transcript.movedTranscriptEntry({ type: "user", cwd: "/etc" }, "/a/ws", "/a/ws").cwd).toBe("/a/ws");
     expect(transcript.movedTranscriptEntry({ type: "user", cwd: "/a/ws/src" }, "/a/ws/", "D:\\b").cwd).toBe(path.join("D:\\b", "src"));
   });
 

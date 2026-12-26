@@ -445,6 +445,7 @@ describe("agentPolicyOptions", () => {
       hostControlPaths: [storage],
       gitDirectories: [path.join(root, ".git")],
       extraProtected: [".githooks", "shared.gitconfig"],
+      gitConfigFiles: expect.arrayContaining([path.join(root, ".git", "config"), path.join(root, "shared.gitconfig")]),
     });
   });
 

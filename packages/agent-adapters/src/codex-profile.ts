@@ -4,7 +4,7 @@ import { isSensitiveWorkspacePath, normalizePolicySegment } from "@multicode/pro
 import { followedTarget } from "./codex-permissions.js";
 import { credentialLinksLeftWarning, profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
 import type { JsonObject } from "./json.js";
-import { type AgentPolicy, codexProtectedIfPresent, codexProtectedPaths, nestedGlobbedNames } from "./policy.js";
+import { type AgentPolicy, codexProtectedPaths, nestedGlobbedNames, presentProtectedPaths } from "./policy.js";
 
 /** The id of the Codex permission profile MultiCode defines for a room. */
 export const codexRoomProfileId = "multicode-room";
@@ -176,6 +176,8 @@ interface CodexRoomProfileInput {
   sensitiveFiles?: readonly string[];
   /** Absolute nested protected directories and files found in the workspace. */
   nestedProtected?: readonly string[];
+  /** The ones directly inside a credential-like folder: only for a folder the profile doesn't hide whole. */
+  nestedInSensitive?: readonly string[];
   /** Absolute folders in the workspace git takes for a repository's own directory, which `policy` has among its git directories. */
   repositories?: readonly string[];
   /** The temporary folders commands can write in, besides `/tmp`. */
@@ -445,10 +447,9 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
         // Commands can't write there anyway, and a mount on a missing path might fail.
         && (!found.linked || policy.platform !== "linux" || writable.some((folder) => policy.isWithin(folder, entry)))));
   };
-  const present = await Promise.all(codexProtectedIfPresent.map((name) => path.join(workspace, name)).map(async (file) => await lstat(file).then(() => true, () => false) ? [file] : []));
   const protectedPaths = [
     ...codexProtectedPaths.map((name) => path.join(workspace, ...name.split("/"))),
-    ...present.flat(),
+    ...await presentProtectedPaths(workspace, policy.platform),
     ...policy.gitDirectoryPaths().filter((folder) => !input.repositories?.includes(folder)),
     ...policy.extraProtectedFiles().map((file) => path.resolve(workspace, file)),
   ];
@@ -506,7 +507,9 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   warnings.push(...sensitive.warnings);
   for (const file of sensitive.listed) add(file, "none", found);
 
-  const nested = (await Promise.all([...input.repositories ?? [], ...input.nestedProtected ?? []].map((file) => readPaths(path.resolve(workspace, file), true)))).flat();
+  // A `read` in a hidden folder would open that part of it to commands.
+  const exposed = (input.nestedInSensitive ?? []).filter((file) => found.get(path.dirname(path.resolve(workspace, file))) !== "none");
+  const nested = (await Promise.all([...input.repositories ?? [], ...input.nestedProtected ?? [], ...exposed].map((file) => readPaths(path.resolve(workspace, file), true)))).flat();
   const { unnamed } = codexTable([...[...fixed].filter(([, access]) => access === "read"), ...nested.map((target) => [target, "read"] as const)], [], policy);
   // A path Codex can't be given goes by the nearest folder it can.
   const nameable = (target: string): string => globCharacters.test(path.relative(workspace, target)) ? nameable(path.dirname(target)) : target;

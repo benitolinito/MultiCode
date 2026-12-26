@@ -1,4 +1,4 @@
-import { type FileHandle, lstat, readlink, realpath, stat } from "node:fs/promises";
+import { type FileHandle, lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -36,6 +36,8 @@ export interface AgentPolicyOptions {
   hostControlPaths?: string[];
   /** The repository's absolute git directory and common directory, which a linked worktree keeps outside the workspace. */
   gitDirectories?: string[];
+  /** The absolute paths of the config files git reads for the repository. Reading one asks, as reading `.git/config` does. */
+  gitConfigFiles?: string[];
   /**
    * Whether a workspace-relative file is exactly what the repository has committed, so everyone in the room has it
    * already. An ordinary tracked `.npmrc` or `.envrc` is then read without asking, and one the host added a token to
@@ -80,7 +82,10 @@ export interface PolicyAccess {
  * host-control check all come from this list, and the README names each one.
  * `.npmrc` is here although npm reads it at startup: npm still runs when it is
  * unreadable, and it can hold registry publish tokens. Only an install from a
- * private registry that needs those tokens fails in the sandbox.
+ * private registry that needs those tokens fails in the sandbox. Claude Code's
+ * and Codex's own settings can hold an API key or the tokens of MCP servers,
+ * and `.claude/backups` holds copies of `.claude.json`. The agents read them
+ * outside the sandbox.
  */
 export const credentialPathNames: readonly string[] = [
   ".ssh",
@@ -91,7 +96,11 @@ export const credentialPathNames: readonly string[] = [
   ".git-credentials",
   ".config/git/credentials",
   ".codex/auth.json",
+  ".codex/config.toml",
   ".claude/.credentials.json",
+  ".claude/settings.json",
+  ".claude/backups",
+  ".claude.json",
   ".npmrc",
   ".docker/config.json",
   ".kube",
@@ -118,8 +127,8 @@ export const credentialPathVariables: Readonly<Record<string, readonly string[]>
   CLOUDSDK_CONFIG: [""],
   DOCKER_CONFIG: ["config.json"],
   NPM_CONFIG_USERCONFIG: [""],
-  CODEX_HOME: ["auth.json"],
-  CLAUDE_CONFIG_DIR: [".credentials.json"],
+  CODEX_HOME: ["auth.json", "config.toml"],
+  CLAUDE_CONFIG_DIR: [".credentials.json", ".claude.json", "settings.json", "backups"],
   GNUPGHOME: [""],
   AWS_SHARED_CREDENTIALS_FILE: [""],
   AWS_CONFIG_FILE: [""],
@@ -300,6 +309,15 @@ export const isGitDirectory = (entries: ReadonlySet<string>): boolean => entries
 
 const verdict = (fields: Omit<PolicyVerdict, "sessionGrantable">): PolicyVerdict => ({ ...fields, sessionGrantable: false });
 
+/** A program's own environment variables, which a command names as code more often than as a file (`*.env`). */
+const environmentInCode = /\b(?:process|import\.meta|Deno|Bun)\.env$/;
+
+/** What makes a folder a git directory (isGitDirectory). */
+const gitDirectoryParts = ["HEAD", "commondir", "objects", "refs"];
+
+/** Git Bash, whose spelling of paths Claude Code's file tools take too on Windows, writes C:\ as /c/. */
+const fromGitBash = (file: string, platform: NodeJS.Platform): string => platform === "win32" ? file.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:/") : file;
+
 /** `file` with a leading `~`, `$HOME` or `${HOME}` as `home`, as a shell would read it; anything else unchanged. */
 export function expandHome(file: string, home: string): string {
   return file.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => home);
@@ -322,6 +340,11 @@ const instructionsTargetWhy = "The agent instructions in this workspace are read
  * identity, symlinks and the host's own paths.
  */
 export class AgentPolicy {
+  /** Where protected names that are links lead in the workspace, normalized, and why that place is protected. */
+  private readonly linkTargets: Array<{ segments: readonly string[]; why: string }> = [];
+  /** The parts of a git directory that agents have asked to write: one allowed may not be on disk yet when the next is judged. */
+  private readonly gitPartsWritten = new Set<string>();
+
   private constructor(
     /** The workspace's real path. */
     readonly workspace: string,
@@ -332,8 +355,7 @@ export class AgentPolicy {
     private readonly gitDirectories: readonly Anchor[],
     private readonly extraProtected: readonly string[][],
     private readonly extraProtectedSources: readonly string[],
-    /** Where the root's CLAUDE.md or AGENTS.md leads when it is a link, normalized. */
-    private readonly instructionTargets: readonly string[][],
+    private readonly gitConfigFiles: readonly Anchor[],
     private readonly isCommittedFile: (file: string) => Promise<boolean>,
   ) {}
 
@@ -352,12 +374,27 @@ export class AgentPolicy {
     ]);
     const sources = (options.extraProtected ?? []).filter((file) => normalizePolicyPath(file, platform).length > 0);
     const extraProtected = sources.map((file) => normalizePolicyPath(file, platform));
-    const instructionTargets = (await Promise.all(agentInstructionFiles.map(async (name) => {
-      const real = await resolveRealTarget(path.join(workspace, name), { trusted: workspace }).catch(() => workspace);
-      const relative = path.relative(workspace, real);
-      return escapes(relative) ? [] : [normalizePolicyPath(relative, platform)];
-    }))).flat().filter((segments) => segments.length > 0);
-    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources, instructionTargets, options.isCommittedFile ?? (async () => false));
+    const configFiles = await Promise.all((options.gitConfigFiles ?? []).map((file) => anchor(path.resolve(workspace, file))));
+    const policy = new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources, configFiles, options.isCommittedFile ?? (async () => false));
+    await policy.protectLinks([...await protectedRootPaths(workspace, platform), ...sources.map((file) => path.resolve(workspace, file))]);
+    return policy;
+  }
+
+  /**
+   * Protects what each of `files` (absolute) leads to when it is a protected name that is a link, or is below one: the
+   * place in the workspace, and everything in it, is changed through either name. The root's own names are done by
+   * create(); a scan of the workspace finds the ones in subfolders.
+   */
+  async protectLinks(files: readonly string[]): Promise<void> {
+    await Promise.all(files.map(async (file) => {
+      const name = this.workspaceRelative(file);
+      const real = await resolveRealTarget(file, { trusted: this.workspace }).catch(() => undefined);
+      const target = real === undefined ? undefined : this.workspaceRelative(real);
+      if (!name || !target || target === name) return;
+      const segments = normalizePolicyPath(target, this.platform);
+      const why = agentInstructionFiles.includes(path.basename(name)) ? instructionsTargetWhy : this.protectedWhy(name);
+      if (why && this.protectedWhy(target) === undefined) this.linkTargets.push({ segments, why });
+    }));
   }
 
   /** MultiCode's data directory and the other host-control directories, as real paths. */
@@ -433,12 +470,13 @@ export class AgentPolicy {
   /** Why a workspace-relative path is protected, or undefined when it is not. */
   private protectedWhy(relative: string): string | undefined {
     return protectedWorkspaceRule(relative, this.platform)?.why ?? (this.isExtraProtected(relative) ? extraProtectedWhy : undefined)
-      ?? (this.isInstructionTarget(relative) ? instructionsTargetWhy : undefined);
+      ?? this.linkTargetWhy(relative);
   }
 
-  private isInstructionTarget(relative: string): boolean {
-    const file = normalizePolicyPath(relative, this.platform).join("/");
-    return this.instructionTargets.some((target) => target.join("/") === file);
+  private linkTargetWhy(relative: string): string | undefined {
+    if (!this.linkTargets.length) return undefined;
+    const file = normalizePolicyPath(relative, this.platform);
+    return this.linkTargets.find(({ segments }) => segments.every((segment, index) => file[index] === segment))?.why;
   }
 
   /**
@@ -448,12 +486,21 @@ export class AgentPolicy {
   private async writesGitDirectory(target: string): Promise<boolean> {
     for (let entry = target, folder = path.dirname(entry); this.within(this.workspace, folder); entry = folder, folder = path.dirname(entry)) {
       const written = normalizePolicySegment(path.basename(entry), this.platform);
-      const found = await Promise.all(["HEAD", "commondir", "objects", "refs"].map(async (name) =>
-        name.toLowerCase() === written || await lstat(path.join(folder, name)).then(() => true, () => false) ? [name.toLowerCase()] : []));
+      const key = (name: string) => `${this.comparable(folder)}\0${name.toLowerCase()}`;
+      if (gitDirectoryParts.some((name) => name.toLowerCase() === written)) this.gitPartsWritten.add(key(written));
+      const found = await Promise.all(gitDirectoryParts.map(async (name) =>
+        this.gitPartsWritten.has(key(name)) || await lstat(path.join(folder, name)).then(() => true, () => false) ? [name.toLowerCase()] : []));
       if (isGitDirectory(new Set(found.flat()))) return true;
       if (path.dirname(folder) === folder) break;
     }
     return false;
+  }
+
+  /** Whether `real` is a config file git reads for the repository, other than one that is only what is committed. */
+  private async isGitConfigRead(real: string, relative: string, ancestors: ReadonlyArray<{ path: string; identity: string }>): Promise<boolean> {
+    const own = ancestors.find((entry) => entry.path === real)?.identity;
+    const isConfig = this.gitConfigFiles.some((file) => (own !== undefined && file.identity === own) || this.comparable(file.real) === this.comparable(real));
+    return isConfig && (isGitMetadataPath(relative, this.platform) || !await this.isCommittedFile(relative).catch(() => false));
   }
 
   /** Whether a name asks before it is read; a tool's credential file (isCredentialPath) that is only the committed one doesn't. */
@@ -465,11 +512,11 @@ export class AgentPolicy {
 
   /**
    * What a search leaves out unless the room approves it: the files a read would ask about (sensitiveSearchGlobs), every
-   * git directory, and the host-control paths, credential stores and git directories kept in the workspace. As globs for
+   * git directory, and the host-control paths, credential stores, git directories and git config files kept in the workspace. As globs for
    * ripgrep run in `cwd`, where the last one that matches a file wins, so they go after the search's own.
    */
   searchExclusions(cwd: string = this.workspace): string[] {
-    const inside = [...this.hostControl, ...this.credentials, ...this.gitDirectories].flatMap((entry) => [entry.real, entry.configured])
+    const inside = [...this.hostControl, ...this.credentials, ...this.gitDirectories, ...this.gitConfigFiles].flatMap((entry) => [entry.real, entry.configured])
       .filter((target) => target !== this.workspace && this.within(this.workspace, target) && path.basename(target) !== ".git");
     // A pattern is matched against the path from `cwd`, and against the whole path for files outside it. Characters with a
     // meaning in a glob, and the spaces and commas filters are split at, match as any one character.
@@ -491,14 +538,28 @@ export class AgentPolicy {
    * allowed for the files a read wouldn't ask about: the caller must leave
    * the others out of it (searchExclusions).
    *
-   * A path with spaces around it is judged as written and trimmed, and the stricter verdict wins: Claude Code trims a
-   * tool's path before it opens it, so ` /etc/passwd` names the host's file, not one in the workspace.
+   * A path that a tool may read in more than one way (readings) is judged in each, and the strictest verdict wins.
    */
   async evaluate(access: PolicyAccess): Promise<PolicyVerdict> {
-    const trimmed = access.path.trim();
-    if (trimmed === access.path) return this.evaluatePath(access);
-    const verdicts = await Promise.all([access.path, trimmed].map((file) => this.evaluatePath({ ...access, path: file })));
+    const verdicts = await Promise.all(this.readings(access.path).map((file) => this.evaluatePath({ ...access, path: file })));
     return verdicts.find((entry) => entry.decision === "deny") ?? verdicts.find((entry) => entry.decision === "ask") ?? verdicts[0] as PolicyVerdict;
+  }
+
+  /**
+   * The paths that a tool may open for `file`, as written first. Claude Code trims a tool's path, so ` /etc/passwd` names
+   * the host's file and not one in the workspace; on Windows it takes `/c/x` for `C:\x`; and it may compose accents,
+   * which on Linux makes another name of a decomposed one. The workspace's own path is as the host has it.
+   */
+  private readings(file: string): string[] {
+    const trimmed = file.trim();
+    const inside = path.isAbsolute(trimmed) ? this.workspaceRelative(path.resolve(trimmed)) : undefined;
+    const composed = inside === undefined ? trimmed.normalize("NFC") : inside === inside.normalize("NFC") ? trimmed : path.join(this.workspace, inside.normalize("NFC"));
+    return [...new Set([file, trimmed, fromGitBash(trimmed, this.platform), composed])];
+  }
+
+  /** The absolute paths that a tool working in `cwd` may open for `file`. */
+  openedPaths(file: string, cwd: string = this.workspace): string[] {
+    return this.readings(file).map((reading) => this.expand(reading, cwd));
   }
 
   private async evaluatePath(access: PolicyAccess): Promise<PolicyVerdict> {
@@ -534,7 +595,7 @@ export class AgentPolicy {
       if (protectedWhy) return verdict({ decision: "ask", rule: "protected-write", path: access.path, why: protectedWhy });
     }
     if (access.operation === "read" || access.operation === "search") {
-      if (gitHit.some((inner) => isGitSecretFile(inner, this.platform)) || await this.isSensitiveRead(realRelative, names)) {
+      if (gitHit.some((inner) => isGitSecretFile(inner, this.platform)) || await this.isSensitiveRead(realRelative, names) || await this.isGitConfigRead(real, realRelative, ancestors)) {
         return verdict({ decision: "ask", rule: "sensitive-read", path: access.path, why: sensitiveReadWhy });
       }
     }
@@ -565,8 +626,8 @@ export class AgentPolicy {
         if (ask) continue;
         const inGitDirectory = this.gitDirectories.some((directory) => this.within(directory.real, target) || this.within(directory.configured, target));
         // The name as written counts too: after `cd sub`, `../.env` is not where `cwd` puts it.
-        const flagged = relative !== undefined && relative !== "" && (this.protectedWhy(relative) !== undefined || isSensitiveReadPath(relative, this.platform))
-          || isSensitiveReadPath(token, this.platform);
+        const sensitive = !environmentInCode.test(token) && [relative ?? "", token].some((name) => name !== "" && isSensitiveReadPath(name, this.platform));
+        const flagged = sensitive || (relative !== undefined && relative !== "" && this.protectedWhy(relative) !== undefined);
         if (flagged || inGitDirectory) {
           const why = (relative ? this.protectedWhy(relative) : undefined) ?? (inGitDirectory ? gitDirectoryWhy : sensitiveReadWhy);
           ask = verdict({ decision: "ask", rule: "protected-command", path: token, why, bestEffort: true });
@@ -578,8 +639,7 @@ export class AgentPolicy {
 
   private expandCommandToken(token: string, cwd: string): string {
     const expanded = expandHome(token, this.home);
-    // Git Bash, which runs an agent's commands on Windows, writes C:\\ as /c/.
-    return path.resolve(cwd, this.platform === "win32" ? expanded.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:/") : expanded);
+    return path.resolve(cwd, fromGitBash(expanded, this.platform));
   }
 
   /**
@@ -744,7 +804,7 @@ function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full
  * changing, with those it protects only when they exist, less new copies of `unblocked` in subfolders, which those can make.
  */
 const protectedEdits = (names: readonly string[], unblocked: readonly string[] = [], ifPresent: readonly string[] = []) =>
-  `Edits to ${names.join(", ")}${ifPresent.length ? ` and an existing ${ifPresent.join(" or ")}` : ""}${unblocked.length ? ` (but not new ${unblocked.join(", ")} that sandboxed commands make in subfolders)` : ""}`;
+  `Edits to ${names.join(", ")}${ifPresent.length ? ` and an existing ${ifPresent.slice(0, -1).join(", ")} or ${ifPresent.at(-1)}` : ""}${unblocked.length ? ` (but not new ${unblocked.join(", ")} that sandboxed commands make in subfolders)` : ""}`;
 
 /** The rows of the README's policy table: each provider and mode a room can run. */
 const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial"; claudeShell?: ClaudeShell; nestedUnblocked?: true }> = [
@@ -779,11 +839,31 @@ export function agentPolicyMarkdown(): string {
 const protectedNames: readonly string[] = protectedWorkspaceRules.flatMap((rule) => rule.names);
 
 /**
- * Instruction files the Codex profile protects only where they exist. On Linux a missing one would get an empty
- * placeholder for as long as Codex reads or runs something (linuxMountablePath), and Codex reads an empty
- * AGENTS.override.md in place of the repository's AGENTS.md.
+ * Names the Codex profile protects only where they exist, at the workspace root (`*` for any run of characters). On Linux
+ * a missing one would get an empty placeholder for as long as Codex reads or runs something (linuxMountablePath), and
+ * Codex reads an empty AGENTS.override.md in place of the repository's AGENTS.md; other tools take an empty file of these
+ * names for a broken one, and a name with a `*` can't be made in advance.
  */
-export const codexProtectedIfPresent: readonly string[] = ["CLAUDE.local.md", "AGENTS.override.md"];
+export const codexProtectedIfPresent: readonly string[] = [
+  "CLAUDE.local.md", "AGENTS.override.md", "*.code-workspace",
+  ".pre-commit-config.yaml", "lefthook.*", ".lefthook.*", "lefthook-local.*", ".lefthook-local.*",
+  ".yarnrc.yml", ".yarnrc",
+  ".github/actions", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "bitbucket-pipelines.yml", "Jenkinsfile",
+];
+
+/** The absolute paths of the protected names that `workspace` holds at its root, as they are spelled there. */
+async function protectedRootPaths(workspace: string, platform: NodeJS.Platform): Promise<string[]> {
+  const entries = await readdir(workspace).catch(() => []);
+  const below = await Promise.all(protectedNames.filter((name) => name.includes("/")).map(async (name) =>
+    await lstat(path.join(workspace, name)).then(() => true, () => false) ? [name] : []));
+  return [...entries.filter((name) => protectedWorkspaceRule(name, platform)), ...below.flat()].map((name) => path.join(workspace, name));
+}
+
+/** The absolute paths in `workspace` that codexProtectedIfPresent names. */
+export async function presentProtectedPaths(workspace: string, platform: NodeJS.Platform = process.platform): Promise<string[]> {
+  const always = new Set(codexProtectedPaths.map((name) => normalizePolicyPath(name, platform).join("/")));
+  return (await protectedRootPaths(workspace, platform)).filter((file) => !always.has(normalizePolicyPath(path.relative(workspace, file), platform).join("/")));
+}
 
 /**
  * Workspace paths the Codex profile makes read-only, by absolute path: a
@@ -803,7 +883,7 @@ export const nestedProtectedNames: readonly string[] = codexProtectedPaths.filte
  * Protected names that matter only at a project's root, and that packages often ship: a glob refusing them in
  * subfolders would break offline installs and archive extraction.
  */
-const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".mcp.json", ".multicode"]);
+const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".devcontainer.json", ".mcp.json", ".multicode"]);
 
 /**
  * The nested names a sandboxed command also cannot create directly (the Codex profile's nestedProtectedGlob): the

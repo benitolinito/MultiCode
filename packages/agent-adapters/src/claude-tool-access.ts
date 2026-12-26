@@ -181,10 +181,10 @@ export function grepGlobNamesSensitive(glob: string | undefined): boolean {
   });
 }
 
-/** Whether a filter names, without a wildcard, a template of a `.env` file (`.env.example`), which a read doesn't ask about. */
+/** Whether a filter names, without a wildcard, a template of a `.env` file (`.env.example`, `example.env`), which a read doesn't ask about. */
 const isEnvTemplateGlob = (glob: string): boolean => {
   const name = glob.slice(glob.lastIndexOf("/") + 1);
-  return !glob.startsWith("!") && /^\.env\.[\w.-]+$/i.test(name) && !isSensitiveReadPath(name);
+  return !glob.startsWith("!") && /^(?:\.env\.[\w.-]+|\w+\.env|\.dev\.vars\.\w+)$/i.test(name) && !isSensitiveReadPath(name);
 };
 
 /**

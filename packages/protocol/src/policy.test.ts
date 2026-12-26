@@ -62,6 +62,14 @@ describe("normalizePolicySegment", () => {
     expect(missed).toEqual([]);
   });
 
+  it("drops a long run of trailing dots and spaces, and reads one in the middle, at once", () => {
+    const run = ". ".repeat(100_000);
+    const started = performance.now();
+    expect(normalizePolicySegment(`.git${run}`, "linux")).toBe(".git");
+    expect(normalizePolicySegment(`${run}x`, "linux")).toBe(`${run}x`);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("folds case to a fixed point without adding path syntax", () => {
     for (const text of ["ẞ", "ſ", "İ", "Σ", "／", "‥"]) {
       expect(foldPolicyCase(foldPolicyCase(text)), text).toBe(foldPolicyCase(text));
@@ -119,6 +127,21 @@ describe("protected workspace paths", () => {
     "CLAUDE.local.md",
     ".g\u0131t/config",
     ".\u0131dea/workspace.xml",
+    ".devcontainer.json",
+    "project.code-workspace",
+    "Project.Code-Workspace",
+    ".yarnrc.yml",
+    ".yarnrc",
+    ".pre-commit-config.yaml",
+    "lefthook.yml",
+    ".lefthook.toml",
+    "lefthook-local.yaml",
+    ".github/actions/setup/action.yml",
+    ".gitlab-ci.yml",
+    ".circleci/config.yml",
+    "azure-pipelines.yml",
+    "bitbucket-pipelines.yml",
+    "Jenkinsfile",
   ])("protects %j", (file) => {
     expect(protectedWorkspaceRule(file, "linux")).toBeDefined();
     expect(protectedWorkspaceRule(file, "darwin")).toBeDefined();
@@ -150,6 +173,11 @@ describe("protected workspace paths", () => {
     "docs/claude.md.txt",
     "src/cursor/index.ts",
     "README.md",
+    "package.json",
+    "src/lefthook-config.ts",
+    "docs/code-workspace.md",
+    "pkg/.github/actions/x/action.yml",
+    ".github/dependabot.yml",
     // Accents are not case: no filesystem reads \u015b as s.
     ".v\u015bcode/tasks.json",
   ])("does not protect %j", (file) => {
@@ -160,7 +188,7 @@ describe("protected workspace paths", () => {
   it("matches every protected name as its rule writes it", () => {
     for (const rule of protectedWorkspaceRules) {
       expect(rule.pattern.split(" (")[0]!.split(", ").map((name) => name.replace(/\/$/, ""))).toEqual(rule.names);
-      for (const name of rule.names) expect(rule.matches(name.split("/").map((part) => normalizePolicySegment(part, "darwin"))), name).toBe(true);
+      for (const name of rule.names) expect(rule.matches(name.replace("*", "x").split("/").map((part) => normalizePolicySegment(part, "darwin"))), name).toBe(true);
     }
   });
 
@@ -175,6 +203,7 @@ describe("protected workspace paths", () => {
     expect(isWorkspaceControlPath(".github/workflows/ci.yml", "linux")).toBe(true);
     expect(isWorkspaceControlPath(".envrc", "linux")).toBe(true);
     expect(isWorkspaceControlPath(".lfsconfig", "linux")).toBe(true);
+    expect(isWorkspaceControlPath(".devcontainer.json", "linux")).toBe(true);
     expect(isWorkspaceControlPath(".git/config", "linux")).toBe(false);
     expect(isWorkspaceControlPath(".multicode/x", "linux")).toBe(false);
     expect(isWorkspaceControlPath(".vscode/.git/x", "linux")).toBe(true);
@@ -189,11 +218,14 @@ describe("protected workspace paths", () => {
 
 describe("sensitive reads", () => {
   it.each([".env", "a/.env.local", "keys/id_rsa", "keys/id_r\u017fa", ".git/config", ".GIT/config", "sub/.git/credentials", ".git/credentials",
-    ".git/config.worktree", ".git/modules/lib/config", ".git/worktrees/side/config.worktree", ".npmrc", "pkg/.envrc", ".netrc", "_netrc", ".git-credentials", ".pypirc", ".NPMRC"])("asks to read %j", (file) => {
+    ".git/config.worktree", ".git/modules/lib/config", ".git/worktrees/side/config.worktree", ".npmrc", "pkg/.envrc", ".netrc", "_netrc", ".git-credentials", ".pypirc", ".NPMRC",
+    "prod.env", "deploy/Prod.ENV", ".env~", ".dev.vars", ".dev.vars.staging", ".yarnrc.yml", "infra/prod.tfvars", "infra/prod.auto.tfvars.json", "terraform.tfstate", "terraform.tfstate.backup",
+    "keys/id_ed25519_sk", "keys/id_ecdsa_sk", ".aws/credentials", "docker/.docker/config.json", ".cargo/credentials.toml", ".cargo/credentials", ".kube/config", ".KUBE/Config"])("asks to read %j", (file) => {
     expect(isSensitiveReadPath(file, "linux")).toBe(true);
   });
 
-  it.each([".env.example", ".git/HEAD", ".git/hooks/config", ".git/refs/heads/config", ".npmrc.md", "config", "src/config.ts"])("reads %j freely", (file) => {
+  it.each([".env.example", ".git/HEAD", ".git/hooks/config", ".git/refs/heads/config", ".npmrc.md", "config", "src/config.ts",
+    ".dev.vars.example", "example.env", "variables.tf", "infra/prod.tfvars.example", ".aws/config", "docker/config.json", ".cargo/config.toml", "kube/config", "src/env.ts"])("reads %j freely", (file) => {
     expect(isSensitiveReadPath(file, "linux")).toBe(false);
   });
 });
@@ -249,7 +281,7 @@ describe("sensitiveSearchGlobs", () => {
   it("covers every name a read of it would ask about, in any case", () => {
     const patterns = sensitiveSearchGlobs.map((glob) => new RegExp(`^${glob.replace("**/", "(?:.*/)?").replace(/\./g, "\\.").replace(/\*(?=[^/)]*$)/g, "[^/]*").replace("(?:\\.*/)", "(?:.*/)")}$`));
     const excluded = (file: string) => patterns.some((pattern) => pattern.test(file));
-    for (const file of [".env", "a/.env.staging", "SERVER.KEY", "keys/prod.PEM", "id_rsa", "a/.npmrc", ".envrc", "_netrc", ".git"]) expect(excluded(file), file).toBe(true);
+    for (const file of [".env", "a/.env.staging", "SERVER.KEY", "keys/prod.PEM", "id_rsa", "a/.npmrc", ".envrc", "_netrc", ".git", "infra/prod.tfvars", ".dev.vars", ".kube/config", "a/.docker/config.json"]) expect(excluded(file), file).toBe(true);
     for (const file of ["src/a.ts", ".gitignore", "environment.ts", "docs/keys.md", "pem"]) expect(excluded(file), file).toBe(false);
   });
 });
@@ -274,7 +306,7 @@ describe("mayLeaveHost", () => {
   });
 
   it("keeps what a room does to a tool's credential file here, and lets a room start with a tracked one", () => {
-    expect(isSensitiveWorkspacePath(".npmrc")).toBe(false);
+    for (const file of [".npmrc", ".yarnrc.yml", "prod.env", "prod.tfvars", ".dev.vars", ".kube/config"]) expect(isSensitiveWorkspacePath(file), file).toBe(false);
     for (const point of ["checkpoint", "preview", "pull-request"] as const) expect(mayLeaveHost(point, "pkg/.npmrc", none, "linux"), point).toBe(false);
     // AgentPolicy decides these two, by whether the file is only the committed one.
     expect(mayLeaveHost("mention", ".npmrc", none, "linux")).toBe(true);

@@ -1962,6 +1962,51 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  // Root lists any folder, and Windows has no such mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("switches to ask mode when a command leaves a folder it can't look in, but not for one there before", async () => {
+    const paths = await profileFixture();
+    const before = path.join(paths.workspace, "before");
+    const after = path.join(paths.workspace, "after");
+    for (const folder of [before, after]) await mkdir(path.join(folder, ".git"), { recursive: true });
+    await chmod(before, 0o311);
+    try {
+      const { adapter, fake } = await startProfiled(paths);
+      expect(adapter.sandboxStatus().warnings.join("\n")).toMatch(/can't look inside some folders .*: before$/m);
+      const events = adapter.events()[Symbol.asyncIterator]();
+      await events.next();
+      fake.send(commandExited(paths, "cmd_1"));
+      expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+      await chmod(after, 0o311);
+      fake.send(commandExited(paths, "cmd_2"));
+      expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
+      const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+      expect(stopped.text).toMatch(/^MultiCode could not finish checking the workspace/);
+      expect(adapter.configuration().permissionMode).toBe("ask");
+      await adapter.stop();
+    } finally {
+      for (const folder of [before, after]) await chmod(folder, 0o755);
+    }
+  });
+
+  it("warns once about a new link to a repository outside the workspace", async () => {
+    const paths = await profileFixture();
+    const elsewhere = path.join(paths.workspace, "..", "elsewhere");
+    await mkdir(path.join(elsewhere, ".git"), { recursive: true });
+    await symlink(elsewhere, path.join(paths.workspace, "known"), "junction");
+    const { adapter, fake } = await startProfiled(paths);
+    const events = adapter.events()[Symbol.asyncIterator]();
+    await events.next();
+    await symlink(elsewhere, path.join(paths.workspace, "sub"), "junction");
+    fake.send(commandExited(paths, "cmd_1"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+    const status = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
+    expect(status.text).toMatch(/^New links to a git repository outside the workspace appeared .*: sub$/);
+    fake.send(commandExited(paths, "cmd_2"));
+    expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
+    await adapter.stop();
+    expect((await drain(adapter)).some((event) => event.type === "agent.status")).toBe(false);
+  });
+
   it("reports a protected name moved in under a look-alike spelling the scan folds, such as .v\u017fcode", async () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths);

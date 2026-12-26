@@ -19,6 +19,7 @@ import {
   claudePlanFeedbackMessage,
   type ClaudePermissionMode,
   claudeSandboxUnavailableReason,
+  secretVariables,
   claudeSkillShellApprovalRequest,
   claudeSkillShellHookSince,
   claudeToolAccesses,
@@ -719,6 +720,12 @@ describe("ClaudeAgentAdapter", () => {
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, plain, false)).toMatchObject({ kind: "command", command: "tail -f log", background: true, timeoutMs: 60_000 });
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log" }, plain, false)).toMatchObject({ background: true, timeoutMs: 300_000 });
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 10 ** 9 }, plain, false)).toMatchObject({ timeoutMs: 1_800_000 });
+      // Claude Code 2.1.327 has an option that takes the limit away. One MultiCode doesn't know is shown as Claude sent it.
+      const endless = claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000, persistent: true }, plain, false);
+      expect(endless).toMatchObject({ background: true, reason: expect.stringMatching(/It has no time limit/) });
+      expect(endless).not.toHaveProperty("timeoutMs");
+      expect(endless).not.toHaveProperty("arguments");
+      expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000, forever: 1 }, plain, false).arguments).toContain('"forever": 1');
       expect(claudeApprovalRequest(cwd, "Monitor", { command: "tail -f log", description: "log", timeout_ms: 60_000 }, { ...plain, outsideSandbox: true }, false)).not.toHaveProperty("outsideSandbox");
       expect(claudeApprovalRequest(cwd, "PowerShell", { command: "Get-ChildItem" }, plain, false)).toEqual({ kind: "command", title: "T", toolName: "PowerShell", command: "Get-ChildItem" });
       expect(claudeApprovalRequest(cwd, "PowerShell", { command: "curl x", dangerouslyDisableSandbox: true, run_in_background: true, timeout: 600_000 }, { ...plain, outsideSandbox: true }, false)).toMatchObject({ outsideSandbox: true, background: true, timeoutMs: 600_000 });
@@ -798,6 +805,9 @@ describe("ClaudeAgentAdapter", () => {
       expect(created.details.input).toEqual({ file_path: path.join(cwd, "new.txt") });
       void ask("w2", "Write", { file_path: "old.txt", content: "after" });
       expect(((await next()) as Extract<AgentEvent, { type: "approval.requested" }>).request?.files).toEqual([{ path: "old.txt", change: "overwrite", content: "after" }]);
+      // Claude Code trims the path it writes to.
+      void ask("w3", "Write", { file_path: " old.txt", content: "after" });
+      expect(((await next()) as Extract<AgentEvent, { type: "approval.requested" }>).request?.files).toMatchObject([{ change: "overwrite" }]);
       void ask("e1", "Edit", { file_path: "old.txt", old_string: "before", new_string: "after" });
       const edit = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
       expect(edit.details.input).toEqual({ file_path: "old.txt" });
@@ -1058,10 +1068,11 @@ describe("Claude permission mode answers", () => {
       }
       return "never asked";
     };
+    const sdkModes = { ask: "default", "auto-edit": "acceptEdits", plan: "plan" } as const;
     /** The PreToolUse hook's and canUseTool's rulings on an edit inside the workspace. */
     const rulings = async () => {
       const requestId = `edit-${edits += 1}`;
-      const hook = await guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: requestId, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, requestId, { signal });
+      const hook = await guard?.({ session_id: threadId, transcript_path: "", cwd, permission_mode: sdkModes[adapter.configuration().permissionMode as ClaudePermissionMode], hook_event_name: "PreToolUse", tool_use_id: requestId, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, requestId, { signal });
       const settled = { done: false };
       const canUseTool = await Promise.race([fake.options().canUseTool?.("Write", { file_path: "inside.txt", content: "x" }, { signal, toolUseID: requestId, requestId }), roomAsked(requestId, settled)]);
       settled.done = true;
@@ -2157,8 +2168,8 @@ describe("Claude agent policy enforcement", () => {
     const canUseTool = fake.options().canUseTool;
     if (!guard || !canUseTool) throw new Error("the hook and canUseTool were not passed to the SDK");
     const signal = new AbortController().signal;
-    const hook = (toolName: string, toolInput: Record<string, unknown>, from = cwd) =>
-      guard({ session_id: threadId, transcript_path: "", cwd: from, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
+    const hook = (toolName: string, toolInput: Record<string, unknown>, from = cwd, mode?: string) =>
+      guard({ session_id: threadId, transcript_path: "", cwd: from, ...(mode ? { permission_mode: mode } : {}), hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
     let requests = 0;
     const permission = (toolName: string, input: Record<string, unknown>, suggestions?: PermissionUpdate[]) => {
       requests += 1;
@@ -2198,11 +2209,54 @@ describe("Claude agent policy enforcement", () => {
     });
   }
 
+  for (const [mode, own] of [["ask", "default"], ["plan", "plan"]] as const) {
+    it(`puts an edit to the room that Claude Code would make in a mode wider than ${mode}`, async () => {
+      const { adapter, events, hook, permission } = await enforced(`own-mode-${mode}`, mode);
+      const write = { file_path: "src/new.ts", content: "x" };
+      const ask = { hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/the room approves file edits/) } };
+      // A subagent that runs in a mode of its own, and one whose mode Claude Code doesn't name.
+      for (const other of ["acceptEdits", "auto", undefined]) {
+        for (const [tool, input] of [["Write", write], ["Edit", { file_path: "src/a.ts", old_string: "a", new_string: "b" }], ["NotebookEdit", { notebook_path: "n.ipynb", new_source: "" }]] as const) {
+          await expect(hook(tool, input, undefined, other), `${other} ${tool}`).resolves.toMatchObject(ask);
+        }
+        expect(await hook("Read", { file_path: "src/a.ts" }, undefined, other)).toEqual({});
+      }
+      // In the room's own mode Claude Code asks by itself.
+      expect(await hook("Write", write, undefined, own)).toEqual({});
+      const { requestId, result } = permission("Write", write);
+      expect((await events.next()).value).toMatchObject({ type: "approval.requested", requestId, request: { kind: "file-change" } });
+      await adapter.resolveApproval(requestId, "decline");
+      await expect(result).resolves.toMatchObject({ behavior: "deny" });
+      await adapter.stop();
+    });
+  }
+
+  it("leaves an auto-edit room's subagents their edits", async () => {
+    const { adapter, hook } = await enforced("own-mode-auto-edit", "auto-edit");
+    for (const other of ["default", "acceptEdits"]) expect(await hook("Write", { file_path: "src/new.ts", content: "x" }, undefined, other)).toEqual({});
+    await adapter.stop();
+  });
+
+  it("protects where a protected link in a subfolder leads", async () => {
+    const { adapter, cwd } = await enforced("nested-link", "auto-edit");
+    await adapter.stop();
+    await mkdir(path.join(cwd, "settings"));
+    await mkdir(path.join(cwd, "pkg"));
+    await symlink(path.join(cwd, "settings"), path.join(cwd, "pkg", ".vscode"), "junction");
+    const fake = fakeQueryFactory();
+    const again = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode: "auto-edit", policy: { home: path.dirname(cwd) } });
+    const { threadId } = await again.start({ cwd });
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    await expect(guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: "Write", tool_input: { file_path: "settings/tasks.json", content: "" } }, "tool-1", { signal: new AbortController().signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    await again.stop();
+  });
+
   for (const mode of ["ask", "auto-edit", "plan"] as const) {
     it(`puts every shell command the policy lets through to the room, even read-only ones, in ${mode} mode`, async () => {
       const { adapter, events, hook, permission } = await enforced(`shell-${mode}`, mode);
       // Claude Code runs these without asking, and each can print a secret.
-      for (const command of ["ls", "git remote -v", "git config --get remote.origin.url", "cat .e\"\"nv", "cat .e?v", "grep -r TOKEN .", "git show HEAD:.env"]) {
+      for (const command of ["ls", "git remote -v", "git config --get remote.origin.url", "cat .e\"\"nv", "cat .e?v", "grep -r TOKEN .", "git show HEAD:config/tokens.ts"]) {
         await expect(hook("Bash", { command }), command).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "MultiCode asks the room before every shell command, including read-only ones." } });
         // In the room, it is an ordinary command approval: Claude Code's reason, and session grants may answer it.
         const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: command }], behavior: "allow", destination: "session" }];
@@ -2422,7 +2476,7 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     const adapter = new ClaudeAgentAdapter({
       queryFactory: fake.factory,
       onDiagnostic: (entry) => { diagnostics.push(entry); },
-      environment: { PATH: bin },
+      environment: { PATH: bin, GITHUB_TOKEN: "ghp-canary" },
       policy: {
         dataDirectory, hostControlPaths: [storage], home: base, platform: options.platform ?? "linux",
         ...(options.claudeSandbox === false ? {} : { claudeSandbox: true }),
@@ -2448,6 +2502,7 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     // No network: a deterministic refusal (strictAllowlist), no listening ports and no unix sockets.
     expect(sandbox?.network).toEqual({ allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false });
     expect(sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining([dataDirectory, storage, path.join(base, ".ssh"), path.join(base, ".claude", ".credentials.json")]));
+    expect(sandbox?.credentials).toEqual({ envVars: [{ name: "GITHUB_TOKEN", mode: "deny" }] });
     expect(new Set(sandbox?.filesystem?.denyRead).size).toBe(sandbox?.filesystem?.denyRead?.length);
     expect(adapter.sandboxStatus()).toBe("on");
     const policy = adapter.configuration().policy;
@@ -2548,7 +2603,19 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     expect(adapter.configuration().policy?.enforcement).toBe("partial");
     expect(adapter.configuration().policy?.warnings).toEqual([claudeSandboxUnavailableWarning]);
     expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([{ level: "notice", text: expect.stringMatching(/Claude Code reported: sandbox is enabled but dependencies are missing/) }]);
+    // The room is told at once: a status event also publishes the statement again.
+    const events = adapter.events()[Symbol.asyncIterator]();
+    expect((await events.next()).value).toMatchObject({ type: "agent.started" });
+    expect((await events.next()).value).toMatchObject({ type: "agent.status", kind: "sandbox-unavailable", tone: "warning", text: expect.stringContaining(claudeSandboxUnavailableWarning) });
     await adapter.stop();
+  });
+
+  it("keeps the secrets in the host's environment from sandboxed commands", () => {
+    expect(secretVariables({
+      GITHUB_TOKEN: "t", NPM_TOKEN: "t", npm_config_authToken: "t", OPENAI_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "s", DB_PASSWORD: "p", MYSQL_PWD: "p", PGPASSWORD: "p", GOOGLE_APPLICATION_CREDENTIALS: "/x.json",
+      DATABASE_URL: "postgres://app:pw@db/app", REDIS_URL: "redis://:pw@cache",
+      PATH: "/bin", PWD: "/w", OLDPWD: "/", HOME: "/h", SSH_AUTH_SOCK: "/s", GIT_ASKPASS: "/g", TOKENIZERS_PARALLELISM: "false", KEYBOARD: "us", API_URL: "https://example.invalid/a:b@c", HTTPS_PROXY: "http://u:p@proxy", EMPTY_TOKEN: "", "npm_config_//registry/:_authToken": "t",
+    })).toEqual(["GITHUB_TOKEN", "NPM_TOKEN", "npm_config_authToken", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "MYSQL_PWD", "PGPASSWORD", "GOOGLE_APPLICATION_CREDENTIALS", "DATABASE_URL", "REDIS_URL"]);
   });
 
   it("probes the platform for what the sandbox needs", async () => {

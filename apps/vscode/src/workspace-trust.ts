@@ -26,18 +26,20 @@ export interface ControlFileChanges {
 export type ControlFileKind = (file: string) => string | undefined;
 
 const maxReviewed = 200;
-/** At least one for each kind of control file: the names in policy.ts, files behind links, and git folders. */
+/** At least one for each kind of control file: see controlFileKind, files behind links, and git folders. */
 const maxNamed = 16;
 /** Characters of one name; sixteen such names and the text before them fit the 1,000 a VS Code notification shows. */
 const maxNameChars = 40;
 
-const controlNames = protectedWorkspaceRules.flatMap((rule) => rule.names).filter((name) => isWorkspaceControlPath(name)).map((name) => foldPolicyCase(name));
+const controlRules = protectedWorkspaceRules.filter((rule) => rule.names.every((name) => isWorkspaceControlPath(name)));
+/** Each agent's and editor's folder is a kind of its own, as each is read by another program. */
+const ownKinds = controlRules.filter((rule) => rule.id === "agent-settings" || rule.id === "editor-settings")
+  .flatMap((rule) => rule.names).filter((name) => !name.includes("*")).map((name) => foldPolicyCase(name));
 
-/** The kind of a file whose own path makes it a control file. */
+/** The kind of a file whose own path makes it a control file: the agent's or editor's folder it is in, or else its rule. */
 export const controlFileKind: ControlFileKind = (file) => {
-  if (!isWorkspaceControlPath(file)) return undefined;
-  const normalized = `/${normalizePolicyPath(file).join("/")}/`;
-  return controlNames.find((name) => normalized.includes(`/${name}/`)) ?? "";
+  const segments = normalizePolicyPath(file);
+  return ownKinds.find((name) => segments.includes(name)) ?? controlRules.find((rule) => rule.matches(segments))?.id;
 };
 
 /** Files known to run something by themselves, the likeliest first. */

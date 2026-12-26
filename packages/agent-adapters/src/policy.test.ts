@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -41,7 +41,7 @@ async function fixture(): Promise<Fixture> {
   return { base, workspace, home, dataDirectory, hostControl };
 }
 
-async function policyFor(paths: Fixture, extra: { extraProtected?: string[]; gitDirectories?: string[]; platform?: NodeJS.Platform; isCommittedFile?: (file: string) => Promise<boolean> } = {}): Promise<AgentPolicy> {
+async function policyFor(paths: Fixture, extra: { extraProtected?: string[]; gitDirectories?: string[]; gitConfigFiles?: string[]; platform?: NodeJS.Platform; isCommittedFile?: (file: string) => Promise<boolean> } = {}): Promise<AgentPolicy> {
   // No environment, so a credential store the developer's shell moved does not change what these tests expect.
   return AgentPolicy.create({ workspace: paths.workspace, home: paths.home, hostControlPaths: [paths.hostControl], environment: {}, ...extra });
 }
@@ -108,6 +108,35 @@ describe("AgentPolicy.evaluate", () => {
     await symlink(path.join(paths.workspace, "settings"), path.join(paths.workspace, ".vscode"));
     const policy = await policyFor(paths);
     expect(await policy.evaluate({ operation: "write", path: ".vscode/tasks.json" })).toMatchObject({ decision: "ask", rule: "protected-write" });
+  });
+
+  it("asks before writes to the places protected links lead to, and to what is in them", async () => {
+    const paths = await fixture();
+    const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+    for (const folder of ["settings", "tools/husky", "scripts/hooks", "ci/workflows", "pkg/editor", "open"]) await mkdir(at(folder), { recursive: true });
+    await writeFile(at("shared.inc"), "");
+    await symlink(at("settings"), at(".vscode"));
+    await symlink(at("tools", "husky"), at(".husky"));
+    await symlink(at("scripts", "hooks"), at(".githooks"));
+    await symlink(at("ci"), at(".github"));
+    await symlink(at("shared.inc"), at("linked.inc"));
+    // A link back to the workspace protects nothing more, and a missing target is protected before it is made.
+    await symlink(paths.workspace, at(".idea"));
+    await symlink(at("later"), at(".cursor"));
+    const policy = await policyFor(paths, { extraProtected: [".githooks", "linked.inc"] });
+    for (const file of ["settings/tasks.json", "tools/husky/pre-commit", "scripts/hooks/pre-push", "ci/workflows/ci.yml", "shared.inc", "later/mcp.json"]) {
+      const verdict = await policy.evaluate({ operation: "write", path: file });
+      expect(verdict, file).toMatchObject({ decision: "ask", rule: "protected-write" });
+      expect(verdict.why, file).toBeTruthy();
+      expect(await policy.evaluate({ operation: "read", path: file }), file).toMatchObject({ decision: "allow" });
+    }
+    for (const file of ["open/a.ts", "tools/other.sh", "ci/readme.md", "settings-other/a.json"]) expect(await policy.evaluate({ operation: "write", path: file }), file).toMatchObject({ decision: "allow" });
+    // A link in a subfolder counts once a scan has found it.
+    await symlink(at("pkg", "editor"), at("pkg", ".vscode"));
+    expect(await policy.evaluate({ operation: "write", path: "pkg/editor/tasks.json" })).toMatchObject({ decision: "allow" });
+    await policy.protectLinks([at("pkg", ".vscode"), at("open")]);
+    expect(await policy.evaluate({ operation: "write", path: "pkg/editor/tasks.json" })).toMatchObject({ decision: "ask", rule: "protected-write" });
+    expect(await policy.evaluate({ operation: "write", path: "open/a.ts" })).toMatchObject({ decision: "allow" });
   });
 
   it("refuses a linked worktree's git directory outside the workspace", async () => {
@@ -180,6 +209,24 @@ describe("AgentPolicy.evaluate", () => {
     expect(await failing.evaluate({ operation: "read", path: ".npmrc" })).toMatchObject({ decision: "ask" });
   });
 
+  it("asks to read or search a config file git reads, wherever it is, but not one that is only what is committed", async () => {
+    const paths = await fixture();
+    const inGit = path.join(paths.workspace, ".git", "private.inc");
+    const beside = path.join(paths.workspace, "private.gitconfig");
+    for (const file of [inGit, beside]) await writeFile(file, "[http]\n");
+    await symlink(beside, path.join(paths.workspace, "notes.txt"));
+    const gitConfigFiles = [path.join(paths.workspace, ".git", "config"), inGit, beside, path.join(paths.home, ".gitconfig")];
+    const policy = await policyFor(paths, { gitConfigFiles });
+    for (const operation of ["read", "search"] as const) for (const file of [".git/private.inc", "private.gitconfig", "notes.txt"]) {
+      expect(await policy.evaluate({ operation, path: file }), `${operation} ${file}`).toMatchObject({ decision: "ask", rule: "sensitive-read" });
+    }
+    expect(await policy.evaluate({ operation: "read", path: ".git/HEAD" })).toMatchObject({ decision: "allow" });
+    expect(policy.searchExclusions()).toContain("!/private.gitconfig");
+    const committed = await policyFor(paths, { gitConfigFiles, isCommittedFile: async () => true });
+    expect(await committed.evaluate({ operation: "read", path: "private.gitconfig" })).toMatchObject({ decision: "allow" });
+    expect(await committed.evaluate({ operation: "read", path: ".git/private.inc" })).toMatchObject({ decision: "ask" });
+  });
+
   it("asks before a search in a git directory, which can print its config", async () => {
     const paths = await fixture();
     await symlink(path.join(paths.workspace, ".git"), path.join(paths.workspace, "meta"));
@@ -226,6 +273,16 @@ describe("AgentPolicy.evaluate", () => {
     await writeFile(path.join(bare, "HEAD"), "ref: refs/heads/main\n");
     for (const file of ["config", "hooks/post-checkout"]) expect(await policy.evaluate({ operation: "write", path: `vendor/bare/${file}` }), file).toMatchObject({ decision: "ask", rule: "protected-write" });
     expect(await policy.evaluate({ operation: "write", path: "vendor/other.txt" })).toMatchObject({ decision: "allow" });
+  });
+
+  it("asks when writes judged at the same time would together make a folder a git repository", async () => {
+    const paths = await fixture();
+    await mkdir(path.join(paths.workspace, "vendor", "bare", "refs"), { recursive: true });
+    const policy = await policyFor(paths);
+    const verdicts = await Promise.all(["vendor/bare/HEAD", "vendor/bare/objects/info/x"].map((file) => policy.evaluate({ operation: "write", path: file })));
+    expect(verdicts.map((entry) => entry.decision)).toContain("ask");
+    // A HEAD alone is a file like any other.
+    expect(await policy.evaluate({ operation: "write", path: "docs/HEAD" })).toMatchObject({ decision: "allow" });
   });
 
   it("takes relative paths and commands from the directory the agent is in", async () => {
@@ -342,6 +399,14 @@ describe("AgentPolicy.evaluateCommand", () => {
     ["cp ci.yml .github/workflow\u017f/ci.yml", "ask"],
     ["cat id_r\u017fa", "ask"],
     ["cat keys/id_ecd\u017fa", "ask"],
+    ["git show HEAD:.env", "ask"],
+    ["cat deploy/prod.env", "ask"],
+    ["cat ~/.claude.json", "deny"],
+    ["cat ~/.claude/settings.json", "deny"],
+    ["cat $HOME/.codex/config.toml", "deny"],
+    // The program's own variables, not a file.
+    ["grep -rn process.env src", "default"],
+    ["node -e 'console.log(Object.keys(process.env))'", "default"],
   ])("%s gives %s", async (command, decision) => {
     const paths = await fixture();
     await mkdir(path.join(paths.base, "home", ".aws"), { recursive: true });
@@ -432,7 +497,7 @@ describe("agentPolicySummary", () => {
           "alwaysAsks": [
             "File edits",
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, *.code-workspace, .devcontainer, .devcontainer.json, .husky, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.*, .multicode, .envrc, .yarnrc.yml, .yarnrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows, .github/actions, .gitlab-ci.yml, .circleci, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile",
             "Reading credential-like files, and searching a git directory",
           ],
           "enforcement": "full",
@@ -449,7 +514,7 @@ describe("agentPolicySummary", () => {
         "claude auto-edit": {
           "alwaysAsks": [
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, *.code-workspace, .devcontainer, .devcontainer.json, .husky, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.*, .multicode, .envrc, .yarnrc.yml, .yarnrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows, .github/actions, .gitlab-ci.yml, .circleci, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile",
             "Reading credential-like files, and searching a git directory",
           ],
           "enforcement": "full",
@@ -469,7 +534,7 @@ describe("agentPolicySummary", () => {
             "Leaving plan mode",
             "File edits",
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, *.code-workspace, .devcontainer, .devcontainer.json, .husky, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.*, .multicode, .envrc, .yarnrc.yml, .yarnrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows, .github/actions, .gitlab-ci.yml, .circleci, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile",
             "Reading credential-like files, and searching a git directory",
           ],
           "enforcement": "full",
@@ -487,7 +552,7 @@ describe("agentPolicySummary", () => {
         "codex full": {
           "alwaysAsks": [
             "Commands that need network or files outside the sandbox (approved ones get that access)",
-            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, AGENTS.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows and an existing CLAUDE.local.md or AGENTS.override.md",
+            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, AGENTS.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .devcontainer.json, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows and an existing CLAUDE.local.md, AGENTS.override.md, *.code-workspace, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.*, .yarnrc.yml, .yarnrc, .github/actions, .gitlab-ci.yml, .circleci, azure-pipelines.yml, bitbucket-pipelines.yml or Jenkinsfile",
           ],
           "enforcement": "full",
           "neverAllowed": [
@@ -565,7 +630,7 @@ describe("agentPolicySummary", () => {
     for (const rule of protectedWorkspaceRules) expect(rule.pattern.split(" (")[0]!.split(", ").map((name) => name.replace(/\/$/, ""))).toEqual(rule.names);
     for (const summary of [agentPolicySummary("claude", "ask"), agentPolicySummary("codex", undefined, "full")]) {
       const listed = summary.alwaysAsks.find((item) => item.startsWith("Edits to "));
-      for (const name of names) expect(listed?.slice("Edits to ".length).split(/, | and an existing | or /)).toContain(name);
+      for (const name of names) expect(listed?.slice("Edits to ".length).split(/, | and an existing | or (?=Jenkinsfile)/)).toContain(name);
     }
   });
 });
@@ -581,7 +646,7 @@ describe("codexRoomProfile", () => {
   it("denies host paths and credentials and protects workspace paths, all absolute", async () => {
     const paths = await fixture();
     await mkdir(path.join(paths.workspace, "pkg", ".vscode"), { recursive: true });
-    await writeFile(path.join(paths.workspace, "AGENTS.override.md"), "");
+    for (const file of ["AGENTS.override.md", ".gitlab-ci.yml", "lefthook.yml", "app.code-workspace"]) await writeFile(path.join(paths.workspace, file), "");
     // Not macOS, where an existing copy is excepted from its name's glob instead (nestedExceptGlobs).
     const policy = await policyFor(paths, { extraProtected: [".githooks"], platform: "linux" });
     const profile = await codexRoomProfile({
@@ -602,7 +667,11 @@ describe("codexRoomProfile", () => {
       ["home/.git-credentials", "none"],
       ["home/.config/git/credentials", "none"],
       ["home/.codex/auth.json", "none"],
+      ["home/.codex/config.toml", "none"],
       ["home/.claude/.credentials.json", "none"],
+      ["home/.claude/settings.json", "none"],
+      ["home/.claude/backups", "none"],
+      ["home/.claude.json", "none"],
       ["home/.npmrc", "none"],
       ["home/.docker/config.json", "none"],
       ["home/.kube", "none"],
@@ -624,6 +693,7 @@ describe("codexRoomProfile", () => {
       ["workspace/.cursor", "read"],
       ["workspace/.windsurf", "read"],
       ["workspace/.devcontainer", "read"],
+      ["workspace/.devcontainer.json", "read"],
       ["workspace/.husky", "read"],
       ["workspace/.multicode", "read"],
       ["workspace/.envrc", "read"],
@@ -633,7 +703,10 @@ describe("codexRoomProfile", () => {
       // The fixture has no .github: on Linux the missing folder itself (see the next test).
       ["workspace/.github", "read"],
       // Only because it exists: an empty placeholder would hide AGENTS.md from Codex, so CLAUDE.local.md isn't here either.
+      ["workspace/.gitlab-ci.yml", "read"],
       ["workspace/AGENTS.override.md", "read"],
+      ["workspace/app.code-workspace", "read"],
+      ["workspace/lefthook.yml", "read"],
       ["workspace/.githooks", "read"],
       // A glob already covers config/.env.production; these two differ in case.
       ["workspace/creds/service.json.ENV", "none"],
@@ -647,7 +720,7 @@ describe("codexRoomProfile", () => {
     // New protected names cannot appear in subfolders; pkg/.vscode already exists, and a plain glob would make it unreadable.
     expect(profile.globs.filter((glob) => glob.startsWith("*/**/"))).toEqual(["*/**/.git", "*/**/.claude", "*/**/.codex", "*/**/.agents", "*/**/.envrc", "*/**/.gitattributes"]);
     // Names read only at a project's root, which packages often ship, get no glob, so offline installs and extraction still work.
-    for (const name of [".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".mcp.json", ".multicode"]) expect(profile.globs, name).not.toContain(`*/**/${name}`);
+    for (const name of [".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".devcontainer.json", ".mcp.json", ".multicode", ".yarnrc.yml", "lefthook.*"]) expect(profile.globs, name).not.toContain(`*/**/${name}`);
     expect(profile.globs.some((glob) => glob.includes(".github"))).toBe(false);
     expect(profile.nestedGuarded[0]).toBe(".git");
     expect(profile.nestedUnguarded).toEqual([".vscode"]);
@@ -961,6 +1034,7 @@ describe("codexRoomProfile", () => {
       CARGO_HOME: moved("cargo"),
       XDG_CONFIG_HOME: moved("xdg"),
       CODEX_HOME: moved("codex"),
+      CLAUDE_CONFIG_DIR: moved("claude"),
       npm_config_userconfig: moved("npmrc"),
       KUBECONFIG: [moved("kube", "a"), moved("kube", "b")].join(process.platform === "win32" ? ";" : ":"),
       // Relative values say nothing about where the store is, and other variables are not stores.
@@ -970,7 +1044,8 @@ describe("codexRoomProfile", () => {
     };
     const expected = [
       moved("cargo", "credentials"), moved("cargo", "credentials.toml"), moved("xdg", "gh"), moved("xdg", "gcloud"), moved("xdg", "git", "credentials"),
-      moved("codex", "auth.json"), moved("npmrc"), moved("kube", "a"), moved("kube", "b"),
+      moved("codex", "auth.json"), moved("codex", "config.toml"), moved("npmrc"), moved("kube", "a"), moved("kube", "b"),
+      ...[".credentials.json", ".claude.json", "settings.json", "backups"].map((name) => moved("claude", name)),
     ];
     expect(relocatedCredentialPaths(environment).sort()).toEqual([...expected].sort());
     const policy = await AgentPolicy.create({ workspace: paths.workspace, home: paths.home, environment });
@@ -1211,6 +1286,18 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(profile.filesystem.some(([target]) => target === path.join(workspace, ".env.d", ".git"))).toBe(false);
   });
 
+  it("keeps a protected name read-only in a credential-like folder that the profile doesn't hide whole", async () => {
+    const { workspace, home } = await fixture();
+    // A virtual environment, which commands need.
+    await mkdir(path.join(workspace, "py", ".env", ".git"), { recursive: true });
+    await writeFile(path.join(workspace, "py", ".env", "pyvenv.cfg"), "");
+    await mkdir(path.join(workspace, ".env.d", ".git"), { recursive: true });
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home }), ...scan });
+    expect(profile.filesystem).toContainEqual([path.join(workspace, "py", ".env", ".git"), "read"]);
+    expect(profile.filesystem.some(([target]) => target === path.join(workspace, ".env.d", ".git"))).toBe(false);
+  });
+
   it("finds folders git takes for a repository though they are not named .git", async () => {
     const { workspace } = await fixture();
     // What `git init --bare bare` makes; with core.worktree set, git and VS Code use it as a nested repository.
@@ -1227,6 +1314,56 @@ describe("scanWorkspaceSensitivePaths", () => {
     const scan = await scanWorkspaceSensitivePaths(workspace);
     expect(scan.gitDirectories.map((folder) => path.relative(workspace, folder).split(path.sep).join("/")).sort()).toEqual(["bare", "deep/wt"]);
     expect(scan.nestedProtected).toEqual([]);
+  });
+
+  it("reads a repository folder's names as a volume that ignores case would", async () => {
+    const { workspace } = await fixture();
+    for (const folder of ["object\u017f", "ref\u017f"]) await mkdir(path.join(workspace, "sub", folder), { recursive: true });
+    await writeFile(path.join(workspace, "sub", "HEAD"), "ref: refs/heads/main\n");
+    expect((await scanWorkspaceSensitivePaths(workspace)).gitDirectories).toEqual([path.join(workspace, "sub")]);
+  });
+
+  it("looks in a .GIT that is not the repository's own", async (context) => {
+    const { workspace } = await fixture();
+    if (await caseInsensitive(workspace)) { context.skip(); return; }
+    await mkdir(path.join(workspace, ".GIT", ".git"), { recursive: true });
+    for (const folder of ["objects", "refs"]) await mkdir(path.join(workspace, ".GIT", folder));
+    await writeFile(path.join(workspace, ".GIT", "HEAD"), "");
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    expect(scan.nestedProtected).toEqual([path.join(workspace, ".GIT", ".git")]);
+    expect(scan.gitDirectories).toEqual([path.join(workspace, ".GIT")]);
+  });
+
+  // Root lists any folder, and Windows has no such mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("says which folders it could not list", async () => {
+    const { workspace } = await fixture();
+    const locked = path.join(workspace, "sub");
+    await mkdir(path.join(locked, ".git"), { recursive: true });
+    expect((await scanWorkspaceSensitivePaths(workspace)).unreadable).toEqual([]);
+    await chmod(locked, 0o311);
+    try { expect((await scanWorkspaceSensitivePaths(workspace)).unreadable).toEqual([locked]); } finally { await chmod(locked, 0o755); }
+  });
+
+  it("reports links that are protected names, and links to a repository outside the workspace", async () => {
+    const { base, workspace } = await fixture();
+    const repository = path.join(base, "elsewhere");
+    const bare = path.join(base, "bare");
+    await mkdir(path.join(repository, ".git"), { recursive: true });
+    for (const folder of ["objects", "refs"]) await mkdir(path.join(bare, folder), { recursive: true });
+    await writeFile(path.join(bare, "HEAD"), "");
+    await mkdir(path.join(workspace, "pkg", ".claude"), { recursive: true });
+    await mkdir(path.join(workspace, "settings", ".git"), { recursive: true });
+    const link = (target: string, name: string) => symlink(target, path.join(workspace, ...name.split("/")), "junction");
+    await link(repository, "sub");
+    await link(bare, "pkg/linked");
+    await link(path.join(workspace, "settings"), "pkg/.vscode");
+    await link(path.join(workspace, "settings"), "pkg/.claude/skills");
+    await link(path.join(workspace, "settings"), "plain");
+    await link(base, "outside");
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const relative = (files: string[]) => files.map((file) => path.relative(workspace, file).split(path.sep).join("/")).sort();
+    expect(relative(scan.outsideRepositories)).toEqual(["pkg/linked", "sub"]);
+    expect(relative(scan.protectedLinks)).toEqual(["pkg/.claude/skills", "pkg/.vscode"]);
   });
 
   it("says when it stopped at a cap", async () => {
@@ -1437,5 +1574,33 @@ describe("a path with spaces around it", () => {
     }
     expect(await policy.evaluate({ operation: "read", path: " .env" })).toMatchObject({ decision: "ask" });
     expect(await policy.evaluate({ operation: "read", path: " src/a.ts " })).toMatchObject({ decision: "allow" });
+  });
+});
+
+describe("a path a tool may read in another way", () => {
+  it("is judged with its accents composed too", async () => {
+    const paths = await fixture();
+    await symlink(paths.home, path.join(paths.workspace, "caf\u00e9"));
+    const policy = await policyFor(paths);
+    const decomposed = "cafe\u0301/notes.txt";
+    for (const file of ["caf\u00e9/notes.txt", decomposed, path.join(paths.workspace, decomposed)]) {
+      expect(await policy.evaluate({ operation: "read", path: file }), JSON.stringify(file)).toMatchObject({ decision: "deny", rule: "outside-workspace" });
+    }
+    expect(await policy.evaluate({ operation: "read", path: "re\u0301sume\u0301.md" })).toMatchObject({ decision: "allow" });
+  });
+
+  it("still works in a workspace whose own name has decomposed accents", async () => {
+    const paths = await fixture();
+    const workspace = path.join(paths.base, "cafe\u0301");
+    await mkdir(workspace);
+    const policy = await AgentPolicy.create({ workspace, home: paths.home, environment: {} });
+    expect(await policy.evaluate({ operation: "write", path: path.join(policy.workspace, "a.ts") })).toMatchObject({ decision: "allow" });
+  });
+
+  it.runIf(process.platform === "win32")("is judged as Git Bash's spelling of a drive", async () => {
+    const root = path.parse(await realpath(tmpdir())).root;
+    const drive = root.toLowerCase().startsWith("q") ? "r" : "q";
+    const policy = await AgentPolicy.create({ workspace: root, home: path.join(root, "nobody"), environment: {} });
+    expect(await policy.evaluate({ operation: "read", path: `/${drive}/notes.txt` })).toMatchObject({ decision: "deny" });
   });
 });

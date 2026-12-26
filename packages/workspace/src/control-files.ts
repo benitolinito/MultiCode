@@ -24,6 +24,29 @@ async function toplevel(root: string): Promise<string> {
   return realpath((await gitRaw(root, ["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, ""));
 }
 
+/** The files that git's config is read from, those it includes and are missing too, and the folders `core.hooksPath` names, as absolute paths. */
+async function configPaths(top: string): Promise<{ files: string[]; hooks: string[] }> {
+  const output = await gitRaw(top, ["config", "--list", "--show-origin", "--includes", "-z"]);
+  const fields = output.split("\0");
+  const files = new Set<string>();
+  const hooks = new Set<string>();
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const origin = fields[index] as string;
+    const entry = fields[index + 1] as string;
+    if (!origin.startsWith("file:")) continue;
+    const originPath = path.resolve(top, origin.slice("file:".length));
+    files.add(originPath);
+    const newline = entry.indexOf("\n");
+    if (newline < 0) continue;
+    const key = entry.slice(0, newline).toLowerCase();
+    const value = entry.slice(newline + 1);
+    if (!value) continue;
+    if (key === "include.path" || (key.startsWith("includeif.") && key.endsWith(".path"))) files.add(expandHome(value, path.dirname(originPath)));
+    else if (key === "core.hookspath") hooks.add(expandHome(value, top));
+  }
+  return { files: [...files], hooks: [...hooks] };
+}
+
 /**
  * Workspace files that git's config pulls in, the host's own global and system
  * config as well as the repository's (a dotfiles repository, or a global
@@ -39,28 +62,14 @@ async function toplevel(root: string): Promise<string> {
  */
 export async function repositoryControlFiles(root: string): Promise<string[]> {
   const top = await toplevel(root);
-  const output = await gitRaw(top, ["config", "--list", "--show-origin", "--includes", "-z"]);
-  const fields = output.split("\0");
-  const found = new Set<string>();
-  const consider = (target: string) => {
-    const relative = within(top, target);
-    if (relative && relative !== ".git" && !relative.startsWith(".git/")) found.add(relative);
-  };
-  for (let index = 0; index + 1 < fields.length; index += 2) {
-    const origin = fields[index] as string;
-    const entry = fields[index + 1] as string;
-    if (!origin.startsWith("file:")) continue;
-    const originPath = path.resolve(top, origin.slice("file:".length));
-    consider(originPath);
-    const newline = entry.indexOf("\n");
-    if (newline < 0) continue;
-    const key = entry.slice(0, newline).toLowerCase();
-    const value = entry.slice(newline + 1);
-    if (!value) continue;
-    if (key === "include.path" || (key.startsWith("includeif.") && key.endsWith(".path"))) consider(expandHome(value, path.dirname(originPath)));
-    else if (key === "core.hookspath") consider(expandHome(value, top));
-  }
-  return [...found].sort();
+  const { files, hooks } = await configPaths(top);
+  const found = [...files, ...hooks].flatMap((target) => within(top, target) ?? []).filter((relative) => relative !== ".git" && !relative.startsWith(".git/"));
+  return [...new Set(found)].sort();
+}
+
+/** The absolute paths of the config files git reads for the repository, wherever they are: each can hold a token, as `.git/config` can. */
+export async function repositoryConfigFiles(root: string): Promise<string[]> {
+  return (await configPaths(await toplevel(root))).files.sort();
 }
 
 /**
