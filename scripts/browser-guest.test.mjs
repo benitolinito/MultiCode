@@ -133,6 +133,13 @@ it.each([
   expect(answer(text).innerHTML).toBe(html);
 });
 
+it("shows an answer with thousands of marks inside marks, as typed past a few levels", () => {
+  const text = `a${"*".repeat(4_095)}`;
+  const shown = answer(text);
+  expect(shown.querySelectorAll("strong").length).toBeLessThanOrEqual(16);
+  expect(shown.textContent).toMatch(/^a\*{3000,}$/);
+});
+
 it("links only to web addresses, and never reads an answer as HTML", () => {
   const shown = answer([
     "<img src=x onerror=alert(1)> <script>alert(1)</script> [<b>bold</b>](https://a.example/x_(y)?q=1)",

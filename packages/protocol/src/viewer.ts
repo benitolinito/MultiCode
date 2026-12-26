@@ -30,7 +30,8 @@ export class ViewerFeed {
   // One network's readers can't use up the room's whole allowance and leave everyone else's page stale. A page reads every
   // 1.2 s at most, so a class or a meeting of about 57 behind one address still sees everything as it happens.
   private readonly networkReads = new KeyedBuckets({ capacity: 96, refillPerSecond: 48 });
-  private readonly reads = new TokenBucket({ capacity: 144, refillPerSecond: 72 });
+  // For what the room sends to all of them, several networks' worth.
+  private readonly reads = new TokenBucket({ capacity: 384, refillPerSecond: 192 });
   private readonly writes = new TokenBucket({ capacity: 10, refillPerSecond: 5 });
 
   clear(): void { this.current = this.revoked = undefined; }
@@ -58,9 +59,10 @@ export class ViewerFeed {
     if (this.revoked && this.revoked.until <= now) this.revoked = undefined;
     if (this.revoked?.id === id) return { status: 410 };
     if (!this.current || this.current.id !== id) return { status: 404 };
-    if (!this.networkReads.take(network).allowed || !this.reads.take().allowed) return { status: 429 };
+    if (!this.networkReads.take(network).allowed) return { status: 429 };
     // The first 12 bytes are a fresh nonce on every publication.
     if (after === this.current.data.slice(0, 16)) return { status: 204 };
+    if (!this.reads.take().allowed) return { status: 429 };
     return { status: 200, body: this.current.data };
   }
 }

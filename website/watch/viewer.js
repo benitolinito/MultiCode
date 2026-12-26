@@ -97,7 +97,9 @@
     return node;
   }
 
-  function write(node, text) {
+  /** Past `depth` levels, marks inside marks stay as typed: an answer could nest thousands. */
+  function write(node, text, depth = 16) {
+    if (!depth) { node.append(text); return node; }
     const next = new RegExp(marks);
     let last = 0;
     for (let match; (match = next.exec(text));) {
@@ -112,9 +114,9 @@
       if (escaped) made = escaped;
       else if (code !== undefined) made = element("code", code.replace(/\n/g, " ").replace(/^ (.*[^ ].*) $/, "$1"));
       else if (label !== undefined) made = link(quoted ?? plain, label.replace(/\\(.)/g, "$1").replace(/[`*]/g, "") || quoted || plain || whole);
-      else if (strong) made = write(element("strong", ""), strong);
-      else if (emphasis) made = write(element("em", ""), emphasis);
-      else if (struck) made = write(element("s", ""), struck);
+      else if (strong) made = write(element("strong", ""), strong, depth - 1);
+      else if (emphasis) made = write(element("em", ""), emphasis, depth - 1);
+      else if (struck) made = write(element("s", ""), struck, depth - 1);
       else {
         // The full stop or bracket after an address belongs to the sentence.
         const url = address ?? bare.replace(bare.includes("(") ? /[.,;:!?'*_\]]+$/ : /[.,;:!?'*_\])]+$/, "");
