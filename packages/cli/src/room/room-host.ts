@@ -56,6 +56,7 @@ import {
   type WorkspaceCheckpointDescriptor,
   type WorkspaceDiff,
 } from "@multicode/protocol";
+import { relayDefaults } from "@multicode/protocol/limits";
 import { workspaceCheckpointDescriptor } from "./mirror-publisher.js";
 import type { TransferClientMessage } from "./transfer-sender.js";
 import { CheckpointSender } from "./checkpoint-sender.js";
@@ -115,6 +116,7 @@ export interface RoomHostOptions {
   transport: RoomTransport;
   /** Whether a connection can only be the window the host hosts from; `grantOwnWindow` says so for any other. */
   isOwnWindow?: (conn: number) => boolean;
+  /** People who can be here at once, besides the host and their own window. */
   maxParticipants?: number;
   handshakeTimeoutMs?: number;
   /** Prompts each person may run; the host and reviewers are exempt. */
@@ -234,6 +236,9 @@ export const defaultQueueLimits: Readonly<QueueLimits> = Object.freeze({ perPart
 /** People whose prompter role the host took away, by participant ID; one is enough to keep newcomers from prompting. */
 const maxDemoted = 512;
 
+/** One fewer than the transports carry, so that someone can still reach a full room to be given another's place (see `takePlace`). */
+const defaultMaxParticipants = relayDefaults.maxParticipantsPerRoom - 1;
+
 /** Prompt IDs a host remembers while it runs, and how many of them it saves. */
 const maxSeenPromptIds = 10_000;
 const maxSavedPromptIds = 1_000;
@@ -349,6 +354,8 @@ export class RoomHost {
   private readonly newcomerRates: RateWindows = new Map();
   /** When the host was last told about frames that can't be read. */
   private unreadableWarnedAt = 0;
+  /** When the host was last told the room is full. */
+  private fullWarnedAt = 0;
 
   constructor(private readonly options: RoomHostOptions) {
     this.checkpointSender = new CheckpointSender({ transport: options.transport, send: (conn, message) => this.sendTo(conn, message) });
@@ -360,7 +367,7 @@ export class RoomHost {
     const restore = options.restore;
     this.epoch = restore?.epoch ?? randomBytes(12).toString("base64url");
     this.transcript = restore ? RoomTranscript.restore(restore.transcript, options.transcriptBytes) : new RoomTranscript(options.transcriptBytes);
-    this.maxParticipants = Math.max(1, options.maxParticipants ?? 32);
+    this.maxParticipants = Math.max(1, options.maxParticipants ?? defaultMaxParticipants);
     this.usage = new RoomUsage(options.promptLimit, restore, options.spendLimitUsd);
     this.returning = new ReturningParticipants(restore?.returning, { connected: (id) => this.findParticipant(id) !== undefined, prompted: (id) => this.usage.promptsRun(id) > 0 });
     this.demoted = new Set(restore?.demoted);
@@ -1019,14 +1026,15 @@ export class RoomHost {
         this.broadcast({ type: "participant.left", participantId: remembered.id, name: previous.participant.name });
       }
     }
-    if (this.participants().length >= this.maxParticipants) {
+    const ownWindow = this.options.isOwnWindow?.(conn) === true || (rejoinKey !== undefined && rejoinKey === this.ownWindowKey);
+    if (!ownWindow && !this.takePlace(rejoinKey)) {
+      this.warnFull(hello.name);
       // `code` is additive: clients that predate it read only `fatal`.
       this.options.transport.send(conn, channel.seal({ type: "room.error", message: `Room participant limit of ${this.maxParticipants} reached`, fatal: true, code: closeCode.full }));
       this.connections.delete(conn);
       this.options.transport.kick(conn, "Room participant limit reached", "removed"); // FROZEN: matched by deployed clients
       return;
     }
-    const ownWindow = this.options.isOwnWindow?.(conn) === true || (rejoinKey !== undefined && rejoinKey === this.ownWindowKey);
     if (ownWindow && rejoinKey) this.ownWindowKey = rejoinKey;
     const { capabilities: admitted, ...roles } = admissionRoles(remembered, hello.requestedRole, accepted.reviewer === "verified", this.newcomersView());
     const capabilities = ownWindow ? [...new Set([...admitted, "prompter" as const, "reviewer" as const])] : admitted;
@@ -1329,6 +1337,30 @@ export class RoomHost {
       if (connection.stage === "admitted" && connection.participant.id === participantId) return { conn, participant: connection.participant, connection };
     }
     return undefined;
+  }
+
+  /**
+   * Whether someone who arrives gets a place in the room. Anyone with the invite can join as many people, so in a full
+   * room the least known of those here makes room for someone the room knows better.
+   */
+  private takePlace(rejoinKey: string | undefined): boolean {
+    const here = [...this.connections].flatMap(([conn, connection]) => connection.stage === "admitted" && !connection.participant.hostWindow ? [{ conn, connection, standing: this.returning.standingOf(connection.rejoinKey) }] : []);
+    if (here.length < this.maxParticipants) return true;
+    const last = here.reduce((least, other) => other.standing >= least.standing ? other : least);
+    if (last.standing <= this.returning.standingOf(rejoinKey)) return false;
+    const { name } = last.connection.participant;
+    this.sendTo(last.conn, { type: "room.error", message: "The room is full, and someone it knew before you came back.", fatal: true, code: closeCode.full });
+    this.disconnected(last.conn);
+    this.options.transport.kick(last.conn, "Room participant limit reached", "removed"); // FROZEN: matched by deployed clients
+    this.warnFull(name);
+    return true;
+  }
+
+  private warnFull(name: string): void {
+    const now = Date.now();
+    if (now - this.fullWarnedAt < droppedNoticeMs) return;
+    this.fullWarnedAt = now;
+    this.options.onWarning?.(`The room is full (${this.maxParticipants} people), so ${name} has no place in it. People you gave a role, and those who were here first, keep theirs. If you don't know the others, /participants lists them.`);
   }
 
   private noteArrival(participantId: string): void {

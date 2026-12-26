@@ -1696,6 +1696,37 @@ describe("RoomHost over the relay", () => {
     expect((await back.next("room.error")).message).toBe("Selected model is not available in this room");
   });
 
+  it("keeps a place in a full room for people it knows, and for the host's own window", async () => {
+    const onWarning = vi.fn();
+    const own = newRejoinIdentity();
+    const { room, join, relayUrl, code, key } = await setUp({ maxParticipants: 3, onWarning });
+    room.grantOwnWindow(rejoinPublicKey(own));
+    const [ada, lin, late] = [newRejoinIdentity(), newRejoinIdentity(), newRejoinIdentity()];
+    const names = () => room.participants().map(({ name }) => name).sort();
+    const leave = async (client: Client, name: string) => { client.socket.terminate(); await vi.waitFor(() => expect(names()).not.toContain(name)); };
+    const first = await join("Grace", undefined, undefined, { rejoin: ada }), second = await join("Lin", undefined, undefined, { rejoin: lin });
+    await leave(first, "Grace");
+    await leave(second, "Lin");
+
+    const crowd = [await join("Mal 0"), await join("Mal 1", undefined, undefined, { rejoin: late }), await join("Mal 2")];
+    const refused = await Client.connect(roomJoinUrl(relayUrl, code), key, "Mal 3");
+    expect(await refused.next("room.error")).toMatchObject({ fatal: true, code: closeCode.full });
+    expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^The room is full \(3 people\), so Mal 3 has no place/));
+
+    // Each person it knew before gets in, and whoever it knows least makes room.
+    await join("Grace", undefined, undefined, { rejoin: ada });
+    expect(await crowd[2]!.next("room.error")).toMatchObject({ fatal: true, code: closeCode.full });
+    await join("Lin", undefined, undefined, { rejoin: lin });
+    await crowd[1]!.next("room.error");
+    await vi.waitFor(() => expect(names()).toEqual(["Grace", "Lin", "Mal 0"]));
+    // The host's window has a place of its own.
+    await join("Ada", undefined, undefined, { rejoin: own });
+    expect(names()).toEqual(["Ada", "Grace", "Lin", "Mal 0"]);
+    // Whoever made room can't take it back from someone known for longer.
+    const back = await Client.connect(roomJoinUrl(relayUrl, code), key, "Mal 1", undefined, undefined, { rejoin: late });
+    expect(await back.next("room.error")).toMatchObject({ code: closeCode.full });
+  });
+
   it("warns once about frames it can't read, and has a connection that only sends them start over", async () => {
     const onWarning = vi.fn();
     const { room, join } = await setUp({ onWarning });
