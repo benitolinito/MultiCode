@@ -98,12 +98,12 @@ describe("HostControlClient", () => {
       return { updated: true };
     });
     const client = new HostControlClient(at);
-    await expect(client.setRole("ada", "prompter", true)).resolves.toEqual({ participant: participant("bob", "ada", ["viewer", "prompter"]) });
+    await expect(client.setRole("bob", "prompter", true)).resolves.toEqual({ participant: participant("bob", "ada", ["viewer", "prompter"]) });
     expect(commands.at(-1)).toEqual({ type: "capabilities", participantId: "bob", capabilities: ["viewer", "prompter"] });
     // An exact id wins over another participant's name.
     await client.setRole("bob", "prompter", false);
     expect(commands.at(-1)).toEqual({ type: "capabilities", participantId: "bob", capabilities: ["viewer"] });
-    await expect(client.setRole("cy", "reviewer", true)).rejects.toThrow("Several participants are named cy; use the id from /participants");
+    await expect(client.setRole("cy", "reviewer", true)).rejects.toThrow("say who you mean by id");
     await expect(client.setRole("p3", "reviewer", true)).resolves.toMatchObject({ participant: { id: "p3", capabilities: ["viewer", "reviewer"] } });
     await expect(client.setRole("nobody", "viewer", true)).rejects.toThrow("Participant not found");
   });

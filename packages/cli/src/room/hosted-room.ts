@@ -417,8 +417,8 @@ export class HostedRoom implements HostEngine {
   execute(command: HostCommand): ReturnType<typeof executeHostCommand> { return executeHostCommand(this, command); }
 
   status(): HostStatus {
-    const { relay } = this;
-    return { roomId: this.roomId, mode: relay ? "remote" : "local", workspacePath: this.workspacePath, participants: this.room.participants(), ...(relay ? { relayConnected: relay.connected } : {}), sessionGrants: this.grants.list() };
+    const { relay } = this, away = this.room.awayParticipants();
+    return { roomId: this.roomId, mode: relay ? "remote" : "local", workspacePath: this.workspacePath, participants: this.room.participants(), ...(away.length ? { away } : {}), ...(relay ? { relayConnected: relay.connected } : {}), sessionGrants: this.grants.list() };
   }
 
   async interrupt(): Promise<void> { this.room.noteHostInterrupt(); await this.adapter.interrupt(); }

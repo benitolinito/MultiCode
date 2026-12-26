@@ -144,7 +144,7 @@ describe("host commands", () => {
   it("types each command's result", () => {
     expectTypeOf<HostCommandType>().toEqualTypeOf<HostCommand["type"]>();
     expectTypeOf<HostCommandResult<"status">>().toEqualTypeOf<HostStatus>();
-    expectTypeOf<HostCommandResult<"role">>().toEqualTypeOf<{ participant: RoomParticipant; warning?: string }>();
+    expectTypeOf<HostCommandResult<"role">>().toEqualTypeOf<{ participant: Pick<RoomParticipant, "id" | "name" | "capabilities">; warning?: string }>();
     expectTypeOf<HostCommandResult<"usage">>().toEqualTypeOf<UsageReport>();
     expectTypeOf<HostCommandResult<"limit">>().toEqualTypeOf<UsageReport>();
     expectTypeOf<HostCommandResult<"pr">>().toEqualTypeOf<PullRequestResult>();
@@ -160,17 +160,28 @@ describe("roleChange", () => {
   const anaToo = { id: "p2", name: "Ana", capabilities: ["viewer", "prompter"] } as RoomParticipant;
   const bo = { id: "p3", name: "Bo", capabilities: ["viewer", "reviewer"] } as RoomParticipant;
 
-  it("grants or revokes one capability of the participant named by id, then by exact name", () => {
-    expect(roleChange([ana, bo], { participant: "Ana", capability: "reviewer", grant: true })).toEqual({ ...ana, capabilities: ["viewer", "reviewer"] });
+  it("grants or revokes one capability of the person named by id or the start of one", () => {
+    expect(roleChange([ana, bo], { participant: "p1", capability: "reviewer", grant: true })).toEqual({ ...ana, capabilities: ["viewer", "reviewer"] });
     expect(roleChange([ana, bo], { participant: "p3", capability: "reviewer", grant: false })).toEqual({ ...bo, capabilities: ["viewer"] });
+    const long = { ...ana, id: "0123abcd-4567" }, other = { ...bo, id: "0123abff-4567" };
+    expect(roleChange([long, other], { participant: "0123ABCD", capability: "prompter", grant: true }).id).toBe(long.id);
+    expect(() => roleChange([long, other], { participant: "0123ab", capability: "prompter", grant: true })).toThrow("Participant not found");
     // An id wins even where a name is shared.
     expect(roleChange([ana, anaToo], { participant: "p2", capability: "prompter", grant: false }).id).toBe("p2");
   });
 
+  it("gives nobody a role by name, which anyone can choose, and says which ids use it", () => {
+    const long = { ...ana, id: "0123abcd-4567" };
+    expect(() => roleChange([long, bo], { participant: "Ana", capability: "reviewer", grant: true })).toThrow(/by id\. The one the room knows is:\n {2}0123abcd {2}Ana {2}\[viewer\]\nThen: grant 0123abcd reviewer$/);
+    // Someone who calls themselves by an absent person's id gets nothing by it either.
+    expect(() => roleChange([{ ...bo, name: "89abcdef-0000" }], { participant: "89abcdef-0000", capability: "reviewer", grant: true })).toThrow("by id");
+    expect(roleChange([anaToo, bo], { participant: "Ana", capability: "prompter", grant: false }).id).toBe("p2");
+  });
+
   it("refuses a name that matches nobody or several people", () => {
     expect(() => roleChange([ana], { participant: "Cy", capability: "prompter", grant: true })).toThrow("Participant not found");
-    expect(() => roleChange([ana, anaToo], { participant: "Ana", capability: "prompter", grant: true })).toThrow("Several participants are named Ana");
-    expect(() => roleChange([ana, { ...anaToo, name: "a\u200bna" }], { participant: "Ana", capability: "prompter", grant: true })).toThrow("Several participants are named Ana");
+    expect(() => roleChange([ana, anaToo], { participant: "Ana", capability: "prompter", grant: false })).toThrow("The ones the room knows are");
+    expect(() => roleChange([ana, { ...anaToo, name: "a\u200bna" }], { participant: "Ana", capability: "prompter", grant: false })).toThrow("The ones the room knows are");
   });
 });
 

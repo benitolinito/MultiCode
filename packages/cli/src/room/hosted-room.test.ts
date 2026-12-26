@@ -260,7 +260,7 @@ describe("HostedRoom", () => {
     clients.push(grace);
     grace.start();
     await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
-    await room.execute({ type: "role", participant: "Grace", capability: "reviewer", grant: true });
+    await room.execute({ type: "role", participant: room.room.participants()[0]!.id, capability: "reviewer", grant: true });
     await room.execute({ type: "prompt", text: "first" });
     await room.execute({ type: "prompt", text: "second" });
     await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started")).toBe(true), { timeout: 5_000 });
@@ -292,12 +292,12 @@ describe("HostedRoom", () => {
     grace.start();
     await vi.waitFor(() => expect(welcomed).toBe(true), { timeout: 5_000 });
     expect(said()).toEqual([]);
-    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: false });
+    await room.execute({ type: "role", participant: room.room.participants()[0]!.id, capability: "prompter", grant: false });
     expect(said()).toEqual([true]);
     await room.execute({ type: "allow-newcomers" });
     expect(said()).toEqual([false]);
-    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: true });
-    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: false });
+    await room.execute({ type: "role", participant: room.room.participants()[0]!.id, capability: "prompter", grant: true });
+    await room.execute({ type: "role", participant: room.room.participants()[0]!.id, capability: "prompter", grant: false });
     await room.pause();
     await room.done;
     said();

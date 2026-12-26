@@ -189,7 +189,7 @@ export function stateToHandOver(state: RoomHostSnapshot, limits: TransferOffer["
   const past = <T extends { participantId: string }>(entry: T): T => entry.participantId === "host" ? { ...entry, participantId: "previous-host" } : entry;
   return {
     ...state,
-    returning: state.returning.filter(([, remembered]) => remembered.id !== "host").map(([key, { id, capabilities, byHost }]) => [key, { id, capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host"), ...(byHost ? { byHost } : {}) }]),
+    returning: state.returning.filter(([, remembered]) => remembered.id !== "host").map(([key, { id, name, capabilities, byHost, held }]) => [key, { id, ...(name !== undefined ? { name } : {}), capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host"), ...(byHost ? { byHost } : {}), ...(held ? { held } : {}) }]),
     queue: state.queue.map((prompt) => ({ ...past(prompt), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map(past) } : {}) })),
     promptRecords: state.promptRecords.map(({ byHost: _oldHost, ...record }) => record),
     // What the old host used stays under their name alone: a room may have had several, and an ID can stand for one of them.

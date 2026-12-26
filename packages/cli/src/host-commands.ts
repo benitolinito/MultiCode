@@ -1,4 +1,4 @@
-import { describeSpend, describeUsage, maxPlanFeedbackChars, parseApprovalRequestId, planFeedbackSchema, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, shortParticipantId, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeSpend, describeUsage, maxPlanFeedbackChars, parseApprovalRequestId, planFeedbackSchema, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, shortParticipantId, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type RolePerson, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
 import { joinInstructionText } from "./room-common.js";
@@ -10,7 +10,7 @@ import type { RoomHost } from "./room/room-host.js";
  * session subcommands, VS Code) and the slash commands typed on its stdin.
  */
 export interface HostEngine {
-  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "usageReport" | "setPromptLimit" | "setSpendLimit" | "setParticipantCapabilities" | "resumeQueue" | "allowNewcomers" | "requireShown" | "grantOwnWindow">;
+  room: Pick<RoomHost, "submitHostPrompt" | "participants" | "awayParticipants" | "usageReport" | "setPromptLimit" | "setSpendLimit" | "setParticipantCapabilities" | "resumeQueue" | "allowNewcomers" | "requireShown" | "grantOwnWindow">;
   status(): HostStatus;
   /** Announces the stop to the room while a prompt is active, then interrupts the agent. */
   interrupt(): Promise<void>;
@@ -54,7 +54,7 @@ export async function executeHostCommand(engine: HostEngine, command: HostComman
       return { updated: true, ...(warning ? { warning } : {}) };
     }
     case "role": {
-      const participant = roleChange(engine.room.participants(), command);
+      const participant = roleChange<RolePerson>([...engine.room.participants(), ...engine.room.awayParticipants()], command);
       const { warning } = engine.room.setParticipantCapabilities(participant.id, participant.capabilities);
       return { participant, ...(warning ? { warning } : {}) };
     }
@@ -245,7 +245,11 @@ export const newcomersText = ({ allowed }: HostCommandResults["allow-newcomers"]
 
 /** The lines the host's terminal prints (on stderr) for a slash command's result. Others print through room or agent events. */
 export function renderForTerminal(command: HostCommand, result: unknown, view?: SlashView): string[] {
-  if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${sanitizeTerminalText(participant.name)}  [${participant.capabilities.join(", ")}]`);
+  if (view === "participants") {
+    const { participants, away = [] } = result as HostStatus;
+    const line = ({ id, name, capabilities }: RolePerson) => `${id}  ${sanitizeTerminalText(name)}  [${capabilities.join(", ")}]`;
+    return [...participants.map(line), ...away.map((person) => `${line(person)} away`)];
+  }
   const { promptLimit } = result as UsageReport;
   if (view === "limit") return [promptLimit ? `Limit: ${promptCount(promptLimit)} per participant` : "No prompt limit. Set one with /limit <number>."];
   if (view === "spend") return [spendLine(result as UsageReport)];

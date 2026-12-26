@@ -251,7 +251,7 @@ describe("RoomHost over the relay", () => {
       back.socket.terminate();
       await vi.waitFor(() => expect(room.participants().filter((participant) => participant.name === "Mal")).toHaveLength(0));
     }
-    expect(onWarning.mock.calls.filter(([text]) => /^Mal is new to this room and joined as a viewer.*\/grant Mal prompter/.test(text as string))).toHaveLength(2);
+    expect(onWarning.mock.calls.filter(([text]) => /^Mal is new to this room and joined as a viewer.*\/grant [0-9a-f]{8} prompter/.test(text as string))).toHaveLength(2);
 
     // Whoever the room recognises comes back as they were, and a viewer invite's guest is nothing to report.
     known.socket.terminate();
@@ -266,6 +266,46 @@ describe("RoomHost over the relay", () => {
     expect(room.allowNewcomers()).toEqual({ allowed: false });
     expect(room.snapshot()).not.toHaveProperty("demoted");
     expect(await capabilities(await join("Newcomer"))).toEqual(["viewer", "prompter"]);
+  });
+
+  it("holds whoever was away when the host stopped someone from prompting, who may be that person under another key", async () => {
+    const onWarning = vi.fn();
+    const { room, join } = await setUp({ onWarning });
+    const second = newRejoinIdentity(), here = newRejoinIdentity(), decided = newRejoinIdentity();
+    const leave = async (client: Client) => { const { selfId } = await client.welcome; client.socket.terminate(); await vi.waitFor(() => expect(room.participants().some(({ id }) => id === selfId)).toBe(false)); return selfId; };
+    const capabilities = async (client: Client) => { const { selfId, participants } = await client.welcome; return participants.find(({ id }) => id === selfId)?.capabilities; };
+    await leave(await join("Mallory", undefined, undefined, { rejoin: second }));
+    const chosen = await join("Lin", undefined, undefined, { rejoin: decided });
+    room.setParticipantCapabilities((await chosen.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    await leave(chosen);
+    const grace = await join("Grace", undefined, undefined, { rejoin: here });
+    const { selfId } = await (await join("Mal")).welcome;
+    room.setParticipantCapabilities(selfId, ["viewer"]);
+
+    const back = await join("Mallory", undefined, undefined, { rejoin: second });
+    expect(await capabilities(back)).toEqual(["viewer"]);
+    expect(onWarning).toHaveBeenLastCalledWith(expect.stringMatching(/^Mallory was away when you stopped someone from prompting.*\/grant [0-9a-f]{8} prompter/));
+    // Whoever was here at the time, or has their roles from the host, comes back as they were.
+    await leave(grace);
+    expect(await capabilities(await join("Grace", undefined, undefined, { rejoin: here }))).toEqual(["viewer", "prompter"]);
+    expect(await capabilities(await join("Lin", undefined, undefined, { rejoin: decided }))).toEqual(["viewer", "prompter", "reviewer"]);
+  });
+
+  it("changes the roles of someone who has left, for when they come back", async () => {
+    const { room, join } = await setUp();
+    const rejoin = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin });
+    const { selfId } = await grace.welcome;
+    room.setParticipantCapabilities(selfId, ["viewer", "prompter", "reviewer"]);
+    expect(room.awayParticipants()).toEqual([]);
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(room.awayParticipants()).toEqual([{ id: selfId, name: "Grace", capabilities: ["viewer", "prompter", "reviewer"] }]));
+    expect(room.setParticipantCapabilities(selfId, ["viewer"]).warning).toContain("Grace can't prompt any more");
+    expect(room.awayParticipants()).toEqual([]);
+    expect(room.newcomersView()).toBe(true);
+    const back = await (await join("Grace", undefined, undefined, { rejoin })).welcome;
+    expect(back.participants.find(({ id }) => id === selfId)?.capabilities).toEqual(["viewer"]);
+    expect(() => room.setParticipantCapabilities("nobody", ["viewer"])).toThrow("no longer connected");
   });
 
   it("lets newcomers prompt again once the host gives the role back to whoever lost it", async () => {
@@ -294,7 +334,7 @@ describe("RoomHost over the relay", () => {
     expect(onWarning).not.toHaveBeenCalled();
     mal.socket.terminate();
     const other = await join("Someone else");
-    await vi.waitFor(() => expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^Someone else is new to this room and has 1 prompt of their own\. If they are Mal, who left after 1 prompt.*\/revoke [0-9a-f-]{36} prompter/)));
+    await vi.waitFor(() => expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^Someone else is new to this room and has 1 prompt of their own\. If they are Mal, who left after 1 prompt.*\/revoke [0-9a-f]{8} prompter/)));
     other.send({ type: "prompt.submit", promptId: "o1", text: "Still theirs" });
     await other.next("prompt.queued", (message) => message.prompt.promptId === "o1");
   });
@@ -930,6 +970,24 @@ describe("RoomHost over the relay", () => {
     const stale = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: reviewerSecret, code } });
     expect((await stale.welcome).selfId).toBe(selfId);
     expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
+  });
+
+  it("takes back the prompter role a replaced reviewer invite gave while newcomers start as viewers", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code } = await setUp();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const known = newRejoinIdentity(), late = newRejoinIdentity(), proof = { reviewer: { secret: reviewerSecret, code } };
+    const capabilities = async (client: Client) => { const { selfId, participants } = await client.welcome; return participants.find(({ id }) => id === selfId)?.capabilities; };
+    const lin = await join("Lin", undefined, undefined, { rejoin: known, ...proof });
+    room.setParticipantCapabilities((await (await join("Mal")).welcome).selfId, ["viewer"]);
+    const mallory = await join("Mallory", undefined, undefined, { rejoin: late, ...proof });
+    expect(await capabilities(mallory)).toEqual(["viewer", "prompter", "reviewer"]);
+
+    room.setReviewerInvite({ secret: newReviewerSecret(), code });
+    await Promise.all([lin.closed, mallory.closed]);
+    expect(await capabilities(await join("Mallory", undefined, undefined, { rejoin: late, ...proof }))).toEqual(["viewer"]);
+    // Someone who could prompt before that loses only the reviewer role.
+    expect(await capabilities(await join("Lin", undefined, undefined, { rejoin: known, ...proof }))).toEqual(["viewer", "prompter"]);
   });
 
   it("warns the host that an invite reviewer it revokes can rejoin as one, until the invite is replaced", async () => {

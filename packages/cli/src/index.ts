@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { Command } from "commander";
-import { type AgentPermissionMode, formatSpendLimit, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion, sessionErrorMaxLength } from "@multicode/protocol";
+import { type AgentPermissionMode, formatSpendLimit, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion, sessionErrorMaxLength, shortParticipantId } from "@multicode/protocol";
 import { emitSessionStatus } from "./ui-events.js";
 import { relayDefaults } from "@multicode/protocol/limits";
 import { skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
@@ -254,11 +254,11 @@ program.command("answer").description("Answer a pending structured agent questio
   await control(options).request(parsed.command);
   console.log(out.success(`${out.label("Input resolved")} ${out.muted(`request ${requestId}`)}`));
 });
-program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const status = await control(options).request({ type: "status" }); for (const participant of status.participants) console.log(`${participant.id}\t${sanitizeTerminalText(participant.name)}\t${participant.capabilities.join(",")}`); });
-for (const grant of [true, false]) program.command(grant ? "grant" : "revoke").description(`${grant ? "Grant" : "Revoke"} a participant capability`).argument("<participant>").argument("<capability>").option("--session <room-id>").action(async (query: string, capability: string, options: { session?: string }) => {
+program.command("participants").description("List participants and capabilities").option("--session <room-id>").action(async (options: { session?: string }) => { const { participants, away = [] } = await control(options).request({ type: "status" }); for (const [people, note] of [[participants, ""], [away, "\taway"]] as const) for (const { id, name, capabilities } of people) console.log(`${id}\t${sanitizeTerminalText(name)}\t${capabilities.join(",")}${note}`); });
+for (const grant of [true, false]) program.command(grant ? "grant" : "revoke").description(`${grant ? "Grant" : "Revoke"} a participant capability`).argument("<participant>", `participant ID, or its first characters, from multicode participants${grant ? "" : " (or a name only one person uses)"}`).argument("<capability>").option("--session <room-id>").action(async (query: string, capability: string, options: { session?: string }) => {
   if (!["viewer", "prompter", "reviewer"].includes(capability)) throw new Error("Invalid capability");
   const { participant, warning } = await control(options).setRole(query, capability as GrantableCapability, grant);
-  console.log(out.success(`${grant ? "Granted" : "Revoked"} ${capability} ${grant ? "to" : "from"} ${sanitizeTerminalText(participant.name)}`));
+  console.log(out.success(`${grant ? "Granted" : "Revoked"} ${capability} ${grant ? "to" : "from"} ${sanitizeTerminalText(participant.name)} (${shortParticipantId(participant.id)})`));
   // The warning names the participant, whose name comes from them.
   if (warning) console.error(err.warning(sanitizeTerminalText(warning)));
 });

@@ -147,6 +147,7 @@ function savedRoomSchema(warnings: string[]) {
   const capability = z.enum(["viewer", "prompter", "reviewer", "host"]);
   const remembered = z.object({
     id: z.string(),
+    name: optional(z.string()),
     // An unknown capability is dropped, not the person.
     capabilities: z.array(z.unknown()).transform((values) => values.filter((value): value is z.output<typeof capability> => {
       if (capability.safeParse(value).success) return true;
@@ -156,6 +157,8 @@ function savedRoomSchema(warnings: string[]) {
     reviewerByInvite: optional(z.boolean()),
     reviewerRevoked: optional(z.boolean()),
     byHost: optional(z.boolean()),
+    // Older builds ignore it, and give the prompter role back as they always did.
+    held: optional(z.boolean()),
   });
   const author = z.object({ name: z.string(), email: z.string() });
   const queuedPrompt = z.object({

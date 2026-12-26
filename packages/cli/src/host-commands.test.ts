@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { parseHostCommand, pullRequestHiddenCharactersWarning, reservedCommandNames, unsupportedHostCommand, type HostCommand, type RoomParticipant } from "@multicode/protocol";
+import { parseHostCommand, pullRequestHiddenCharactersWarning, reservedCommandNames, unsupportedHostCommand, type HostCommand, type RolePerson, type RoomParticipant } from "@multicode/protocol";
 import { HostControlClient, LocalIpcServer, sessionEndpoint, writeSessionToken } from "@multicode/session-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { discardUsage, executeHostCommand, handoffUsage, parseSlashCommand, planFeedbackUsage, renderForTerminal, rewindUsage, shareUsage, usageLines, type HostEngine } from "./host-commands.js";
@@ -15,7 +15,7 @@ const usage = { usage: [], promptLimit: null };
 const open = "o".repeat(43);
 
 /** A fake engine that records every call it gets. */
-function fakeEngine(people: RoomParticipant[] = []) {
+function fakeEngine(people: RoomParticipant[] = [], away: RolePerson[] = []) {
   const calls: Array<[string, ...unknown[]]> = [];
   const record = <T>(name: string, result: T) => (...args: unknown[]) => { calls.push([name, ...args]); return result; };
   const engine: HostEngine = {
@@ -23,6 +23,7 @@ function fakeEngine(people: RoomParticipant[] = []) {
       submitHostPrompt: record("submitHostPrompt", "prompt-1"),
       setParticipantCapabilities: record("setParticipantCapabilities", {}),
       participants: record("participants", people),
+      awayParticipants: record("awayParticipants", away),
       setSpendLimit: record("setSpendLimit", undefined),
       usageReport: record("usageReport", usage),
       setPromptLimit: record("setPromptLimit", undefined),
@@ -208,7 +209,7 @@ describe("executeHostCommand", () => {
     await expect(executeHostCommand(engine, { type: "limit", limit: "lots" })).rejects.toThrow(/whole number/);
   });
 
-  it("resolves a role by id first, then by exact name", async () => {
+  it("grants a role by id only, and takes one away by a name nobody shares", async () => {
     const people = [participant("p1", "ada"), participant("ada", "bob", ["viewer", "prompter"]), participant("p3", "cy"), participant("p4", "cy")];
     const { engine, calls } = fakeEngine(people);
     await expect(executeHostCommand(engine, { type: "role", participant: "ada", capability: "reviewer", grant: true }))
@@ -216,9 +217,19 @@ describe("executeHostCommand", () => {
     await expect(executeHostCommand(engine, { type: "role", participant: "bob", capability: "prompter", grant: false }))
       .resolves.toEqual({ participant: participant("ada", "bob", ["viewer"]) });
     expect(calls.filter(([name]) => name === "setParticipantCapabilities")).toEqual([["setParticipantCapabilities", "ada", ["viewer", "prompter", "reviewer"]], ["setParticipantCapabilities", "ada", ["viewer"]]]);
-    await expect(executeHostCommand(engine, { type: "role", participant: "cy", capability: "viewer", grant: true })).rejects.toThrow("Several participants are named cy; use the id from /participants");
+    await expect(executeHostCommand(engine, { type: "role", participant: "bob", capability: "reviewer", grant: true })).rejects.toThrow("say who you mean by id");
+    await expect(executeHostCommand(engine, { type: "role", participant: "cy", capability: "viewer", grant: false })).rejects.toThrow("say who you mean by id");
     await expect(executeHostCommand(engine, { type: "role", participant: "p4", capability: "reviewer", grant: true })).resolves.toMatchObject({ participant: { id: "p4" } });
     await expect(executeHostCommand(engine, { type: "role", participant: "nobody", capability: "viewer", grant: true })).rejects.toThrow("Participant not found");
+  });
+
+  it("changes the roles of someone who isn't here, and lists them", async () => {
+    const gone = { id: "0123abcd-0000", name: "Lin", capabilities: ["viewer" as const, "reviewer" as const] };
+    const { engine, calls } = fakeEngine([participant("p1", "Grace")], [gone]);
+    await expect(executeHostCommand(engine, { type: "role", participant: "0123abcd", capability: "reviewer", grant: false })).resolves.toEqual({ participant: { ...gone, capabilities: ["viewer"] } });
+    expect(calls.at(-1)).toEqual(["setParticipantCapabilities", "0123abcd-0000", ["viewer"]]);
+    const lines = renderForTerminal({ type: "status" }, { roomId: "R", mode: "local", workspacePath: "/w", participants: [participant("p1", "Grace")], away: [gone] }, "participants");
+    expect(lines.map((line) => line.endsWith("away"))).toEqual([false, true]);
   });
 
   it("never lets a role command grant host", () => {
@@ -327,6 +338,6 @@ describe("the host's IPC socket", () => {
     const client = await serve(engine);
     await expect(client.request({ type: "nope" } as unknown as HostCommand)).rejects.toThrow(unsupportedHostCommand);
     await expect(client.request({ type: "approval.resolve", requestId: 7, decision: "maybe" } as unknown as HostCommand)).rejects.toThrow(/^Invalid approval.resolve command: decision/);
-    await expect(client.setRole("Grace", "prompter", true)).resolves.toEqual({ participant: participant("p1", "Grace", ["viewer", "prompter"]) });
+    await expect(client.setRole("p1", "prompter", true)).resolves.toEqual({ participant: participant("p1", "Grace", ["viewer", "prompter"]) });
   });
 });

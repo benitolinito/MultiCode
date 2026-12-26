@@ -146,7 +146,7 @@ A program that starts `multicode join` for someone, as the VS Code extension and
 
 ## Room commands
 
-Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/allow-newcomers`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/approve <request> decline "what to change"` to send a plan back with changes, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
+Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id> <viewer|prompter|reviewer>`, `/revoke ...`, `/allow-newcomers`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/approve <request> decline "what to change"` to send a plan back with changes, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
 
 `/approve <request> accept` allows a request the terminal showed whole. When MultiCode says part of it can't be shown, or that it holds hidden characters, add `--partial` to allow it anyway.
 
@@ -160,7 +160,9 @@ Names look alike when they differ only in:
 
 Accents count as a difference, and so do other lookalikes, such as `I` and `l` or `O` and `0`: `/participants` lists every id. A name also gets its id when nobody has one like it, if it mixes Latin, Cyrillic or Greek letters within one word, is over 200 characters, or uses MultiCode's own words: "You" or "Host" alone, or, after a bracket of any kind, "edited by", "you", "host" or an id.
 
-After you take someone's prompter role away, people the room doesn't recognise start as viewers, since that person could rejoin as someone new. `/allow-newcomers` lets newcomers prompt again.
+Because names prove nothing, you give a role by id: `/participants` (or `multicode participants`) lists them, and the first eight characters are enough. A name works only to take a role away, and only when one person uses it. The list also shows people who have left but would come back able to prompt or review, marked `away`; you can take their role, or give one, the same way.
+
+After you take someone's prompter role away, people the room doesn't recognise start as viewers, since that person could rejoin as someone new. So does everyone who was away at that moment, unless you had set their roles yourself: the person may have joined under a second identity before. `/allow-newcomers` lets newcomers prompt again.
 
 The terminal UI also has two commands for the host and reviewers, with a host on this version:
 
@@ -216,7 +218,7 @@ multicode undo --session <room-id>             # put back the files the latest t
 multicode revert <path> --session <room-id>    # discard one file's uncommitted changes
 multicode accept <path> --session <room-id>    # stage one file
 multicode participants --session <room-id>
-multicode grant <participant> reviewer --session <room-id>
+multicode grant <participant-id> reviewer --session <room-id>
 multicode allow-newcomers --session <room-id>  # let newcomers prompt again after you took someone's prompter role away
 multicode approve <request> accept-session --session <room-id>   # allow this exact command for the session
 multicode revoke-grants --session <room-id>    # drop every session grant (multicode status lists them)
