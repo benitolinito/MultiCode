@@ -467,9 +467,10 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     // subfolder the globs, and the look after each command, still guard the name.
     if (nested && found.real !== undefined && policy.isWithin(found.real, workspace)) return [];
     return entryPaths(target, found, policy).filter((entry) => entry === target
-      // What a link leads to stays hidden if it was: a `read` below a `none` would open it to commands.
+      // What a link leads to stays hidden if it was: a `read` below a `none` would open it to commands (for one in a
+      // hidden folder, see below).
       || (![...fixed].some(([hidden, access]) => access === "none" && policy.isWithin(hidden, entry))
-        && !(policy.isWithin(workspace, entry) && isSensitiveWorkspacePath(path.relative(workspace, entry)))
+        && !(policy.isWithin(workspace, entry) && isSensitiveWorkspacePath(path.basename(entry)))
         // Nor may a link to the workspace make all of it read-only.
         && !policy.isWithin(entry, workspace)
         // Commands can't write there anyway, and a mount on a missing path might fail.

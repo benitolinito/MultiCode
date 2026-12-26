@@ -810,13 +810,18 @@ describe("codexRoomProfile", () => {
     for (const folder of [at("app", ".env"), at("certs.key"), at("tools", ".env")]) await mkdir(folder, { recursive: true });
     await writeFile(at("app", ".env", "production"), "SECRET=1\n");
     await writeFile(at("tools", ".env", "pyvenv.cfg"), "home = /usr/bin\n");
-    // Its settings are in there too, which being hidden keeps commands from changing.
-    await symlink(at("app", ".env", "claude"), at(".claude"), "dir");
+    // Settings that are links into them: being hidden keeps commands from changing the first, and the other needs its entry.
+    for (const [name, folder] of [[".claude", "app"], [".vscode", "tools"]] as const) {
+      await mkdir(at(folder, ".env", name));
+      await symlink(at(folder, ".env", name), at(name), "junction");
+    }
     const scan = await scanWorkspaceSensitivePaths(paths.workspace);
     const { filesystem } = await codexRoomProfile({ policy: await policyFor(paths, { platform }), sensitiveFiles: scan.sensitiveFiles });
     expect(filesystem).toContainEqual([at("app", ".env"), "none"]);
     expect(filesystem).toContainEqual([at("certs.key"), "none"]);
     expect(filesystem.map(([target]) => target)).not.toContain(at("tools", ".env"));
+    expect(filesystem.map(([target]) => target)).not.toContain(at("app", ".env", ".claude"));
+    expect(filesystem).toContainEqual([at("tools", ".env", ".vscode"), "read"]);
   });
 
   it("makes the workspace read-only rather than leave out a protected name it can't express", async () => {
