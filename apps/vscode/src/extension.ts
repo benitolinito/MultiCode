@@ -266,8 +266,9 @@ export class MultiCodeController implements vscode.Disposable {
 
   /**
    * `multicode host` arguments from the settings; the caller adds any resume flags. A room that is `resumed` stays on the
-   * relay it was opened on, whatever the setting says by now. One `handedOver` from another machine keeps its approval
-   * mode and limits too, as its new host accepted them.
+   * relay it was opened on, and in the approval mode it was left in, whatever the settings say by now: the host may have
+   * made it stricter during the room. One `handedOver` from another machine keeps its limits too, as its new host
+   * accepted them.
    */
   private hostArguments(provider: AgentProvider, claudeAuth: string | undefined, workspace: string, projectSettings: boolean, resumed?: { name: string | undefined; handedOver: boolean }): string[] {
     const handedOver = resumed?.handedOver === true, name = resumed?.name;
@@ -275,7 +276,7 @@ export class MultiCodeController implements vscode.Disposable {
     if (provider === "claude") {
       args.push("--claude-auth", claudeAuth ?? "api-key");
       const { mode } = modeSetting("claude");
-      if (mode !== "ask" && !handedOver) args.push("--claude-mode", mode);
+      if (mode !== "ask" && !resumed) args.push("--claude-mode", mode);
       if (projectSettings) args.push("--claude-project-settings");
       // An older CLI refuses the flag; RoomProcess explains that.
       args.push(...claudeSandboxArguments(setting("claudeSandbox", false), setting<unknown>("claudeSandboxAllowedDomains", [])));
@@ -286,7 +287,7 @@ export class MultiCodeController implements vscode.Disposable {
       args.push(...commands.args);
     }
     // Only a mode other than the default is passed, so a custom multicode.executable from before Codex had modes still starts.
-    if (provider === "codex" && !handedOver) { const { mode, defaultMode } = modeSetting("codex"); args.push(...codexModeArguments(mode, defaultMode)); }
+    if (provider === "codex" && !resumed) { const { mode, defaultMode } = modeSetting("codex"); args.push(...codexModeArguments(mode, defaultMode)); }
     // An older CLI refuses --mcp-server for Codex and says so.
     if (provider === "codex") args.push(...mcpServerArguments(setting<unknown>("codexMcpServers", [])));
     const providerExecutable = agentExecutable(provider);

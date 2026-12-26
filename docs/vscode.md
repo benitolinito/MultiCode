@@ -45,7 +45,7 @@ Reload VS Code after installation. Open the Command Palette with <kbd>Ctrl</kbd>
 - **MultiCode: Send Prompt** — add a prompt to the room's shared FIFO queue.
 - **MultiCode: Check Setup** — check Node.js, Git, the configured agent, authentication, and the current repository.
 - **MultiCode: Select Claude Authentication** — detect how the Claude CLI is signed in (the default), or always use an API key or your Claude.ai plan.
-- **MultiCode: Select Agent Approval Mode** — choose the approval mode: Ask before changes, Auto-edit, or Plan only, and for Codex also Sandboxed (its default). Outside a room it sets `multicode.codexMode` or `multicode.claudeMode` for new rooms of your default agent; during a room it changes the room's mode, which the host can also do from the chat composer. The older **Select Claude Approval Mode** command id still works.
+- **MultiCode: Select Agent Approval Mode** — choose the approval mode: Ask before changes, Auto-edit, or Plan only, and for Codex also Sandboxed (its default). Outside a room it sets `multicode.codexMode` or `multicode.claudeMode` for new rooms of your default agent; during a room it changes the room's mode, which the host can also do from the chat composer. A room that resumes, after a window reload for example, keeps the mode it was in, whatever the settings say. The older **Select Claude Approval Mode** command id still works.
 - **MultiCode: Configure Claude API Key** — store a BYOK Anthropic key in VS Code SecretStorage.
 - **MultiCode: Forget Claude API Key** — remove the BYOK key from VS Code SecretStorage.
 - **MultiCode: Add File to Prompt** and **MultiCode: Add Selection to Prompt** — mention a file or the selected lines in the chat composer (also in the Explorer and editor context menus).

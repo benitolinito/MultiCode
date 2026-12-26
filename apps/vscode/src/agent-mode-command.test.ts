@@ -56,7 +56,7 @@ vi.mock("vscode", () => {
 
 // Imported after the mocks so they see the stubbed modules.
 import type { ExtensionContext } from "vscode";
-import { activate } from "./extension.js";
+import { activate, MultiCodeController } from "./extension.js";
 
 function memento() {
   const values = new Map<string, unknown>();
@@ -104,5 +104,22 @@ describe("Select Agent Approval Mode", () => {
     await commands.get("multicode.selectClaudeMode")?.();
     expect((showQuickPick.mock.calls[0]?.[0] as Array<{ value: string }>).map((item) => item.value)).toEqual(["ask", "auto-edit", "plan"]);
     expect(updates).toEqual([["claudeMode", "plan"]]);
+  });
+});
+
+describe("the approval mode a room starts in", () => {
+  interface HostArguments { hostArguments(provider: "claude" | "codex", claudeAuth: string | undefined, workspace: string, projectSettings: boolean, resumed?: { name: string | undefined; handedOver: boolean }): string[] }
+  const hostArguments = (provider: "claude" | "codex", resumed?: { name: string | undefined; handedOver: boolean }) =>
+    (new MultiCodeController(context as unknown as ExtensionContext) as unknown as HostArguments).hostArguments(provider, undefined, "/repo", false, resumed);
+
+  it("is the setting's for a new room, and the room's own when a paused one is resumed", () => {
+    settings.set("claudeMode", "auto-edit");
+    settings.set("codexMode", "auto-edit");
+    settings.set("displayName", "Ada");
+    expect(hostArguments("claude").join(" ")).toContain("--claude-mode auto-edit");
+    expect(hostArguments("codex").join(" ")).toContain("--agent-mode auto-edit");
+    for (const provider of ["claude", "codex"] as const) {
+      for (const handedOver of [false, true]) expect(hostArguments(provider, { name: "Ada", handedOver }).join(" ")).not.toMatch(/-mode /);
+    }
   });
 });
