@@ -441,7 +441,7 @@ describe("portable workspace mirrors", () => {
     expect(await readMirrorState({ dataDirectory: legacy, roomId, checkpointKey: keyA, origin })).toBeNull();
     await expectFrom((await applyPortableWorkspaceCheckpoint({ dataDirectory: legacy, roomId, checkpoint: a, checkpointKey: keyA, origin })).root, "A");
     await expectFrom(path.join(legacy, "mirrors", roomId, "workspace"), "B");
-    for (const directory of [pinned, taken, legacy]) await rm(directory, { recursive: true, force: true });
+    for (const directory of [pinned, taken, legacy]) await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }, 30_000);
 
   it("keeps a separate mirror for each address a room's key is reached at, so an old invite's key can't take the room's mirror", async () => {
@@ -483,7 +483,7 @@ describe("portable workspace mirrors", () => {
       expect(await readMirrorState({ dataDirectory, roomId, checkpointKey: key, origin: "WSS://Relay.Example/" })).toMatchObject({ sequence: 6, commit: next.commit });
       expect(await readdir(path.join(dataDirectory, "mirrors"))).toHaveLength(2);
     } finally {
-      await rm(dataDirectory, { recursive: true, force: true });
+      await rm(dataDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 30_000);
 
