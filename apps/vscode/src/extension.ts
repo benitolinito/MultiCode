@@ -26,9 +26,10 @@ import { ignoredFolderSettings, loadProjectSettings, modeSetting, setting, valid
 import { HandoffStore, workspaceHandoffId, type WorkspaceHandoff } from "./workspace-handoff.js";
 import { isWithin, samePath, shouldOpenAsSoleWorkspaceRoot } from "./workspace-root.js";
 import { ensureTrustedToHost, mirrorTrustNotice } from "./workspace-trust.js";
-import { handoffOfferText, parseInvite, publicRelayUrl, validDisplayName } from "@multicode/protocol";
+import { closeCode, handoffOfferText, parseInvite, publicRelayUrl, validDisplayName } from "@multicode/protocol";
 import type { AgentPermissionMode, AgentProvider, RoomAlert, SessionStatusEvent, TransferOffer } from "@multicode/protocol";
 import { programPath } from "@multicode/protocol/windows-command";
+import type { RoomClientFatalInfo } from "@multicode/room-client";
 import { inspectHosting, inspectManagedRoomWorktree } from "@multicode/workspace";
 
 type Connection = { relay: string; token: string; name: string; role: "viewer" | "participant" };
@@ -60,6 +61,8 @@ interface RoomSessionState {
   admitted?: boolean | undefined;
   /** Host mode only: a handoff of the room, from the offer until the room carries on or the host stops (see host-handoff.ts). */
   handoff?: HostHandoff | undefined;
+  /** Host mode only: the room is full and has no place for this window, which was told so. */
+  leftOut?: boolean | undefined;
 }
 const idleState = (): RoomSessionState => ({ ready: false });
 const conversationKey = (provider: AgentProvider, workspace: string) => `multicode.${provider}-conversation.${workspaceHandoffId(workspace)}`;
@@ -155,11 +158,13 @@ export class MultiCodeController implements vscode.Disposable {
     const diagnostic = (event: string, details: Record<string, unknown>) => this.output.appendLine(`[${new Date().toISOString()}] ${event} ${JSON.stringify(details)}`);
     this.mirrorChanges = new MirrorChanges(context.globalState, diagnostic);
     this.collaboration = new CollaborationBridge((message) => {
+      // handleFatalRoomError says it: this window is out for now, but the room is not over.
+      if (message.type === "room.error" && message.fatal && this.leftOut(message.code)) return;
       if (message.type === "agent.config") {
         this.agentProvider = message.config.provider;
         if (this.state.workspace) void this.handoffs.setProvider(this.state.workspace, message.config.provider);
       }
-      if (message.type === "room.welcome") this.state.hostConnection?.welcome();
+      if (message.type === "room.welcome") { this.state.hostConnection?.welcome(); this.state.leftOut = false; }
       if (message.type === "room.welcome" && this.state.mode === "join" && !this.state.admitted) this.joined();
       if (message.type === "room.welcome" && this.state.mode === "host") {
         const self = message.participants.find((participant) => participant.id === message.selfId);
@@ -172,7 +177,7 @@ export class MultiCodeController implements vscode.Disposable {
     }, (turnId, revision, diff) => this.chat.previewWorkspaceDiff(turnId, revision, diff),
     (workspace) => this.workspaceSynchronized(workspace), context.globalStorageUri.fsPath,
     diagnostic,
-    (message, info) => this.handleFatalRoomError(message, info?.outdated === true),
+    (message, info) => this.handleFatalRoomError(message, info),
     (message) => this.incoming.receive(message), this.mirrorChanges);
     this.status.name = "MultiCode";
     this.setIdle();
@@ -938,15 +943,26 @@ export class MultiCodeController implements vscode.Disposable {
     this.clearRoom();
   }
 
-  /** `outdated`: the bridge already shows the error with an update action, so no second toast. */
-  private async handleFatalRoomError(message: string, outdated: boolean): Promise<void> {
+  /** Whether a refusal with this code means only that a full room has no place for the window that hosts it: the host still runs the room for everyone in it. */
+  private leftOut(code: number | undefined): boolean { return this.state.mode === "host" && this.process.running && code === closeCode.full; }
+
+  private async handleFatalRoomError(message: string, info?: RoomClientFatalInfo): Promise<void> {
+    if (this.leftOut(info?.code)) {
+      this.chat.reconnecting();
+      this.setStatus("$(warning) MultiCode: room full");
+      if (!this.state.leftOut) this.chat.note("Your room is full, so there is no place in it for this window right now. The room carries on, and this window joins again once someone leaves.", true);
+      this.state.leftOut = true;
+      this.state.hostConnection?.refused();
+      return;
+    }
     const guest = this.state.mode === "join";
     const neverAdmitted = guest && !this.state.admitted;
     this.process.pause("SIGINT");
     await this.forgetHandoff().catch((error: unknown) => this.output.appendLine(`Could not remove the expired room handoff: ${errorText(error)}`));
     this.clearRoom();
     this.chat.reset();
-    if (outdated) return;
+    // The bridge already shows this error with an update action, so no second toast.
+    if (info?.outdated) return;
     // The host ending the room is how a room normally finishes, not an error. The text is frozen in hosts and relays.
     if (guest && /^The host ended the room\b/i.test(message)) {
       const hostOwn = "Host your own room";

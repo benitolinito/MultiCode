@@ -2,6 +2,8 @@
 
 /** How long the loopback client gets to be welcomed before the relay is used instead. */
 export const loopbackWelcomeMs = 5_000;
+/** How long the host's own client waits before it asks a full room for a place again. */
+export const fullRoomRetryMs = 10_000;
 
 export interface HostConnectionTarget { via: "loopback" | "relay"; url: string; token: string }
 type RelayState = "connected" | "reconnecting" | "lost";
@@ -58,6 +60,12 @@ export class HostConnectionChoice {
   /** The bridge's status: reconnecting before the first welcome on loopback is a transport error. */
   bridgeStatus(status: BridgeStatus): void {
     if (status === "reconnecting" && this.onLoopback && !this.welcomed) this.fallBack("the loopback connection failed before the room welcomed it");
+  }
+
+  /** The room is full: ask again in a while. */
+  refused(): void {
+    this.clearTimer();
+    this.timer = setTimeout(() => this.connect(), fullRoomRetryMs);
   }
 
   /** The host's `reviewer-invite` event: the old invite no longer makes this client a reviewer. */

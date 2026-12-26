@@ -56,6 +56,7 @@ vi.mock("vscode", () => {
 
 // Imported after the mocks so they see the stubbed modules.
 import type { ExtensionContext } from "vscode";
+import { closeCode } from "@multicode/protocol";
 import { activate, MultiCodeController } from "./extension.js";
 
 function memento() {
@@ -121,5 +122,35 @@ describe("the approval mode a room starts in", () => {
     for (const provider of ["claude", "codex"] as const) {
       for (const handedOver of [false, true]) expect(hostArguments(provider, { name: "Ada", handedOver }).join(" ")).not.toMatch(/-mode /);
     }
+  });
+});
+
+describe("a hosting window that the room refuses", () => {
+  interface Refusable { handleFatalRoomError(message: string, info?: { code?: number; outdated: boolean }): Promise<void> }
+  function hosting() {
+    const seen: string[] = [];
+    const log = (name: string) => () => { seen.push(name); return Promise.resolve(); };
+    const controller = Object.assign(Object.create(MultiCodeController.prototype) as object, {
+      state: { mode: "host", ready: true, hostConnection: { refused: log("retry"), dispose: () => undefined } },
+      process: { running: true, pause: log("end") },
+      handoffs: { forget: log("forget") }, incoming: { dispose: () => undefined }, collaboration: { disconnect: () => undefined },
+      status: {},
+      chat: { note: log("note"), reconnecting: log("reconnecting"), reset: log("reset") },
+    }) as unknown as Refusable;
+    return { controller, seen };
+  }
+
+  it("keeps the room running and asks again when the room is full", async () => {
+    const { controller, seen } = hosting();
+    await controller.handleFatalRoomError("Room participant limit of 32 reached", { code: closeCode.full, outdated: false });
+    await controller.handleFatalRoomError("Room participant limit of 32 reached", { code: closeCode.full, outdated: false });
+    expect(seen).toEqual(["reconnecting", "note", "retry", "reconnecting", "retry"]);
+  });
+
+  it("ends the room for a refusal that is final", async () => {
+    const { controller, seen } = hosting();
+    await controller.handleFatalRoomError("Room not found", { code: closeCode.notFound, outdated: false });
+    expect(seen).toContain("end");
+    expect(seen).not.toContain("retry");
   });
 });

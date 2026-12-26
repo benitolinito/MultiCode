@@ -423,7 +423,7 @@ export class CollaborationBridge implements vscode.Disposable {
   /** Show a room error that reconnecting cannot fix, then leave the room. When this MultiCode is too old for the room, offer the update. */
   private async fatalRoomError(message: string, info?: RoomClientFatalInfo): Promise<void> {
     if (!this.inviteToken) return;
-    this.notifyRoomMessage({ type: "room.error", message, fatal: true });
+    this.notifyRoomMessage({ type: "room.error", message, fatal: true, ...(info?.code !== undefined ? { code: info.code } : {}) });
     this.disconnect();
     if (info?.outdated) void this.offerUpdate(message).catch((error: unknown) => this.diagnostic("room.update_failed", { message: errorText(error) }));
     await this.onFatalRoomError?.(message, info);

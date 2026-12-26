@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostConnectionChoice, loopbackWelcomeMs, type HostConnectionTarget } from "./host-connection.js";
+import { fullRoomRetryMs, HostConnectionChoice, loopbackWelcomeMs, type HostConnectionTarget } from "./host-connection.js";
 
 const relay = "wss://relay.example/";
 const loopback = "ws://127.0.0.1:41234/host-ui/c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3JldA";
@@ -45,6 +45,23 @@ describe("HostConnectionChoice", () => {
     // Another connect (a later invite or reconnect) stays on the relay.
     connection.connect();
     expect(connects.at(-1)?.via).toBe("relay");
+  });
+
+  it("asks a full room for a place again, the same way, until it is disposed", () => {
+    vi.useFakeTimers();
+    const { connection, connects } = choice();
+    connection.loopbackAnnounced(loopback);
+    connection.invite(relay, token);
+    connection.connect();
+    connection.refused();
+    vi.advanceTimersByTime(fullRoomRetryMs - 1);
+    expect(connects).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(connects.map((target) => target.via)).toEqual(["loopback", "loopback"]);
+    connection.refused();
+    connection.dispose();
+    vi.advanceTimersByTime(fullRoomRetryMs * 2);
+    expect(connects).toHaveLength(2);
   });
 
   it("falls back to the relay on a transport error before the first welcome", () => {
