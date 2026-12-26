@@ -225,6 +225,9 @@ export function fakeCodexConfig(server: FakeModelServer, options: Pick<CodexLaun
   ].join("\n");
 }
 
+/** The environment of a Codex that keeps everything of its own in `home`. */
+export const codexHomeEnvironment = (home: string): NodeJS.ProcessEnv => ({ ...minimalEnvironment(home), CODEX_HOME: home, FAKE_OPENAI_KEY: "x" });
+
 /** A CodexAppServerAdapter whose Codex uses a temp CODEX_HOME pointed at `server`'s fake Responses API. */
 export async function codexAdapterAgainst(server: FakeModelServer, options: CodexLaunchOptions = {}): Promise<LaunchedAgent<CodexAppServerAdapter>> {
   const { executable = codexBinary().executable, environment, model, features, extraConfig, ...adapterOptions } = options;
@@ -235,12 +238,7 @@ export async function codexAdapterAgainst(server: FakeModelServer, options: Code
     ...adapterOptions,
     executable,
     onDiagnostic: (entry) => { diagnostics.push(entry); },
-    environment: {
-      ...minimalEnvironment(home),
-      CODEX_HOME: home,
-      FAKE_OPENAI_KEY: "x",
-      ...environment,
-    },
+    environment: { ...codexHomeEnvironment(home), ...environment },
   });
   return launched(adapter, home, diagnostics, removeHome);
 }

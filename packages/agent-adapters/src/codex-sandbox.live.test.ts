@@ -150,7 +150,7 @@ describe.skipIf(!codex?.available)(`Codex sandbox under the MultiCode profile ($
     const scan = await scanWorkspaceSensitivePaths(workspace);
     const profile = await codexRoomProfile({ policy, sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
     // As the adapter launches it, with what it gives the thread's config, which command/exec takes from the flags alone.
-    server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment), ...wholeProfileFlags(profile)], workspace, environment);
+    server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment, workspace), ...wholeProfileFlags(profile)], workspace, environment);
     await server.request("initialize", { clientInfo: { name: "multicode-live", version: "0.0.0" }, capabilities: { experimentalApi: true } });
     server.notify("initialized", {});
     const listed = await server.request("permissionProfile/list", { cwd: workspace });
@@ -334,7 +334,7 @@ describe.skipIf(!codex?.available)(`Codex sandbox with links for protected paths
     const start = async () => {
       const scan = await scanWorkspaceSensitivePaths(workspace);
       const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, ...policy, environment }), sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
-      const server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment), ...wholeProfileFlags(profile)], workspace, environment);
+      const server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment, workspace), ...wholeProfileFlags(profile)], workspace, environment);
       servers.push(server);
       await server.request("initialize", { clientInfo: { name: "multicode-live", version: "0.0.0" }, capabilities: { experimentalApi: true } });
       server.notify("initialized", {});
@@ -473,7 +473,7 @@ describe.skipIf(!codex?.available)(`Codex sandbox with nested repositories at la
     const scan = await scanWorkspaceSensitivePaths(workspace);
     const profile = await codexRoomProfile({ policy, sensitiveFiles: scan.sensitiveFiles, nestedProtected: scan.nestedProtected });
     unguarded = profile.nestedUnguarded;
-    server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment), ...wholeProfileFlags(profile)], workspace, environment);
+    server = appServer(codex!.executable, [...codexRoomLaunchFlags(environment, workspace), ...wholeProfileFlags(profile)], workspace, environment);
     await server.request("initialize", { clientInfo: { name: "multicode-live", version: "0.0.0" }, capabilities: { experimentalApi: true } });
     server.notify("initialized", {});
   }, timeout);

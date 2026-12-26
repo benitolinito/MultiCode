@@ -1,6 +1,10 @@
+import { realpathSync } from "node:fs";
+import path from "node:path";
 import type { AgentEvent, AgentPermissionMode } from "@multicode/protocol";
-import { codexRoomProfileId, tomlString } from "./codex-profile.js";
-import { type JsonObject, object, string } from "./json.js";
+import { codexRoomProfileId, tomlString, tomlValue } from "./codex-profile.js";
+import { type JsonObject, number, object, string } from "./json.js";
+import type { AgentPolicy } from "./policy.js";
+import { projectInstructions } from "./project-instructions.js";
 import { planApprovalOptions } from "./tools.js";
 // Types only, from the vendored Codex app-server schema.
 import type { TurnStartParams } from "./generated/codex/index.js";
@@ -175,6 +179,32 @@ const codexCommandVariables = new Set([
 ]);
 
 /**
+ * The `projects` table that keeps Codex from loading any `.codex` folder of the project in `cwd`: its config (MCP
+ * servers, permission profiles, command environment), hooks and command rules, which could run a command without the
+ * room approving it. Codex would otherwise trust a project it opens a writable thread in, note that in the host's
+ * config.toml, and load them. It looks a folder up by its real path and by the one it was given, before the
+ * repository's, so every folder from `cwd` up is named, both ways. The file the host keeps its own trust in is left alone.
+ */
+export function untrustedProjects(cwd: string, platform: string = process.platform): Record<string, { trust_level: "untrusted" }> {
+  const given = path.resolve(cwd);
+  let real = given;
+  try {
+    real = realpathSync.native(given);
+  } catch { /* Codex will say what is wrong with it. */ }
+  const folders = new Set<string>();
+  for (const start of [real, given]) {
+    for (let folder = start; ; folder = path.dirname(folder)) {
+      // Codex compares paths in lower case on Windows, and on a Windows drive under WSL.
+      if (platform === "win32") folders.add(folder.toLowerCase());
+      else folders.add(folder);
+      if (platform === "linux" && /^\/mnt\/[a-z](?:\/|$)/i.test(folder)) folders.add(folder.toLowerCase());
+      if (folder === path.dirname(folder)) break;
+    }
+  }
+  return Object.fromEntries([...folders].map((folder) => [folder, { trust_level: "untrusted" }]));
+}
+
+/**
  * `-c` overrides every `codex app-server` MultiCode starts gets, with or
  * without the permission profile; they touch only that process, never
  * config.toml. Commands Codex runs get only its core variables (HOME, PATH,
@@ -182,9 +212,9 @@ const codexCommandVariables = new Set([
  * `environment` (Codex's own) into `shell_environment_policy.set`, not the
  * host's whole environment with its tokens. The host's own `set` entries in
  * config.toml still apply. Room threads neither use the host's Codex
- * memories nor add to them.
+ * memories nor add to them, and the project in `cwd` is untrusted (untrustedProjects).
  */
-export function codexRoomLaunchFlags(environment: NodeJS.ProcessEnv = process.env): string[] {
+export function codexRoomLaunchFlags(environment: NodeJS.ProcessEnv, cwd: string): string[] {
   const passed = Object.entries(environment).flatMap(([name, value]) =>
     value !== undefined && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && (codexCommandVariables.has(name.toUpperCase()) || /^LC_[A-Z]+$/i.test(name)) ? [[name, value] as const] : []);
   return [
@@ -192,7 +222,38 @@ export function codexRoomLaunchFlags(environment: NodeJS.ProcessEnv = process.en
     ...passed.flatMap(([name, value]) => ["-c", `shell_environment_policy.set.${name}=${tomlString(value)}`]),
     "-c", "memories.use_memories=false",
     "-c", "memories.generate_memories=false",
+    "-c", `projects=${tomlValue(untrustedProjects(cwd))}`,
   ];
+}
+
+/**
+ * Why the room can't open when Codex loads a `.codex` folder of the project all the same (untrustedProjects), from
+ * config/read's layers: a configuration that an administrator manages wins over MultiCode's. Undefined when none is loaded.
+ */
+export function loadedProjectLayer(layers: unknown): string | undefined {
+  if (!Array.isArray(layers)) return undefined;
+  const loaded = layers.map(object).find((layer) => object(layer?.name)?.type === "project" && !string(layer?.disabledReason));
+  if (!loaded) return undefined;
+  return `Codex loads the project's ${string(object(loaded.name)?.dotCodexFolder) ?? ".codex folder"} although MultiCode told it not to, as when a managed Codex configuration trusts the project. What is in there could run commands without the room approving them, so the room can't open: remove that trust, or the folder`;
+}
+
+/** At most how much of AGENTS.md goes to Codex, whatever the host's config allows. */
+const maximumInstructionsBytes = 256 * 1024;
+
+/**
+ * The root's AGENTS.md for Codex, which leaves it out for a project it doesn't trust (untrustedProjects), as Codex
+ * itself would read it: `config`'s settings for the most it reads and for other names apply. Undefined when there is none.
+ */
+export async function codexProjectInstructions(config: JsonObject | undefined, policy: AgentPolicy): Promise<string | undefined> {
+  const limit = Math.min(number(config?.project_doc_max_bytes) ?? 32 * 1024, maximumInstructionsBytes);
+  if (limit <= 0) return undefined;
+  const others = Array.isArray(config?.project_doc_fallback_filenames) ? config.project_doc_fallback_filenames : [];
+  for (const name of ["AGENTS.override.md", "AGENTS.md", ...others]) {
+    if (typeof name !== "string" || name !== path.basename(name) || /^\.{0,2}$|[\\:]/.test(name)) continue;
+    const found = await projectInstructions(name, policy, limit);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 /** The host's MCP servers a Codex room shares, by name, and the command that starts one behind mcp-filter.ts. */

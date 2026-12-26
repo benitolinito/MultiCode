@@ -4,7 +4,7 @@ import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion, PromptNotSentError } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type CodexPathContext, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, resolvedPermissions, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
-import { revisePlanText, sandboxRetryNotice } from "./codex-policy.js";
+import { revisePlanText, sandboxRetryNotice, untrustedProjects } from "./codex-policy.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
 import { WindowsCommandLineTooLong } from "./windows-spawn.js";
@@ -949,7 +949,7 @@ lines.on("line", (line) => {
     fake.send({ id: (await fake.nextWrite()).id as number, result: scriptedCodexConfig });
     fake.send({ id: (await fake.nextWrite()).id as number, result: { thread: { id: "thr_c" } } });
     await expect(started).resolves.toEqual({ threadId: "thr_c" });
-    expect(fake.spawned).toEqual([{ command: "codex", args: ["app-server", ...codexRoomLaunchFlags({ CODEX_HOME: codexHome }), "--stdio"], cwd: codexHome, env: { CODEX_HOME: codexHome } }]);
+    expect(fake.spawned).toEqual([{ command: "codex", args: ["app-server", ...codexRoomLaunchFlags({ CODEX_HOME: codexHome }, codexHome), "--stdio"], cwd: codexHome, env: { CODEX_HOME: codexHome } }]);
     expect(adapter.configuration().models).toMatchObject([{ model: "cached-model", displayName: "Cached" }]);
     await adapter.stop();
   });
@@ -1279,7 +1279,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     void rejecting;
     expect(spawned).toHaveLength(2);
     expect(spawned[0]).toContain("default_permissions=\"multicode-room\"");
-    expect(spawned[1]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env), "--stdio"]);
+    expect(spawned[1]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env, paths.workspace), "--stdio"]);
     expect(sent(second, "permissionProfile/list")).toEqual([]);
     expect(sent(second, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "rejected" });
@@ -1348,7 +1348,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     };
     const { adapter, diagnostics } = await startProfiled(paths, { fake, spawnProcess });
     expect(spawned).toHaveLength(3);
-    expect(spawned[2]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env), "--stdio"]);
+    expect(spawned[2]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env, paths.workspace), "--stdio"]);
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     const status = adapter.sandboxStatus();
     expect(status).toMatchObject({ enforcement: "partial", cause: "command-line-too-long" });
@@ -1387,14 +1387,17 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  /** The flags but for the one that names the project's folders, which has its own test. */
+  const environmentFlags = (environment: NodeJS.ProcessEnv) => codexRoomLaunchFlags(environment, "/w").slice(0, -2);
+
   it("starts every Codex with the room's launch flags: core environment and operational variables only, no memories", async () => {
-    expect(codexRoomLaunchFlags({ PATH: "/bin", GITHUB_TOKEN: "ghp_x", HTTPS_PROXY: "http://u:p@proxy:1", NPM_TOKEN: "npm_x", GOPROXY: "https://u:p@proxy" })).toEqual([
+    expect(environmentFlags({ PATH: "/bin", GITHUB_TOKEN: "ghp_x", HTTPS_PROXY: "http://u:p@proxy:1", NPM_TOKEN: "npm_x", GOPROXY: "https://u:p@proxy" })).toEqual([
       "-c", "shell_environment_policy.inherit=\"core\"",
       "-c", "memories.use_memories=false",
       "-c", "memories.generate_memories=false",
     ]);
     // Variables that hold no secret and that commands need are copied in, as TOML strings; Windows names keep their case.
-    expect(codexRoomLaunchFlags({ LANG: "en_US.UTF-8", LC_ALL: "C", SSH_AUTH_SOCK: "/tmp/agent \"x\"", SystemRoot: "C:\\Windows", "ProgramFiles(x86)": "C:\\P", lc_weird: "x", GITHUB_TOKEN: "ghp_x" })).toEqual([
+    expect(environmentFlags({ LANG: "en_US.UTF-8", LC_ALL: "C", SSH_AUTH_SOCK: "/tmp/agent \"x\"", SystemRoot: "C:\\Windows", "ProgramFiles(x86)": "C:\\P", lc_weird: "x", GITHUB_TOKEN: "ghp_x" })).toEqual([
       "-c", "shell_environment_policy.inherit=\"core\"",
       "-c", "shell_environment_policy.set.LANG=\"en_US.UTF-8\"",
       "-c", "shell_environment_policy.set.LC_ALL=\"C\"",
@@ -1406,7 +1409,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     ]);
     // Where toolchains and their caches live: a sandboxed build can't download them again.
     const toolchain = { CARGO_HOME: "/opt/cargo", RUSTUP_HOME: "/opt/rustup", GOPATH: "/opt/go", GOMODCACHE: "/opt/go/mod", JAVA_HOME: "/opt/java", VIRTUAL_ENV: "/w/.venv", XDG_CACHE_HOME: "/c", TERM: "xterm-256color" };
-    expect(codexRoomLaunchFlags(toolchain)).toEqual([
+    expect(environmentFlags(toolchain)).toEqual([
       "-c", "shell_environment_policy.inherit=\"core\"",
       ...Object.entries(toolchain).flatMap(([name, value]) => ["-c", `shell_environment_policy.set.${name}=${JSON.stringify(value)}`]),
       "-c", "memories.use_memories=false",
@@ -1415,22 +1418,120 @@ describe("CodexAppServerAdapter permission profile", () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths);
     const args = fake.spawned[0]?.args ?? [];
-    const flags = codexRoomLaunchFlags(process.env);
+    const flags = codexRoomLaunchFlags(process.env, paths.workspace);
     expect(args.slice(0, flags.length + 1)).toEqual(["app-server", ...flags]);
     expect(args).toContain("default_permissions=\"multicode-room\"");
     await adapter.stop();
     // A Codex without permission profiles keeps them too.
     const unsupported = await startProfiled(await profileFixture(), { handlers: { "permissionProfile/list": () => ({ error: { code: -32601, message: "Method not found" } }) } });
     expect(unsupported.adapter.sandboxStatus()).toMatchObject({ cause: "unsupported" });
-    expect(unsupported.fake.spawned[0]?.args.slice(0, flags.length + 1)).toEqual(["app-server", ...flags]);
+    expect(unsupported.fake.spawned[0]?.args.slice(0, flags.length - 1)).toEqual(["app-server", ...flags.slice(0, -2)]);
+    expect(unsupported.fake.spawned[0]?.args[flags.length]).toMatch(/^projects=.*trust_level = "untrusted"/);
     await unsupported.adapter.stop();
+  });
+
+  it("keeps the project untrusted by every folder Codex may look it up by", async () => {
+    const { workspace } = await profileFixture();
+    const link = path.join(path.dirname(workspace), "link");
+    await symlink(workspace, link, "junction");
+    const cwd = path.join(link, "app");
+    await mkdir(cwd);
+    const projects = untrustedProjects(cwd);
+    const key = (folder: string) => process.platform === "win32" ? folder.toLowerCase() : folder;
+    // The room's folder and those above it, by its real path and by the one given.
+    for (const folder of [path.join(workspace, "app"), workspace, path.dirname(workspace), path.parse(workspace).root, cwd, link]) expect(projects[key(folder)]).toEqual({ trust_level: "untrusted" });
+    // Codex has a drive's paths in lower case under WSL.
+    if (process.platform !== "win32") {
+      expect(Object.keys(untrustedProjects("/mnt/d/Work/App", "linux"))).toEqual(expect.arrayContaining(["/mnt/d/Work/App", "/mnt/d/work/app", "/mnt/d/work"]));
+      expect(untrustedProjects("/mnt/d/Work/App", "darwin")).not.toHaveProperty(["/mnt/d/work/app"]);
+    }
+  });
+
+  it("does not open the room when Codex loads the project's .codex folder all the same", async () => {
+    const paths = await profileFixture();
+    const layer = (disabledReason?: string) => ({ name: { type: "project", dotCodexFolder: path.join(paths.workspace, ".codex") }, version: "1", config: {}, ...(disabledReason ? { disabledReason } : {}) });
+    const configRead = (disabledReason?: string) => () => ({ result: { ...scriptedCodexConfig, layers: [{ name: { type: "user", file: "/home/ana/.codex/config.toml" }, version: "1", config: {} }, layer(disabledReason)] } });
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined });
+    const started = adapter.start({ cwd: paths.workspace });
+    void answer(fake, { "config/read": configRead() }).catch(() => undefined);
+    await expect(started).rejects.toThrow(/^Codex loads the project's .*\.codex although MultiCode told it not to/);
+    expect(sent(fake, "thread/start")).toEqual([]);
+    await adapter.stop();
+    const untrusted = await startProfiled(await profileFixture(), { handlers: { "config/read": configRead("marked as untrusted") } });
+    expect(sent(untrusted.fake, "thread/start")).toHaveLength(1);
+    await untrusted.adapter.stop();
+  });
+
+  describe("AGENTS.md, which Codex leaves out for an untrusted project", () => {
+    const configured = (config: Record<string, unknown>): Handlers => ({ "config/read": () => ({ result: { ...scriptedCodexConfig, config: { ...scriptedCodexConfig.config, ...config } } }) });
+    const instructions = async (files: Record<string, string>, config: Record<string, unknown> = {}) => {
+      const paths = await profileFixture();
+      for (const [name, text] of Object.entries(files)) await writeFile(path.join(paths.workspace, name), text);
+      const { adapter, fake } = await startProfiled(paths, { handlers: configured(config) });
+      await adapter.stop();
+      return sent(fake, "thread/start")[0]?.params?.developerInstructions;
+    };
+    const told = (name: string, text: string) => `Project instructions from ${name} in the workspace root:\n\n${text}`;
+
+    it("goes to the model after the host's own instructions", async () => {
+      expect(await instructions({ "AGENTS.md": "Use tabs." })).toBe(told("AGENTS.md", "Use tabs."));
+      expect(await instructions({ "AGENTS.md": "Use tabs." }, { developer_instructions: "Be brief." })).toBe(`Be brief.\n\n${told("AGENTS.md", "Use tabs.")}`);
+      // Without one Codex has the host's own from its config.
+      expect(await instructions({}, { developer_instructions: "Be brief." })).toBeUndefined();
+    });
+
+    it("follows Codex's order and settings", async () => {
+      expect(await instructions({ "AGENTS.md": "a", "AGENTS.override.md": "b" })).toBe(told("AGENTS.override.md", "b"));
+      expect(await instructions({ "GUIDE.md": "g" }, { project_doc_fallback_filenames: ["../secret", "GUIDE.md"] })).toBe(told("GUIDE.md", "g"));
+      expect(await instructions({ "AGENTS.md": "12345678" }, { project_doc_max_bytes: 4 })).toBe("Project instructions from AGENTS.md in the workspace root (truncated):\n\n1234");
+      expect(await instructions({ "AGENTS.md": "a" }, { project_doc_max_bytes: 0 })).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === "win32")("is left out when it links to a file the room may not read, or isn't a file", async () => {
+      for (const make of [
+        (file: string) => symlink(".env", file),
+        (file: string) => symlink("../home/notes", file),
+        (file: string) => mkdir(file),
+      ]) {
+        const paths = await profileFixture();
+        await writeFile(path.join(paths.workspace, ".env"), "TOKEN=canary");
+        await writeFile(path.join(paths.home, "notes"), "canary");
+        await make(path.join(paths.workspace, "AGENTS.md"));
+        const { adapter, fake } = await startProfiled(paths);
+        expect(sent(fake, "thread/start")[0]?.params).not.toHaveProperty("developerInstructions");
+        await adapter.stop();
+      }
+    });
+
+    it("goes with a resumed conversation's first turn", async () => {
+      const paths = await profileFixture();
+      await writeFile(path.join(paths.workspace, "AGENTS.md"), "Use tabs.");
+      const { adapter, fake } = await startProfiled(paths, { resumeThreadId: "thr_saved" });
+      expect(sent(fake, "thread/resume")[0]?.params).toMatchObject({ developerInstructions: told("AGENTS.md", "Use tabs.") });
+      const turn = async (turnId: string) => {
+        const prompted = adapter.sendPrompt({ promptId: turnId, text: "Go" });
+        let request = await fake.nextWrite();
+        while (request.method !== "turn/start") {
+          if (request.id !== undefined) fake.send({ id: request.id, result: {} });
+          request = await fake.nextWrite();
+        }
+        fake.send({ id: request.id!, result: { turn: { id: turnId } } });
+        await prompted;
+        fake.send({ method: "turn/completed", params: { threadId: "thr_saved", turn: { id: turnId, status: "completed" } } });
+        return request.params;
+      };
+      expect(await turn("t1")).toMatchObject({ additionalContext: { project_instructions: { value: told("AGENTS.md", "Use tabs."), kind: "application" } } });
+      await vi.waitFor(async () => { expect(await turn("t2")).not.toHaveProperty("additionalContext"); });
+      await adapter.stop();
+    });
   });
 
   it("turns off the host's MCP servers, ChatGPT apps and plugins in the room's thread", async () => {
     const paths = await profileFixture();
     const configRead = { result: { config: { mcp_servers: { payroll: { command: "node", args: ["payroll.mjs"], enabled: true }, "docs.search": { url: "https://mcp.example.invalid", enabled: false } } }, origins: {}, layers: null } };
     const { adapter, fake } = await startProfiled(paths, { handlers: { "config/read": () => configRead } });
-    expect(sent(fake, "config/read").map((message) => message.params)).toEqual([{ includeLayers: false, cwd: paths.workspace }]);
+    expect(sent(fake, "config/read").map((message) => message.params)).toEqual([{ includeLayers: true, cwd: paths.workspace }]);
     const config = { mcp_servers: { payroll: { enabled: false }, "docs.search": { enabled: false } }, features: { apps: false, plugins: false } };
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room", config });
     // config/read comes before the thread opens, after the sandbox checks.
@@ -3446,7 +3547,7 @@ describe("Codex MCP servers the host shares", () => {
     const { fake, adapter } = await sharing();
     const config = { mcp_servers: { payroll: { enabled: false }, docs: sharedDocs }, features: { apps: false, plugins: false, tool_call_mcp_elicitation: true } };
     expect(fake.written().find((message) => message.method === "thread/start")?.params).toMatchObject({ config });
-    // Sharing reads each layer, to refuse a server the project's config touches.
+    // Each layer, to refuse a server the project's config touches.
     expect(fake.written().find((message) => message.method === "config/read")?.params).toEqual({ includeLayers: true, cwd: process.cwd() });
     expect(adapter.configuration().mcpServers).toEqual(["docs"]);
     expect(JSON.stringify(adapter.configuration())).not.toContain("tok-9f2e");

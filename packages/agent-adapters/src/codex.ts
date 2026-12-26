@@ -23,7 +23,7 @@ import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactRequestSecrets, terminalDiagnostics } from "./diagnostics.js";
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexApprovalRequest, codexTokenUsage, createCodexNormalizationState, fileChangeApprovalDetails, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
-import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
+import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexProjectInstructions, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, loadedProjectLayer, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
 import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
@@ -782,7 +782,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private launch(cwd: string, flags: readonly string[]): CodexProcess {
     // Stopped while Codex was being started again without the profile (connect).
     if (this.stopping) throw new Error("the agent was stopped");
-    const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", ...codexRoomLaunchFlags(this.options.environment ?? process.env), ...flags, "--stdio"], {
+    const child = (this.options.spawnProcess ?? defaultCodexSpawn)(this.options.executable ?? "codex", ["app-server", ...codexRoomLaunchFlags(this.options.environment ?? process.env, cwd), ...flags, "--stdio"], {
       cwd,
       ...(this.options.environment ? { env: this.options.environment } : {}),
     });
@@ -1019,11 +1019,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!models.length) models = await cachedCodexModels(this.options.environment);
 
     // Fail closed: a room whose thread could still reach the host's MCP servers must not open.
-    // Sharing a server needs each layer's own tables, to refuse one a project's config defines or changes (codexRoomThreadConfig).
+    // The layers say whether a project's config is loaded, and which servers it has a table for.
     const sharing = this.options.mcpServers?.length ? this.options.mcpServers : [];
-    const configRead = await this.request("config/read", { includeLayers: sharing.length > 0, cwd: options.cwd } satisfies ConfigReadParams).catch((error: unknown) => {
+    const configRead = await this.request("config/read", { includeLayers: true, cwd: options.cwd } satisfies ConfigReadParams).catch((error: unknown) => {
       throw new Error(`Codex did not report its configuration (${error instanceof Error ? error.message : String(error)}), so MultiCode can't turn off the host's MCP servers for the room`);
     });
+    const loaded = loadedProjectLayer(configRead.layers);
+    if (loaded) throw new Error(loaded);
+    const config = object(configRead.config);
+    const instructions = this.policy ? await codexProjectInstructions(config, this.policy) : undefined;
     const roomConfig = codexRoomThreadConfig(configRead, sharing.length ? { names: sharing, filter: this.options.mcpFilter! } : undefined);
 
     // A thread started or resumed under the profile must report it; a Codex
@@ -1035,6 +1039,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       approvalPolicy: codexApprovalPolicy(mode),
       approvalsReviewer: "user",
       ...(this.profileActive ? { permissions: codexRoomProfileId } : { sandbox: mode === "plan" ? "read-only" : "workspace-write" }),
+      // In place of the host's own, so with those first.
+      ...(instructions ? { developerInstructions: [string(config?.developer_instructions), instructions].filter(Boolean).join("\n\n") } : {}),
       config: { ...roomConfig, ...(this.profileActive ? profileConfig : workspaceSandboxConfig) },
     }) as const satisfies Partial<ThreadStartParams> & Partial<ThreadResumeParams>;
     // Nothing in the workspace may keep the room from starting, or cost it the rest of the profile.
@@ -1094,7 +1100,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Fail closed: a room whose mode Codex would not keep must not open.
     const refused = refusedThreadPolicy(result, codexApprovalPolicy(mode), this.profileActive && applied(result));
     if (refused) throw new Error(refused);
-    if (resumed) await this.disableThreadMemories(threadId);
+    if (resumed) {
+      await this.disableThreadMemories(threadId);
+      this.resumedInstructions = instructions;
+    }
     this.threadModel = string(result.model) ?? string(thread?.model);
     this.applied = { ...this.policyState(mode), collaboration: string(object(result.collaborationMode)?.mode) };
     // Never what the room was told: the first turn then sends the room's own sandbox, which Codex keeps.
@@ -1150,6 +1159,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     };
   }
 
+  /**
+   * AGENTS.md for a resumed thread's first turn. Codex doesn't tell the model a thread's new developerInstructions once
+   * the conversation has begun, and says that an AGENTS.md it read itself, as it did for rooms before 0.8.2, no longer
+   * applies. It leaves out what the conversation already has from here.
+   */
+  private resumedInstructions: string | undefined;
+
   async sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }> {
     const { threadId } = this;
     if (!threadId) throw new Error("Codex adapter is not started");
@@ -1163,6 +1179,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         clientUserMessageId: prompt.promptId,
         input: codexInput(prompt),
         summary: "auto",
+        ...(this.resumedInstructions ? { additionalContext: { project_instructions: { value: this.resumedInstructions, kind: "application" } } } : {}),
         ...(prompt.model ? { model: prompt.model } : {}),
         // Codex types effort as an open string (ReasoningEffort); the model catalog lists the valid ones.
         ...(prompt.effort ? { effort: prompt.effort satisfies ReasoningEffort } : {}),
@@ -1170,6 +1187,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       } satisfies CodexTurnStartParams);
       const turnId = string(object(result.turn)?.id);
       if (!turnId) throw new Error("Codex turn/start returned no turn ID");
+      this.resumedInstructions = undefined;
       if (turnId !== this.lastCompletedTurnId) this.activeTurnId = turnId;
       this.turnApplied(state);
       this.noteRoomTurn(turnId);
