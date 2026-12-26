@@ -55,6 +55,8 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
   if (pullRequest) head.append(pullRequest);
   // Diffs are against HEAD, so per-file accept and revert only act on the newest card.
   const fileActions = latest && !turnUndone && state.canApprove && state.connection === 'connected';
+  // A running turn may be changing the files again, so what would be staged is not what this card shows.
+  const canAccept = fileActions && !state.activeTurnIds?.length;
   const accepted = new Set(state.acceptedFiles || []);
 
   const list = node('div', 'change-files');
@@ -80,7 +82,7 @@ export function renderChanges(item: WebviewTimelineItem, latest: boolean) {
     line.append(row);
     if (fileActions) {
       const actions = node('div', 'file-actions');
-      if (!accepted.has(file.path)) actions.append(actionButton('icon file-action', 'check', 'Accept ' + file.path, 'Accept (stage) ' + file.path, () => post('acceptFile', { file: file.path })));
+      if (canAccept && !accepted.has(file.path)) actions.append(actionButton('icon file-action', 'check', 'Accept ' + file.path, 'Accept (stage) ' + file.path, () => post('acceptFile', { file: file.path, turnId: item.turnId })));
       actions.append(actionButton('icon file-action danger', 'discard', 'Discard changes to ' + file.path, 'Discard changes to ' + file.path, () => post('revertFile', { file: file.path })));
       line.append(actions);
     }

@@ -81,6 +81,8 @@ export class TurnHistory {
   private pendingAuthor: string | undefined;
   private readonly turns = new Map<string, TurnRecord>();
   private readonly activeTurns = new Set<string>();
+  /** The last turn that began since this host started. */
+  private latestTurn: string | undefined;
   /** Completed turns with snapshots, oldest first. */
   private readonly completed: string[] = [];
 
@@ -150,6 +152,7 @@ export class TurnHistory {
 
   turnStarted(turnId: string): void {
     this.activeTurns.add(turnId);
+    this.latestTurn = turnId;
     if (this.turns.has(turnId) || !this.pendingBefore) return;
     this.turns.set(turnId, { before: this.pendingBefore, ...(this.pendingAuthor ? { author: this.pendingAuthor } : {}) });
     this.pendingBefore = undefined;
@@ -175,6 +178,9 @@ export class TurnHistory {
       if (action.action === "undo-turn") return this.undo(action.turnId, actorName);
       if (action.action === "rewind") return this.rewind(action.turnId, actorName, action.conversation === true);
       const file = assertRepositoryPath(action.path);
+      if (action.action === "accept-file" && action.turnId !== undefined && this.latestTurn !== undefined && action.turnId !== this.latestTurn) {
+        throw new Error(`Not accepting ${file}: the agent has gone on working since that diff. Look at the latest changes first.`);
+      }
       this.policy ??= AgentPolicy.create({ workspace: this.cwd });
       const resolved = await resolveRoomTarget(await this.policy, this.cwd, file, "workspace-action");
       if ("refused" in resolved) throw new Error(`Not changing ${file}: ${resolved.refused}. Change it on the host directly.`);

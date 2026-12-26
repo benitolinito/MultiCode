@@ -21,7 +21,8 @@ import type { UsageReport } from "./usage.js";
 export const workspaceActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("undo-turn"), turnId: z.string().min(1).max(256) }),
   z.object({ action: z.literal("revert-file"), path: z.string().min(1).max(2_048) }),
-  z.object({ action: z.literal("accept-file"), path: z.string().min(1).max(2_048) }),
+  /** `turnId`: the turn whose diff the person looked at; the host refuses once a later turn began. An older host strips it. */
+  z.object({ action: z.literal("accept-file"), path: z.string().min(1).max(2_048), turnId: z.string().min(1).max(256).exactOptional() }),
   /**
    * Discard one hunk of a file's uncommitted change: `hunk` is its `diffHunkId`. Sent only to a host whose welcome lists
    * `hostFeature.revertHunk`; an older host refuses the message as invalid.

@@ -1223,13 +1223,22 @@ describe("changes", () => {
     turnCompleted("t1"),
   ];
 
+  it("offers no Accept while a turn is running, which may be changing the file again", async () => {
+    const m = await mountRoom();
+    await m.room(...changedTurn(), turnStarted("t2"));
+    expect(document.querySelector('[aria-label="Accept src/a.ts"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Discard changes to src/a.ts"]')).not.toBeNull();
+    await m.room(turnCompleted("t2"));
+    expect(document.querySelector('[aria-label="Accept src/a.ts"]')).not.toBeNull();
+  });
+
   it("accepts, reverts, undoes and opens a pull request from the latest card", async () => {
     const m = await mountRoom();
     await m.room(...changedTurn());
     const card = $("#conversation .changes");
     expect(text($(".changes-title", card))).toBe("2 files changed");
     await click($('[aria-label="Accept src/a.ts"]', card));
-    expect(m.actions.acceptFile).toHaveBeenCalledWith("src/a.ts");
+    expect(m.actions.acceptFile).toHaveBeenCalledWith("src/a.ts", "t1");
     await click($('[aria-label="Discard changes to src/b.ts"]', card));
     expect(m.actions.revertFile).toHaveBeenCalledWith("src/b.ts");
     await click($("button.undo", card));

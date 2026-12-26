@@ -137,7 +137,7 @@ export class MultiCodeController implements vscode.Disposable {
       rewindToPrompt: (promptId) => rewindToPrompt(this, promptId),
       revertFile: (file) => workspaceAction(this, { action: "revert-file", path: file }),
       revertHunk: (file, hunk) => workspaceAction(this, { action: "revert-hunk", path: file, hunk }),
-      acceptFile: (file) => workspaceAction(this, { action: "accept-file", path: file }),
+      acceptFile: (file, turnId) => workspaceAction(this, { action: "accept-file", path: file, ...(turnId ? { turnId } : {}) }),
       searchFiles: (query) => this.searchWorkspaceFiles(query),
       approve: (requestId, decision, options) => this.chatAction(this.actions.approve(requestId, decision, options), true),
       answer: (requestId, answers, digest) => this.chatAction(this.actions.answer(requestId, answers, digest), true),

@@ -173,6 +173,23 @@ describe("TurnHistory", () => {
     expect(await read(root, "new.txt")).toBeUndefined();
   });
 
+  it("accepts a file only from the latest turn's diff, when the request names the turn", async () => {
+    const root = await repository();
+    const turns = new TurnHistory(root);
+    await writeFile(path.join(root, "a.txt"), "changed\n");
+    // A host that was restarted knows of no turn yet.
+    await turns.apply({ action: "accept-file", path: "a.txt", turnId: "t0" }, "Ben");
+    turns.turnStarted("t1");
+    await turns.turnCompleted("t1");
+    turns.turnStarted("t2");
+    await writeFile(path.join(root, "b.txt"), "changed by the next turn\n");
+    await expect(turns.apply({ action: "accept-file", path: "b.txt", turnId: "t1" }, "Ben")).rejects.toThrow(/the agent has gone on working since that diff/);
+    expect(await staged(root)).toEqual(["a.txt"]);
+    await turns.turnCompleted("t2");
+    await turns.apply({ action: "accept-file", path: "b.txt", turnId: "t2" }, "Ben");
+    expect(await staged(root)).toEqual(["a.txt", "b.txt"]);
+  });
+
   it("reverts and accepts single files", async () => {
     const root = await repository();
     const turns = new TurnHistory(root);
