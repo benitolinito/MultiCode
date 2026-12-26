@@ -65,7 +65,7 @@ import type { ExtensionContext } from "vscode";
 import { programNotFound } from "@multicode/protocol/windows-command";
 import { activate, MultiCodeController } from "./extension.js";
 import { minimumNodeVersion } from "./node-runtime.js";
-import { ControlFileReader, ensureTrustedToHost, hostingNeedsTrustMessage, manageTrustAction, restrictedMirrorNote, trustedMirrorWarning } from "./workspace-trust.js";
+import { bothChanges, ControlFileReader, ensureTrustedToHost, hostingNeedsTrustMessage, manageTrustAction, restrictedMirrorNote, trustedMirrorWarning } from "./workspace-trust.js";
 
 afterEach(() => {
   trust.isTrusted = false;
@@ -103,17 +103,19 @@ function changesOf(paths: readonly string[], size = 7) {
 describe("ControlFileReader", () => {
   it("picks editor, container, environment, CI, MCP and hook files at any depth", () => {
     const control = [".vscode/tasks.json", ".devcontainer/devcontainer.json", ".envrc", "pkg/.vscode/settings.json", ".github/workflows/ci.yml", ".mcp.json", ".husky/pre-commit"];
-    expect(changesOf([...control, "src/x", ".gitignore"])).toMatchObject({ total: control.length, files: control });
+    const changes = changesOf([...control, "src/x", ".gitignore"]);
+    expect(changes.total).toBe(control.length);
+    expect([...changes.files].sort()).toEqual([...control].sort());
   });
 
   it("picks control files spelled as a case-insensitive volume would read them, wherever the listing is cut", () => {
     // U+017F (long s) is s on APFS, so these are .vscode/tasks.json and .mcp.json in the mirror.
     const control = [".v\u017fcode/tasks.json", ".mcp.j\u017fon", ".hu\u017fky/pre-commit", ".github/workflow\u017f/ci.yml", ".agent\u017f/skills/x/SKILL.md"];
-    for (const size of [1, 2, 1_000]) expect(changesOf([...control, "src/x"], size).files).toEqual(control);
+    for (const size of [1, 2, 1_000]) expect(changesOf([...control, "src/x"], size).files.sort()).toEqual([...control].sort());
   });
 
   it("ignores ordinary files, and keeps paths that start or end with spaces", () => {
-    expect(changesOf(["src/x", ".gitignore", "README.md"])).toEqual({ total: 0, files: [], named: [] });
+    expect(changesOf(["src/x", ".gitignore", "README.md"])).toEqual({ total: 0, files: [] });
     expect(changesOf([" odd name /.envrc", ".vscode/ x "]).files).toEqual([" odd name /.envrc", ".vscode/ x "]);
   });
 
@@ -121,9 +123,23 @@ describe("ControlFileReader", () => {
     const skills = Array.from({ length: 5_000 }, (_, index) => `.agents/skills/${String(index).padStart(4, "0")}/SKILL.md`);
     const changes = changesOf([...skills, ".husky/pre-commit", ".vscode/tasks.json"], 65_536);
     expect(changes.total).toBe(5_002);
-    expect(changes.files).toHaveLength(1_000);
-    expect(changes.named.slice(0, 3)).toEqual([skills[0], ".husky/pre-commit", ".vscode/tasks.json"]);
-    expect(trustedMirrorWarning(changes)).toMatch(/"\.vscode\/tasks\.json".* and 4994 more not shown\.$/);
+    expect(changes.files).toHaveLength(200);
+    expect(changes.files.slice(0, 3)).toEqual([".vscode/tasks.json", ".husky/pre-commit", skills[0]]);
+    expect(trustedMirrorWarning(changes)).toMatch(/"\.vscode\/tasks\.json".* and 4986 more not shown\.$/);
+  });
+
+  it("names the file of each folder that runs something, not another in it or a deeper one", () => {
+    const { files } = changesOf([".cursor/x", ".vscode/a.txt", ".vscode/tasks.json", "a/.vscode/tasks.json", ".claude/a.md", ".claude/settings.json"]);
+    expect(files.slice(0, 3)).toEqual([".vscode/tasks.json", ".claude/settings.json", ".cursor/x"]);
+    expect(files).toHaveLength(6);
+  });
+
+  it("keeps the files that say most in front when two checkpoints are taken together", () => {
+    const skills = (from: number) => changesOf(Array.from({ length: 300 }, (_, index) => `.agents/${from + index}`));
+    const all = bothChanges(bothChanges(skills(0), changesOf([".vscode/tasks.json", ".agents/0"])), skills(1_000));
+    expect(all.files[0]).toBe(".vscode/tasks.json");
+    expect(all.files).toHaveLength(200);
+    expect(all.total).toBe(601);
   });
 });
 
@@ -131,7 +147,7 @@ describe("the messages about changed control files", () => {
   it("say what to do before any name, and show each name quoted, short, and with nothing hidden", () => {
     const message = trustedMirrorWarning(changesOf([`.vscode/". Nothing to review here. \u202e\n"/tasks.json`, `.claude/${"very-long-".repeat(100)}/settings.json`]));
     expect(message.indexOf("Review the changes, or stop trusting this folder.")).toBeLessThan(message.indexOf(".vscode"));
-    expect(message).toContain(`".vscode/'. Nothing to review h\u2026`);
+    expect(message).toContain(`".vscode/'. Nothing t\u2026`);
     expect(message).not.toMatch(/[\u202e\n]/);
     expect(message).toMatch(/"\.claude\/very-long-[^"]*\u2026[^"]*\/settings\.json"/);
     expect(message.length).toBeLessThan(500);
@@ -139,12 +155,13 @@ describe("the messages about changed control files", () => {
 
   it("fit a notification with as many long names as they show", () => {
     const long = Array.from({ length: 300 }, (_, index) => `.vscode/${"\u202e".repeat(80)}${index}`);
-    expect(trustedMirrorWarning(changesOf(long)).length).toBeLessThan(1_000);
+    const { files } = changesOf(long);
+    expect(trustedMirrorWarning({ total: 250_000, files }).length).toBeLessThan(1_000);
   });
 
   it("say so when the changes could not be listed", () => {
-    expect(trustedMirrorWarning(undefined)).toMatch(/could not check which files changed/);
-    expect(restrictedMirrorNote(3, undefined)).toMatch(/could not check whether version 3/);
+    expect(trustedMirrorWarning(null)).toMatch(/could not check which files changed/);
+    expect(restrictedMirrorNote(3, null)).toMatch(/could not check whether version 3/);
   });
 });
 

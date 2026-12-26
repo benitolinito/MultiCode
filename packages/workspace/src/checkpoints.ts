@@ -352,6 +352,17 @@ export class MirrorCheckoutTooLargeError extends Error {
   }
 }
 
+/**
+ * Thrown when git stopped while writing a checkpoint's files into the mirror. Some of them, or all but one, are there
+ * already, so whoever warns of what a checkpoint changes must hear of this one too.
+ */
+export class MirrorCheckoutIncompleteError extends Error {
+  constructor(readonly workspace: MirroredWorkspaceState, cause: unknown) {
+    super(`Workspace checkpoint could not be written to the shared workspace mirror completely: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "MirrorCheckoutIncompleteError";
+  }
+}
+
 const byteCount = (bytes: number) => bytes % (1024 * 1024) ? `${bytes} bytes` : `${bytes / (1024 * 1024)} MiB`;
 
 const unreadableBundle = () => new Error("Received workspace checkpoint has an unreadable bundle");
@@ -763,7 +774,8 @@ export async function applyPortableWorkspaceCheckpoint(options: {
     // `reset --hard` would leave them behind. The working tree was verified to equal
     // marker.commit above; track that tree so files the new checkpoint deletes are removed.
     if (marker) await git(workspacePath, ["read-tree", marker.commit]);
-    await git(workspacePath, ["reset", "--hard", receivedCommit]);
+    await git(workspacePath, ["reset", "--hard", receivedCommit])
+      .catch((error: unknown) => { throw new MirrorCheckoutIncompleteError({ roomId, root: workspacePath, sequence: options.checkpoint.sequence, commit: receivedCommit }, error); });
     await git(workspacePath, ["reset", "--mixed", receivedBaseCommit]);
 
     const nextMarker: MirroredWorkspaceMarker = {

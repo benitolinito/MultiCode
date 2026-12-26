@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { RoomClientMessage, WorkspaceCheckpointDescriptor } from "@multicode/protocol";
-import { adoptUnchangedPortableCheckpoint, applyPortableWorkspaceCheckpoint, decryptWorkspaceCheckpointBundle, MirrorCheckoutTooLargeError, readMirrorState } from "./checkpoints.js";
+import { adoptUnchangedPortableCheckpoint, applyPortableWorkspaceCheckpoint, decryptWorkspaceCheckpointBundle, MirrorCheckoutIncompleteError, MirrorCheckoutTooLargeError, readMirrorState } from "./checkpoints.js";
 import type { MirroredWorkspaceState } from "./types.js";
 
 export interface MirrorReceiverOptions {
@@ -155,8 +155,9 @@ export class MirrorReceiver {
         });
       } catch (error) {
         // A thin bundle that would not apply (the mirror lost its `have`, say) is asked for again in full. A tree too
-        // large to check out is refused in full too, so it is not asked for again.
-        if (typeof prerequisite !== "string" || error instanceof MirrorCheckoutTooLargeError) throw error;
+        // large to check out is refused in full too, and one written in part leaves a mirror that takes no other, so
+        // those are not asked for again.
+        if (typeof prerequisite !== "string" || error instanceof MirrorCheckoutTooLargeError || error instanceof MirrorCheckoutIncompleteError) throw error;
         this.failed(error instanceof Error ? error : new Error(String(error)), transfer);
         return;
       }

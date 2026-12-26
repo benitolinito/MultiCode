@@ -372,7 +372,9 @@ async function mirroringBridge(welcome?: RoomServerMessage, sharedDataDirectory?
     undefined,
     mirrorChanges,
   );
-  cleanups.push(() => bridge.dispose(), host.close, () => rm(dataDirectory, { recursive: true, force: true }));
+  cleanups.push(() => bridge.dispose(),
+    // Git may still be looking at the last checkpoint, which keeps Windows from removing the folder.
+    host.close, () => rm(dataDirectory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   bridge.connect(host.url, `${code}.${secret}`, "Grace");
   await waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true));
   const requests = () => host.received.filter((message) => (message as { type: string }).type === "workspace.checkpoint.request");
@@ -580,23 +582,28 @@ async function hostCheckpointChain(steps: Record<string, string>[]) {
     const internal = await createWorkspaceCheckpoint({ cwd: repository, roomId: "room-1", sequence, baseCommit, ...(parentCommit ? { parentCommit } : {}) });
     if (!internal) throw new Error("Expected a checkpoint");
     parentCommit = internal.commit;
-    const { commit, ref, bundle } = await fullMirrorBundle(repository, baseCommit, internal.commit);
-    const encrypted = encryptWorkspaceCheckpointBundle(roomContentKeys(secret, code).checkpoint, sequence, bundle);
-    checkpoints.push({
-      chunks: [encrypted.toString("base64")],
-      descriptor: {
-        sequence,
-        baseCommit,
-        commit,
-        ref,
-        bundleBytes: encrypted.byteLength,
-        bundleHash: createHash("sha256").update(encrypted).digest("hex"),
-        chunkCount: 1,
-        createdAt: new Date().toISOString(),
-      },
-    });
+    checkpoints.push(await checkpointOf(repository, baseCommit, internal.commit, sequence));
   }
   return checkpoints;
+}
+
+/** The checkpoint a host sends for `sourceTree`, in one chunk. */
+async function checkpointOf(repository: string, baseCommit: string, sourceTree: string, sequence: number): Promise<{ descriptor: WorkspaceCheckpointDescriptor; chunks: string[] }> {
+  const { commit, ref, bundle } = await fullMirrorBundle(repository, baseCommit, sourceTree);
+  const encrypted = encryptWorkspaceCheckpointBundle(roomContentKeys(secret, code).checkpoint, sequence, bundle);
+  return {
+    chunks: [encrypted.toString("base64")],
+    descriptor: {
+      sequence,
+      baseCommit,
+      commit,
+      ref,
+      bundleBytes: encrypted.byteLength,
+      bundleHash: createHash("sha256").update(encrypted).digest("hex"),
+      chunkCount: 1,
+      createdAt: new Date().toISOString(),
+    },
+  };
 }
 
 describe("CollaborationBridge control-file changes in the mirror", () => {
@@ -725,6 +732,71 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     trust.isTrusted = true;
     await mirrorChanges.check();
     expect(showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  /** A repository with one commit after another, each made of git fast-import's file changes; `:1` and `:2` are two files, and a link's text can be given. */
+  async function importedCommits(...steps: string[][]) {
+    const repository = await mkdtemp(path.join(tmpdir(), "multicode-bridge-commits-"));
+    cleanups.push(() => rm(repository, { recursive: true, force: true }));
+    await execFileAsync("git", ["init", "-q", repository]);
+    const data = (text: string) => `data ${text.length}\n${text}\n`;
+    const importing = execFileAsync("git", ["-C", repository, "fast-import", "--quiet", "--done"]);
+    importing.child.stdin?.end([
+      ...["one", "two"].map((text, index) => `blob\nmark :${index + 1}\n${data(text)}`),
+      ...steps.map((changes) => `commit refs/heads/steps\ncommitter M <m@example.invalid> 0 +0000\n${data("")}${changes.map((change) => `${change}\n`).join("")}\n`),
+      "done\n",
+    ].join(""));
+    await importing;
+    return { repository, commits: (await git(repository, "rev-list", "--reverse", "refs/heads/steps")).split("\n") };
+  }
+  const apply = (changes: MirrorChanges, root: string, previous: string | undefined, commit: string | undefined) => changes.applied({ roomId: "room-1", root, sequence: 2, commit: commit as string }, { previous });
+
+  it("still says what a window without the mirror open applied when the next checkpoint put it back", async () => {
+    const { repository, commits: [first, second] } = await importedCommits(["M 100644 :1 file.txt"], ["M 100644 :1 .vscode/tasks.json"]);
+    const changes = new MirrorChanges();
+    await apply(changes, repository, first, second);
+    await apply(changes, repository, second, first);
+    trust.folders = [repository];
+    trust.isTrusted = true;
+    await changes.check();
+    expect(warnings()).toEqual([expect.stringContaining(`".vscode/tasks.json"`)]);
+  });
+
+  it("warns of settings a checkpoint changed before git failed on another of its files", async () => {
+    // No common file system takes a name of 256 characters, so the checkout stops there, after `.vscode`.
+    const { repository, commits: [base, broken] } = await importedCommits(["M 100644 :1 file.txt"], ["M 100644 :1 .vscode/tasks.json", `M 100644 :1 ${"x".repeat(256)}`]);
+    const first = await checkpointOf(repository, base as string, base as string, 1), second = await checkpointOf(repository, base as string, broken as string, 2);
+    const { synchronized, requests, announce, transfer, toasts, mirrorChanges } = await mirroringBridge();
+    announce(first.descriptor);
+    await waitFor(() => expect(requests()).toHaveLength(1));
+    transfer(first.descriptor, first.chunks);
+    await waitFor(() => expect(synchronized).toHaveLength(1));
+    trust.folders = [synchronized[0]?.root as string];
+    await mirrorChanges.check();
+    trust.isTrusted = true;
+    announce(second.descriptor);
+    await waitFor(() => expect(requests()).toHaveLength(2));
+    transfer(second.descriptor, second.chunks);
+    await waitFor(() => expect(toasts()).toEqual([expect.stringContaining("could not be written to the shared workspace mirror completely")]));
+    expect(warnings()).toEqual([expect.stringContaining(`".vscode/tasks.json"`)]);
+    expect(synchronized).toHaveLength(1);
+  });
+
+  it("warns of a changed file behind a linked settings folder, and in a folder git takes for a repository", async () => {
+    const link = (file: string, target: string) => `M 120000 inline ${file}\ndata ${target.length}\n${target}`;
+    const { repository, commits } = await importedCommits(
+      [link(".vscode", "config"), link("config/team", "../shared"), ...["config/tasks.json", "shared/x.json", "lib/a/HEAD", "lib/a/config", "lib/a/objects/x", "lib/a/refs/x", "lib/b/HEAD", "lib/b/config"].map((file) => `M 100644 :1 ${file}`)],
+      ...["config/tasks.json", "shared/x.json", "lib/a/config", "lib/b/config"].map((file) => [`M 100644 :2 ${file}`]),
+    );
+    // Not every Windows account may make links; git then writes them as files, which no tool follows.
+    const last = commits.at(-1) as string;
+    const linked = await git(repository, "-c", "core.symlinks=true", "reset", "-q", "--hard", last).then(() => true, () => false);
+    if (!linked) await git(repository, "-c", "core.symlinks=false", "reset", "-q", "--hard", last);
+    trust.folders = [repository];
+    trust.isTrusted = true;
+    const changes = new MirrorChanges();
+    for (const [index, commit] of commits.entries()) if (index) await apply(changes, repository, commits[index - 1], commit);
+    expect(warnings().map((message) => /Changed: (.*)$/.exec(message)?.[1])).toEqual([...(linked ? [`"config/tasks.json".`, `"shared/x.json".`] : []), `"lib/a/config".`]);
   });
 
   it("warns when the changed files can't be listed", async () => {

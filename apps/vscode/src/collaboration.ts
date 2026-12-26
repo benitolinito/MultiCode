@@ -13,7 +13,7 @@ import type {
   WorkspaceAction,
   WorkspaceDiff,
 } from "@multicode/protocol";
-import { MirrorReceiver, readMirrorState, type MirroredWorkspaceState } from "@multicode/workspace";
+import { MirrorCheckoutIncompleteError, MirrorReceiver, readMirrorState, type MirroredWorkspaceState } from "@multicode/workspace";
 import { MirrorChanges } from "./mirror-changes.js";
 import { unreachableMessage } from "./notice.js";
 import { errorText, notify } from "./notify.js";
@@ -406,6 +406,11 @@ export class CollaborationBridge implements vscode.Disposable {
         : undefined;
       this.transferring = { previous };
       try { await receiver.complete(message.sequence); }
+      catch (error) {
+        // Part of its files are in the mirror, where they count as much as those of a whole one.
+        if (error instanceof MirrorCheckoutIncompleteError) await this.mirrorChanges.applied(error.workspace, { previous });
+        throw error;
+      }
       finally { this.transferring = undefined; }
       return;
     }
