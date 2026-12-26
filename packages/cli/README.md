@@ -61,8 +61,10 @@ npm i -g @benitolinito/multicode
 multicode --version
 ```
 
-Or run it once without installing: `npx @benitolinito/multicode <command>`.
-To update, run `npm i -g @benitolinito/multicode@latest`.
+Or join a room without installing: `npx @benitolinito/multicode join`. Don't
+host with `npx`: in a repository it runs a copy from the project's
+`node_modules` if there is one, and people in a room can have files there
+changed. To update, run `npm i -g @benitolinito/multicode@latest`.
 
 The package is scoped. The unscoped `multicode` package on npm is an unrelated
 project, so don't run `npm i -g multicode` or `npx multicode`.
