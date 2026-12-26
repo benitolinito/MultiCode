@@ -227,3 +227,11 @@ describe("sending a decision once", () => {
     expect(box.closest(".decision-own")).not.toBeNull();
   });
 });
+
+describe("renderSignature", () => {
+  it("tells apart texts that a short hash would not", async () => {
+    const { renderSignature } = await import("./dom.js");
+    // The same length and the same 32-bit FNV-1a hash.
+    expect(renderSignature("Fix 66pf8")).not.toBe(renderSignature("Fix 6nrj6"));
+  });
+});

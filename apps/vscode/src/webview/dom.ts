@@ -87,15 +87,8 @@ export const setColorScope = (next: string) => {
   activityScrollState.clear();
   return true;
 };
-export const renderSignature = (value: unknown) => {
-  const serialized = JSON.stringify(value);
-  let hash = 2166136261;
-  for (let index = 0; index < serialized.length; index += 1) {
-    hash ^= serialized.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return serialized.length + ':' + (hash >>> 0).toString(36);
-};
+/** What a part of the page was drawn from. The whole of it, not a short hash: others write it, and could find two texts with the same hash. */
+export const renderSignature = (value: unknown) => JSON.stringify(value);
 /** Tags a freshly built conversation child with what it rendered, so reconciliation can keep the live node. */
 export const signElement = (element: Element, value: unknown) => { renderSignatures.set(element, renderSignature(value)); };
 export const reconcileConversationChildren = (box: HTMLElement, desiredChildren: HTMLElement[]) => {
