@@ -106,7 +106,10 @@ export function normalizePolicySegment(segment: string, platform: PolicyPlatform
   let name = foldPolicyCase(segment.replace(ignorableCodePoints, "").normalize("NFKC"));
   const stream = name.indexOf(":");
   if (stream >= 0) name = name.slice(0, stream);
-  name = name.replace(/[. ]+$/, "");
+  // Not a regular expression, which would take quadratic time on a long run of dots before another character.
+  let end = name.length;
+  while (end > 0 && (name[end - 1] === "." || name[end - 1] === " ")) end -= 1;
+  name = name.slice(0, end);
   return platform === "win32" && name.includes("~") ? longName(name) : name;
 }
 

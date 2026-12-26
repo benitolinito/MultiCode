@@ -62,6 +62,14 @@ describe("normalizePolicySegment", () => {
     expect(missed).toEqual([]);
   });
 
+  it("drops a long run of trailing dots and spaces, and reads one in the middle, at once", () => {
+    const run = ". ".repeat(100_000);
+    const started = performance.now();
+    expect(normalizePolicySegment(`.git${run}`, "linux")).toBe(".git");
+    expect(normalizePolicySegment(`${run}x`, "linux")).toBe(`${run}x`);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("folds case to a fixed point without adding path syntax", () => {
     for (const text of ["ẞ", "ſ", "İ", "Σ", "／", "‥"]) {
       expect(foldPolicyCase(foldPolicyCase(text)), text).toBe(foldPolicyCase(text));
