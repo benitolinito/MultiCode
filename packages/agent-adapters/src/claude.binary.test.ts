@@ -207,6 +207,7 @@ async function stopsBackgroundWork(binary: BinaryInfo, when: "task" | "reply"): 
  *       starts after the result and runs as a turn of its own.
  *  6.   interrupt() lists it under still_queued and it still runs afterwards.
  *       The SDK's runtime-only cancelAsyncMessage can lose that race on the floor.
+ * Before 2.1.337 Claude Code on Windows adds "Shell cwd was reset to …" to a command's output.
  */
 const steerText = "STEER-TEXT also say hi";
 type Frame = Record<string, unknown>;
@@ -320,7 +321,7 @@ async function spikeFoldsMidTool(binary: BinaryInfo): Promise<void> {
   // 2. One result.
   expect(frames.filter(isResult)).toHaveLength(1);
   // 3. The tool result is kept.
-  expect(frames.some((frame) => frame.type === "user" && JSON.stringify(frame.message).includes('"done"'))).toBe(true);
+  expect(frames.some((frame) => frame.type === "user" && /"done(\\nShell cwd was reset to [^"]*)?"/.test(JSON.stringify(frame.message)))).toBe(true);
   // 4. The fold signal: queued at once, started before the result; the replay comes with the start.
   const result = frameIndex(frames, isResult);
   const toolResult = frameIndex(frames, (frame) => frame.type === "user" && JSON.stringify(frame.message).includes("tool_result"));
@@ -378,14 +379,15 @@ async function adapterInjects(binary: BinaryInfo, scenario: SteerScenario): Prom
     expect(agent.events.all.filter((event) => event.type === "turn.completed"), failure()).toHaveLength(1);
     const messages = agent.events.all.flatMap((event) => event.type === "agent.message.completed" ? [event.text] : []);
     if (scenario === "mid-tool") {
-      expect(agent.events.all.find((event) => event.type === "command.exited"), failure()).toMatchObject({ exitCode: 0, output: "done" });
+      expect(agent.events.all.find((event) => event.type === "command.exited"), failure()).toMatchObject({ exitCode: 0, output: expect.stringMatching(/^done(\nShell cwd was reset to .*)?$/) });
       expect(messages).toEqual(["after tool"]);
     }
     if (scenario === "final-text") expect(messages, failure()).toEqual(["first reply", "second reply"]);
     if (scenario === "interrupt") expect(messages, failure()).not.toContain("ZOMBIE reply");
     else expect(requestMentions(server.anthropic.mainRequests()[1]!, steerText), failure()).toBe(true);
     expect(agent.events.all.filter((event) => event.type === "agent.error"), failure()).toEqual([]);
-    expect(agent.diagnostics.filter((entry) => entry.level === "notice"), failure()).toEqual([]);
+    // MultiCode says of an older Claude Code that skills can't run shell commands in the room (claudeSkillShellHookSince).
+    expect(agent.diagnostics.filter((entry) => entry.level === "notice" && !entry.text.startsWith("Shell commands in skills and slash commands are turned off")), failure()).toEqual([]);
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : String(error)}${failure()}`);
   }
@@ -687,7 +689,10 @@ async function searchesLeaveSecretsOut(binary: BinaryInfo): Promise<void> {
   await agent.adapter.resolveApproval(command.requestId, "accept");
   // On macOS and Linux Claude Code has no search tools of its own: it searches through Bash, which the room is asked about.
   const searches = offeredToolNames(server.anthropic.mainRequests()[0]!).includes("Grep");
-  for (const toolName of searches ? ["Grep", "Read"] : ["Read"]) await agent.adapter.resolveApproval((await approval(toolName)).requestId, "decline");
+  // Before 2.1.337 Claude Code on Windows goes back to the workspace after a command, so `..` leads out of it: refused unasked.
+  const ran = await agent.events.waitFor("command.exited");
+  const stayed = !String(ran.output).includes("Shell cwd was reset to");
+  for (const toolName of !stayed ? [] : searches ? ["Grep", "Read"] : ["Read"]) await agent.adapter.resolveApproval((await approval(toolName)).requestId, "decline");
   await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
   const seen = JSON.stringify(server.anthropic.mainRequests().at(-1));
   expect(await realpath(command.request?.cwd ?? ""), server.describeTraffic()).toBe(await realpath(workspace.cwd));
