@@ -2603,6 +2603,10 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     expect(adapter.configuration().policy?.enforcement).toBe("partial");
     expect(adapter.configuration().policy?.warnings).toEqual([claudeSandboxUnavailableWarning]);
     expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([{ level: "notice", text: expect.stringMatching(/Claude Code reported: sandbox is enabled but dependencies are missing/) }]);
+    // The room is told at once: a status event also publishes the statement again.
+    const events = adapter.events()[Symbol.asyncIterator]();
+    expect((await events.next()).value).toMatchObject({ type: "agent.started" });
+    expect((await events.next()).value).toMatchObject({ type: "agent.status", kind: "sandbox-unavailable", tone: "warning", text: expect.stringContaining(claudeSandboxUnavailableWarning) });
     await adapter.stop();
   });
 

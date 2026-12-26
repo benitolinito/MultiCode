@@ -487,6 +487,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private readonly toolCwds = new Map<string, string>();
   /** Claude Code's Bash sandbox: `off` unless the host opted in, `unavailable` when it cannot run here. */
   private sandbox: "off" | "on" | "unavailable" = "off";
+  /** start() has returned, so the room has a configuration that a later change must replace. */
+  private started = false;
   /** Bubblewrap can't nest user namespaces here: Claude Code would start its sandbox, and every sandboxed command would fail. */
   private sandboxCantNest = false;
   /** The only domains sandboxed commands may reach (the host's --claude-sandbox-allow-domain); none by default. */
@@ -704,6 +706,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.sessionFresh = !resumeSessionId;
     await this.launch(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }, { model: options.model, effort: options.effort });
     await linksProtected;
+    this.started = true;
     // Claude starts, and can read and edit files, but every shell command will fail: the room should know why.
     if (shellBlocked) this.eventQueue.push(agentStatus(threadId, "sandbox-unavailable", linuxSandboxRoomWarning("claude"), { tone: "warning" }));
     return { threadId };
@@ -1665,11 +1668,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return this.sandbox !== "off" && (toolName === "Bash" || toolName === "PowerShell") && input.dangerouslyDisableSandbox === true;
   }
 
-  /** Marks the sandbox unavailable and tells the host; the next published statement reports partial enforcement. */
+  /** Marks the sandbox unavailable and tells the host, and a room that has started: its statement says so again at a status event. */
   private sandboxUnavailable(reason: string): void {
     if (this.sandbox !== "on") return;
     this.sandbox = "unavailable";
     this.diagnose({ level: "notice", text: `Claude's sandbox is not available on this host (${reason}), so approved shell commands run without it and can read MultiCode's room secrets. The room's policy statement says enforcement is partial.` });
+    if (this.started) this.eventQueue.push(agentStatus(this.threadId ?? "", "sandbox-unavailable", `${claudeSandboxUnavailableWarning}. Commands approved from now on run that way`, { turnId: this.activeTurnId, tone: "warning" }));
   }
 
   /** The agent policy's strictest verdict on a tool call made from `cwd`; a failed check refuses (fails closed). */
