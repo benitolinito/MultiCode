@@ -325,9 +325,9 @@ describe.skipIf(!codex?.available)(`Codex sandbox with links for protected paths
   });
 
   /** A workspace `prepare` has set up, and commands run in it under the profile a room there would have. */
-  async function room(prepare: (workspace: string) => Promise<void>) {
+  async function room(prepare: (workspace: string) => Promise<void>, name = "workspace") {
     base = await liveBase();
-    const workspace = path.join(base, "workspace"), home = path.join(base, "home"), codexHome = path.join(base, "codex-home");
+    const workspace = path.join(base, name), home = path.join(base, "home"), codexHome = path.join(base, "codex-home");
     for (const folder of [workspace, path.join(home, ".multicode"), codexHome, path.join(base, "shared")]) await mkdir(folder, { recursive: true });
     execFileSync("git", ["init", "-q"], { cwd: workspace });
     await writeFile(path.join(workspace, "AGENTS.md"), "rules\n");
@@ -378,8 +378,20 @@ describe.skipIf(!codex?.available)(`Codex sandbox with links for protected paths
     await expect(server.request("thread/start", { cwd: workspace, permissions: codexRoomProfileId, approvalPolicy: "on-request" })).resolves.toMatchObject({ activePermissionProfile: { id: codexRoomProfileId } });
   }, timeout);
 
-  // Seatbelt goes by the real path, which the profile names only on Linux.
-  it.runIf(linux).each([[".env.shared", "../shared/env"], ["config.pem", "../shared/env"], [".env.copy", ".env"]])("hides the credential-like file %s links to", async (name, target) => {
+  it.each(["work", "{work}"])("hides what is in a folder with a credential-like name, and what is by a common one, in %s", async (name) => {
+    const { workspace, environment, policy, start } = await room(async (folder) => {
+      await mkdir(path.join(folder, "app", ".env"), { recursive: true });
+      await writeFile(path.join(folder, "app", ".env", "production"), secret);
+    }, name);
+    const { sh } = await start();
+    expect((await sh("echo ran")).stdout).toBe("ran\n");
+    expect((await sh("cat .env; cat app/.env/production; ls app/.env")).stdout).toBe("");
+    // Braces in the path keep the self-test from checking the globs, which it says.
+    const status = await CodexAppServerAdapter.checkSandbox({ executable: codex!.executable, environment, policy, onDiagnostic: () => undefined }, workspace);
+    expect(status.enforcement).toBe("full");
+  }, timeout);
+
+  it.each([[".env.shared", "../shared/env"], ["config.pem", "../shared/env"], [".env.copy", ".env"], ["sub.key", "../shared/env"]])("hides the credential-like file %s links to", async (name, target) => {
     const { workspace, start } = await room((folder) => symlink(target, path.join(folder, name)));
     const { sh } = await start();
     expect((await sh("echo ran")).stdout).toBe("ran\n");

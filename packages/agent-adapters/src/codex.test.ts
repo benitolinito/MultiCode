@@ -1319,7 +1319,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     const { adapter, fake } = await startProfiled({ ...paths, workspace: await realpath(workspace) }, { platform: "darwin" });
     // The host's canary and .git are still checked.
     expect(sent(fake, "command/exec")).toHaveLength(2);
-    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "full", warnings: [expect.stringContaining("can't be checked for a workspace whose path has *, ?, [ or ] in it")] });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "full", warnings: [expect.stringContaining("can't be checked for a workspace whose path has *, ?, [, ], { or } in it, or a backslash")] });
     await adapter.stop();
   });
 

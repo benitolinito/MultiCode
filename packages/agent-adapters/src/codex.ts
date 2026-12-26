@@ -933,7 +933,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private async throwawayChecks(profile: CodexRoomProfile): Promise<{ nested?: string; credentialRead?: string; credentialSnapshot?: boolean }> {
     let directory: string | undefined;
     const gaps: { nested?: string; credentialRead?: string; credentialSnapshot?: boolean } = {};
-    if (!profile.scopedGlobs.nested && profile.nestedGuarded.length) gaps.nested = "it can't be checked for a workspace whose path has *, ?, [ or ] in it";
+    if (!profile.scopedGlobs.nested && profile.nestedGuarded.length) gaps.nested = "it can't be checked for a workspace whose path has *, ?, [, ], { or } in it, or a backslash";
     if (!profile.scopedGlobs.nested) return gaps;
     try {
       directory = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-sandbox-probe-")));

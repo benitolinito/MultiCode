@@ -129,7 +129,7 @@ An agent's file tools ask the room before they read a file whose name says it ma
 
 Claude's searches of the workspace don't ask. They leave out those files and every git directory instead, committed ones included, whatever file filter Claude gives. Templates such as `.env.example` are left out as well, unless the filter names them. A search aimed at such files or at a git directory, such as one filtered to `*.pem` or run in `.git`, asks the room, and searches them once it is approved.
 
-Codex's sandboxed commands can't read `.env` files, private keys and certificates in the workspace. The common names (`.env`, `.env.local`, `.env.production` and other usual environments, `*.pem`, `*.key`, `id_rsa` and the like) are covered in every folder. Other ones, such as `.env.backup`, are looked for when the room starts; in `node_modules` and `dist` that search covers only what is directly inside the folder, not its subfolders. Commands can read the tool files above, such as `.npmrc`.
+Codex's sandboxed commands can't read `.env` files, private keys and certificates in the workspace. The common names (`.env`, `.env.local`, `.env.production` and other usual environments, `*.pem`, `*.key`, `id_rsa` and the like) are covered in every folder. Other ones, such as `.env.backup`, a folder with such a name (unless it is a Python virtual environment) and what a link with one leads to, are looked for when the room starts; in `node_modules` and `dist` that search covers only what is directly inside the folder, not its subfolders. Commands can read the tool files above, such as `.npmrc`.
 
 ### Protected names
 
