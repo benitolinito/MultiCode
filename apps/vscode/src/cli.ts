@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, readdirSync, statSync } from "node:f
 import path from "node:path";
 import * as vscode from "vscode";
 import { hostControlPathsVariable, type AgentProvider } from "@multicode/protocol";
+import { leaveWorkspaceOutOfPath } from "@multicode/protocol/search-path";
 import { type ProgramLookup, programPath, resolveWindowsCommand, skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
 import { notify } from "./notify.js";
 import { setting } from "./settings.js";
@@ -122,7 +123,7 @@ export class MultiCodeCli {
    */
   command(): CliCommand {
     const { program, prefixArgs } = this.launch();
-    return { executable: /[\\/]/.test(program) ? program : programPath(program, this.programLookup), prefixArgs };
+    return { executable: /[\\/]/.test(program) ? program : programPath(program, { environment: this.environment(), ...this.programLookup }), prefixArgs };
   }
 
   /**
@@ -191,7 +192,7 @@ export class MultiCodeCli {
    * The environment for a CLI or agent process. Anthropic credentials from
    * VS Code's own environment are removed unless `passThrough` is set, so a
    * room bills only what the host chose; Codex's directory is put on PATH when
-   * it can be found.
+   * it can be found, and folders of the open project are taken off it.
    */
   environment(credentials: AgentCredentials = {}): NodeJS.ProcessEnv {
     const env = { ...process.env };
@@ -212,6 +213,8 @@ export class MultiCodeCli {
     // program from the workspace it starts in. Only in the CLI's environment: process.env here is the extension host
     // every extension shares, and their language servers and scripts may rely on finding programs in their folder.
     skipCurrentDirectoryForPrograms(this.programLookup.platform, env);
+    // The CLI does this for the PATH it is given, but the `node` that runs the CLI is found on PATH first.
+    for (const folder of vscode.workspace.workspaceFolders ?? []) if (folder.uri.scheme === "file") leaveWorkspaceOutOfPath(folder.uri.fsPath, env);
     return env;
   }
 

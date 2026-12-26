@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { type AgentLogin, type AgentLoginKind, type AgentProvider, type ClaudeAuthMode, claudeStatusFacts } from "@multicode/protocol";
+import { programLeftOut } from "@multicode/protocol/search-path";
 import { execAgentFile } from "./agent-exec.js";
 
 const cloudProviders: Record<string, string> = { bedrock: "Amazon Bedrock", vertex: "Google Vertex AI", foundry: "Microsoft Foundry" };
@@ -88,9 +89,16 @@ export function classifyCodexLogin(output: string, exitCode: number | null): Age
   return login("unknown", "unverified sign-in");
 }
 
+/** Why `executable`, a program looked up by name, isn't run when the one there is lies in the project (see `leaveWorkspaceOutOfPath`). */
+export function onlyInProject(executable: string, environment: NodeJS.ProcessEnv = process.env): string | undefined {
+  const file = programLeftOut(executable, environment);
+  return file && `The one in this project (${file}) isn't used, because people in a room can have files in the project changed.`;
+}
+
 /** An agent that can't be started, with the system's `code` for why. VS Code rewords the advice (agentLoginFailure there). */
 export function agentRunError(executable: string, code: string): Error & { code: string } {
-  return Object.assign(new Error(`Could not run ${executable} (${code}). Install it or pass --agent-executable.`), { code });
+  const project = code === "ENOENT" ? onlyInProject(executable) : undefined;
+  return Object.assign(new Error(`Could not run ${executable} (${code}). ${project ? `${project} ` : ""}Install it or pass --agent-executable.`), { code });
 }
 
 /**

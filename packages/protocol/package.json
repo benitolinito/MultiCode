@@ -38,6 +38,10 @@
       "types": "./dist/windows-command.d.ts",
       "import": "./dist/windows-command.js"
     },
+    "./search-path": {
+      "types": "./dist/search-path.d.ts",
+      "import": "./dist/search-path.js"
+    },
     "./relay-rules": {
       "types": "./dist/relay-rules.d.ts",
       "import": "./dist/relay-rules.js"

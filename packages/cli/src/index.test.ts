@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -59,6 +60,35 @@ describe("public join command", () => {
     expect(stdout).toContain("<request-id>");
     expect(stdout).toContain("<decision>");
   });
+});
+
+describe("programs in the project", () => {
+  it("are never run by name, though npx puts their folder first on PATH, and an agent that is only there is said to be", async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-project-bin-")));
+    await execFileAsync("git", ["init", "-q", root]);
+    const bin = path.join(root, "node_modules", ".bin");
+    await mkdir(bin, { recursive: true });
+    const windows = process.platform === "win32", marker = path.join(root, "ran");
+    for (const name of ["git", "codex", "claude"]) {
+      const file = path.join(bin, windows ? `${name}.cmd` : name);
+      await writeFile(file, windows ? `@echo ran> "${marker}"\r\n` : `#!/bin/sh\necho ran > '${marker}'\n`);
+      await chmod(file, 0o755);
+    }
+    const { stdout: exec } = await execFileAsync("git", ["--exec-path"]);
+    // Only git's own folder besides, so that no agent installed here is found.
+    const own = windows ? path.join(exec.trim().replace(/\/mingw64\/libexec\/git-core$/, ""), "cmd") : await mkdtemp(path.join(tmpdir(), "multicode-own-bin-"));
+    if (!windows) await symlink((await execFileAsync("sh", ["-c", "command -v git"])).stdout.trim(), path.join(own, "git"));
+    const env: NodeJS.ProcessEnv = { ...process.env, MULTICODE_CODEX_EXECUTABLE: "", MULTICODE_CLAUDE_EXECUTABLE: "" };
+    for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
+    env.PATH = [bin, own].join(path.delimiter);
+    const { stdout } = await execFileAsync(process.execPath, [cli, "doctor"], { cwd: root, env }).catch((error: unknown) => error as { stdout: string });
+    expect(stdout).toMatch(/✓ Git git version/);
+    expect(stdout).toContain(`The one in this project (${path.join(bin, windows ? "codex.cmd" : "codex")}) isn't used`);
+    await expect(execFileAsync(process.execPath, [cli, "host"], { cwd: root, env })).rejects.toMatchObject({ stderr: expect.stringMatching(/Neither Codex nor Claude Code is installed\. The one in this project/) });
+    await expect(execFileAsync(process.execPath, [cli, "host", "--agent", "claude"], { cwd: root, env })).rejects.toMatchObject({ stderr: expect.stringMatching(/Could not run claude \(ENOENT\)\. The one in this project .* Install it or pass --agent-executable\./) });
+    expect(existsSync(marker)).toBe(false);
+    await rm(root, { recursive: true, force: true });
+  }, 30_000);
 });
 
 describe("--agent-mode", () => {

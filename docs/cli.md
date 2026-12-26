@@ -11,7 +11,7 @@ npm i -g @benitolinito/multicode
 multicode --version
 ```
 
-To run it once without installing, use `npx @benitolinito/multicode <command>`. To update, run `npm i -g @benitolinito/multicode@latest`. The package is scoped: don't run `npm install -g multicode` or `npx multicode`, because the unscoped `multicode` package on npm is an unrelated project. The npm package is a single bundled file with no dependencies, built from the same source as the CLI in the VS Code extension. It does not include the agents: hosting needs Codex or Claude Code installed separately (see [Requirements](../README.md#requirements)).
+To join a room once without installing, use `npx @benitolinito/multicode join`. Don't host with `npx`, or use it in a repository you hosted from: there it runs a copy from the project's `node_modules` if there is one, before the one from npm, and people in a room can have files in the project changed. To update, run `npm i -g @benitolinito/multicode@latest`. The package is scoped: don't run `npm install -g multicode` or `npx multicode`, because the unscoped `multicode` package on npm is an unrelated project. The npm package is a single bundled file with no dependencies, built from the same source as the CLI in the VS Code extension. It does not include the agents: hosting needs Codex or Claude Code installed separately (see [Requirements](../README.md#requirements)).
 
 ### From source
 
@@ -43,6 +43,8 @@ ANTHROPIC_API_KEY=... multicode doctor --agent claude
 ```
 
 `multicode doctor --no-repository` is for a folder you do not trust. It skips the repository and Codex sandbox checks, which read the current folder (`git status` there would run any filter programs that folder's own `.git` config names), and runs Git and the agent's version and sign-in checks from your home directory instead.
+
+MultiCode, Git and the agent never run a program by name from the project itself. Folders of the checkout that are on `PATH`, such as `node_modules/.bin` or an active virtual environment, are left out of the `PATH` they and the agent's commands get, since people in the room can have files there changed. An agent that is only in the project's `node_modules` isn't found, and the message says so: install it globally, or name it with `--agent-executable`. The agent can still run the project's own programs by path (`.venv/bin/pytest`) or with `npm run`. If your home folder is itself a repository and you host from it, only its `node_modules/.bin` is left out.
 
 Run `multicode` with no arguments to open the interactive terminal UI. Use the
 launcher to host with Codex or Claude, or paste a room token to join. It starts on the
