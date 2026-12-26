@@ -1514,3 +1514,31 @@ describe("a path with spaces around it", () => {
     expect(await policy.evaluate({ operation: "read", path: " src/a.ts " })).toMatchObject({ decision: "allow" });
   });
 });
+
+describe("a path a tool may read in another way", () => {
+  it("is judged with its accents composed too", async () => {
+    const paths = await fixture();
+    await symlink(paths.home, path.join(paths.workspace, "caf\u00e9"));
+    const policy = await policyFor(paths);
+    const decomposed = "cafe\u0301/notes.txt";
+    for (const file of ["caf\u00e9/notes.txt", decomposed, path.join(paths.workspace, decomposed)]) {
+      expect(await policy.evaluate({ operation: "read", path: file }), JSON.stringify(file)).toMatchObject({ decision: "deny", rule: "outside-workspace" });
+    }
+    expect(await policy.evaluate({ operation: "read", path: "re\u0301sume\u0301.md" })).toMatchObject({ decision: "allow" });
+  });
+
+  it("still works in a workspace whose own name has decomposed accents", async () => {
+    const paths = await fixture();
+    const workspace = path.join(paths.base, "cafe\u0301");
+    await mkdir(workspace);
+    const policy = await AgentPolicy.create({ workspace, home: paths.home, environment: {} });
+    expect(await policy.evaluate({ operation: "write", path: path.join(policy.workspace, "a.ts") })).toMatchObject({ decision: "allow" });
+  });
+
+  it.runIf(process.platform === "win32")("is judged as Git Bash's spelling of a drive", async () => {
+    const root = path.parse(await realpath(tmpdir())).root;
+    const drive = root.toLowerCase().startsWith("q") ? "r" : "q";
+    const policy = await AgentPolicy.create({ workspace: root, home: path.join(root, "nobody"), environment: {} });
+    expect(await policy.evaluate({ operation: "read", path: `/${drive}/notes.txt` })).toMatchObject({ decision: "deny" });
+  });
+});

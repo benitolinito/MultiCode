@@ -798,6 +798,9 @@ describe("ClaudeAgentAdapter", () => {
       expect(created.details.input).toEqual({ file_path: path.join(cwd, "new.txt") });
       void ask("w2", "Write", { file_path: "old.txt", content: "after" });
       expect(((await next()) as Extract<AgentEvent, { type: "approval.requested" }>).request?.files).toEqual([{ path: "old.txt", change: "overwrite", content: "after" }]);
+      // Claude Code trims the path it writes to.
+      void ask("w3", "Write", { file_path: " old.txt", content: "after" });
+      expect(((await next()) as Extract<AgentEvent, { type: "approval.requested" }>).request?.files).toMatchObject([{ change: "overwrite" }]);
       void ask("e1", "Edit", { file_path: "old.txt", old_string: "before", new_string: "after" });
       const edit = await next() as Extract<AgentEvent, { type: "approval.requested" }>;
       expect(edit.details.input).toEqual({ file_path: "old.txt" });

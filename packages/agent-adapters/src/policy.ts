@@ -315,6 +315,9 @@ const environmentInCode = /\b(?:process|import\.meta|Deno|Bun)\.env$/;
 /** What makes a folder a git directory (isGitDirectory). */
 const gitDirectoryParts = ["HEAD", "commondir", "objects", "refs"];
 
+/** Git Bash, whose spelling of paths Claude Code's file tools take too on Windows, writes C:\ as /c/. */
+const fromGitBash = (file: string, platform: NodeJS.Platform): string => platform === "win32" ? file.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:/") : file;
+
 /** `file` with a leading `~`, `$HOME` or `${HOME}` as `home`, as a shell would read it; anything else unchanged. */
 export function expandHome(file: string, home: string): string {
   return file.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => home);
@@ -535,14 +538,28 @@ export class AgentPolicy {
    * allowed for the files a read wouldn't ask about: the caller must leave
    * the others out of it (searchExclusions).
    *
-   * A path with spaces around it is judged as written and trimmed, and the stricter verdict wins: Claude Code trims a
-   * tool's path before it opens it, so ` /etc/passwd` names the host's file, not one in the workspace.
+   * A path that a tool may read in more than one way (readings) is judged in each, and the strictest verdict wins.
    */
   async evaluate(access: PolicyAccess): Promise<PolicyVerdict> {
-    const trimmed = access.path.trim();
-    if (trimmed === access.path) return this.evaluatePath(access);
-    const verdicts = await Promise.all([access.path, trimmed].map((file) => this.evaluatePath({ ...access, path: file })));
+    const verdicts = await Promise.all(this.readings(access.path).map((file) => this.evaluatePath({ ...access, path: file })));
     return verdicts.find((entry) => entry.decision === "deny") ?? verdicts.find((entry) => entry.decision === "ask") ?? verdicts[0] as PolicyVerdict;
+  }
+
+  /**
+   * The paths that a tool may open for `file`, as written first. Claude Code trims a tool's path, so ` /etc/passwd` names
+   * the host's file and not one in the workspace; on Windows it takes `/c/x` for `C:\x`; and it may compose accents,
+   * which on Linux makes another name of a decomposed one. The workspace's own path is as the host has it.
+   */
+  private readings(file: string): string[] {
+    const trimmed = file.trim();
+    const inside = path.isAbsolute(trimmed) ? this.workspaceRelative(path.resolve(trimmed)) : undefined;
+    const composed = inside === undefined ? trimmed.normalize("NFC") : inside === inside.normalize("NFC") ? trimmed : path.join(this.workspace, inside.normalize("NFC"));
+    return [...new Set([file, trimmed, fromGitBash(trimmed, this.platform), composed])];
+  }
+
+  /** The absolute paths that a tool working in `cwd` may open for `file`. */
+  openedPaths(file: string, cwd: string = this.workspace): string[] {
+    return this.readings(file).map((reading) => this.expand(reading, cwd));
   }
 
   private async evaluatePath(access: PolicyAccess): Promise<PolicyVerdict> {
@@ -622,8 +639,7 @@ export class AgentPolicy {
 
   private expandCommandToken(token: string, cwd: string): string {
     const expanded = expandHome(token, this.home);
-    // Git Bash, which runs an agent's commands on Windows, writes C:\\ as /c/.
-    return path.resolve(cwd, this.platform === "win32" ? expanded.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:/") : expanded);
+    return path.resolve(cwd, fromGitBash(expanded, this.platform));
   }
 
   /**

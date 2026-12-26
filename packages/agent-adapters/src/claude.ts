@@ -1815,7 +1815,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     const policy = verdict?.decision === "ask" ? verdict : undefined;
     // Checked before the abort test below, so no await separates that test from the abort listener.
     const filePath = toolName === "Write" ? text(input.file_path) : undefined;
-    const exists = filePath ? await stat(path.resolve(cwd ?? this.cwd, filePath)).then(() => true, () => false) : false;
+    const targets = filePath ? this.policy?.openedPaths(filePath, cwd ?? this.cwd) ?? [] : [];
+    const exists = (await Promise.all(targets.map((file) => stat(file).then(() => true, () => false)))).includes(true);
     // Already withdrawn: nothing was announced, so nothing needs settling.
     if (options.signal.aborted) return { behavior: "deny", message: "Permission request aborted" };
     // The run of a cancelled steer (see trackInjected) is being interrupted; none of it may act or reach the room.
