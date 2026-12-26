@@ -63,7 +63,7 @@ export function withoutReferences(text: string): string {
     .replace(/(?<![A-Za-z0-9])@(?=[A-Za-z0-9])/g, "@\u200b")
     .replace(/#(?=\d)/g, "#\u200b")
     .replace(/\b(GH-)(?=\d)/gi, "$1\u200b")
-    .replace(/\b(https?:\/(?=\/)|www\.)(?=\/?[^\s/]+\/[^\s/]+\/[^\s/]+\/(?:issues|pull|discussions|commit)\/)/gi, "$1\u200b");
+    .replace(/(https?:\/(?=\/)|www\.)(?=\/?[^\s/]+\/[^\s/]+\/[^\s/]+\/(?:issues|pull|discussions|commit)\/)/gi, "$1\u200b");
 }
 
 /** Escapes the characters that would make text into markdown (emphasis, strikethrough, code, links, HTML, `&#64;` for an @), and breaks its references. */
