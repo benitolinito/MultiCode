@@ -1,0 +1,12 @@
+{
+  "version": 3,
+  "roomId": "{{SESSION_ID}}",
+  "repositoryRoot": "{{WORKSPACE}}",
+  "sessionDirectory": "{{SESSION_DIR}}",
+  "baseCommit": "{{BASE_COMMIT}}",
+  "initialTree": "{{TREE_1}}",
+  "nonce": "{{NONCE}}",
+  "createdAt": "{{CREATED_AT}}",
+  "path": "{{LEASE_PATH}}",
+  "pid": "{{PID}}"
+}

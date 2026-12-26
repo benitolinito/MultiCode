@@ -1,0 +1,536 @@
+{
+  "version": 2,
+  "roomId": "{{ROOM_ID}}",
+  "code": "{{CODE}}",
+  "secret": "{{SECRET}}",
+  "reviewerSecret": "{{REVIEWER_SECRET}}",
+  "hostIdentity": {
+    "privateKey": "MC4CAQAwBQYDK2VwBCIEIGtVt5CKtKkEuv8L3lIoOI5K_StNLhDwiiaY30VWx0QF",
+    "delegations": [
+      {
+        "key": "PexvL5qkoMbTdMC1lTmYPFFTg8Bf6dvaup7_SCU13po",
+        "proof": "cPeQb6jnlU0LVyKNF7IzTv86fYSTzpPusL6MkZmK3RjyH9XcdPJTHdatNGRJkfar0DfnTeqKj9tP8koTgTzaBQ"
+      }
+    ]
+  },
+  "transport": {
+    "kind": "relay",
+    "url": "{{RELAY_URL}}",
+    "resumeToken": "{{RESUME_TOKEN}}"
+  },
+  "workspace": "{{WORKSPACE}}",
+  "baseCommit": "{{BASE_COMMIT}}",
+  "agent": {
+    "provider": "claude",
+    "threadId": "session-1",
+    "model": "m1",
+    "effort": "high",
+    "permissionMode": "auto-edit",
+    "mode": "auto-edit",
+    "claudeSandbox": {
+      "allowedDomains": [
+        "registry.npmjs.org"
+      ]
+    },
+    "conversation": [
+      {
+        "turnId": "turn-1",
+        "start": "00000000-0000-4000-8000-000000000001",
+        "end": "00000000-0000-4000-8000-000000000002",
+        "first": true
+      },
+      {
+        "turnId": "turn-3",
+        "start": "00000000-0000-4000-8000-000000000003",
+        "steered": true
+      }
+    ]
+  },
+  "hostName": "Hana",
+  "handedTo": "Grace",
+  "pid": "{{PID}}",
+  "checkpoint": {
+    "sequence": 1,
+    "parent": "{{COMMIT_1}}"
+  },
+  "room": {
+    "epoch": "QIX56eI-3Dpvtgn2",
+    "transcript": {
+      "seq": 15,
+      "droppedThrough": 0,
+      "entries": [
+        {
+          "seq": 1,
+          "at": 1798319789448,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "agent.started",
+              "threadId": "session-1"
+            },
+            "seq": 1
+          }
+        },
+        {
+          "seq": 2,
+          "at": 1798319789452,
+          "message": {
+            "type": "prompt.started",
+            "prompt": {
+              "promptId": "prompt-1",
+              "participantId": "1c346200-36cc-4595-8ad2-1e231f5c3880",
+              "participantName": "Bob",
+              "text": "Read the notes",
+              "submittedAt": "2026-12-26T21:16:29.451Z"
+            },
+            "seq": 2
+          }
+        },
+        {
+          "seq": 3,
+          "at": 1798319789453,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "turn.started",
+              "threadId": "session-1",
+              "turnId": "turn-1"
+            },
+            "seq": 3
+          }
+        },
+        {
+          "seq": 4,
+          "at": 1798319789453,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "input.requested",
+              "requestId": "question-1",
+              "toolUseId": "tool-question-1",
+              "questions": [
+                {
+                  "id": "q1",
+                  "header": "Pick",
+                  "question": "Which file?",
+                  "options": [
+                    {
+                      "label": "notes.md",
+                      "description": "The notes",
+                      "preview": "# Notes"
+                    }
+                  ],
+                  "multiSelect": false,
+                  "allowFreeform": true
+                }
+              ]
+            },
+            "seq": 4
+          }
+        },
+        {
+          "seq": 5,
+          "at": 1798319789454,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "input.answered",
+              "requestId": "question-1",
+              "answers": {
+                "q1": "notes.md"
+              }
+            },
+            "seq": 5
+          }
+        },
+        {
+          "seq": 6,
+          "at": 1798319789456,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "agent.status",
+              "threadId": "session-1",
+              "kind": "prompt-edited",
+              "text": "Rita edited Bob's queued prompt.",
+              "tone": "muted"
+            },
+            "seq": 6
+          }
+        },
+        {
+          "seq": 7,
+          "at": 1798319789457,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "agent.message.completed",
+              "threadId": "session-1",
+              "turnId": "turn-1",
+              "itemId": "msg-1",
+              "text": "The notes say hello."
+            },
+            "seq": 7
+          }
+        },
+        {
+          "seq": 8,
+          "at": 1798319789457,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "turn.completed",
+              "threadId": "session-1",
+              "turnId": "turn-1",
+              "status": "completed"
+            },
+            "seq": 8
+          }
+        },
+        {
+          "seq": 9,
+          "at": 1798319789458,
+          "message": {
+            "type": "prompt.started",
+            "prompt": {
+              "promptId": "prompt-2",
+              "participantId": "1c346200-36cc-4595-8ad2-1e231f5c3880",
+              "participantName": "Bob",
+              "text": "Edit the notes, briefly",
+              "submittedAt": "2026-12-26T21:16:29.455Z",
+              "editedBy": [
+                {
+                  "participantId": "a73d013a-d0f8-4cde-aff9-cb6899f4335e",
+                  "participantName": "Rita"
+                }
+              ]
+            },
+            "seq": 9
+          }
+        },
+        {
+          "seq": 10,
+          "at": 1798319789458,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "workspace.undoable",
+              "turnId": "turn-1",
+              "author": "Bob"
+            },
+            "seq": 10
+          }
+        },
+        {
+          "seq": 11,
+          "at": 1798319789459,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "turn.started",
+              "threadId": "session-1",
+              "turnId": "turn-3"
+            },
+            "seq": 11
+          }
+        },
+        {
+          "seq": 12,
+          "at": 1798319789460,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "approval.requested",
+              "requestId": "approval-1",
+              "approvalKind": "commandExecution",
+              "details": {
+                "command": "echo approved",
+                "cwd": "{{WORKSPACE}}",
+                "reason": "fixture approval"
+              }
+            },
+            "seq": 12
+          }
+        },
+        {
+          "seq": 13,
+          "at": 1798319789462,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "agent.status",
+              "threadId": "session-1",
+              "kind": "prompt-edited",
+              "text": "Rita edited Bob's queued prompt.",
+              "tone": "muted"
+            },
+            "seq": 13
+          }
+        },
+        {
+          "seq": 14,
+          "at": 1798319789464,
+          "message": {
+            "type": "agent.event",
+            "event": {
+              "type": "agent.status",
+              "threadId": "session-1",
+              "kind": "spend-limit",
+              "text": "The host set the room's spending cap to $25.00 (≈$0.01 spent so far). The queue pauses once the agent's cost estimate reaches it.",
+              "tone": "muted"
+            },
+            "seq": 14
+          }
+        },
+        {
+          "seq": 15,
+          "at": 1798319789464,
+          "message": {
+            "type": "workspace.diff",
+            "diff": {
+              "revision": "rev-1",
+              "text": "diff --git a/notes.md b/notes.md\n+In progress.\n",
+              "truncated": false,
+              "createdAt": "2026-12-26T21:16:29.464Z",
+              "additions": 1,
+              "deletions": 0,
+              "files": [
+                {
+                  "path": "notes.md",
+                  "additions": 1,
+                  "deletions": 0
+                }
+              ]
+            },
+            "seq": 15
+          }
+        }
+      ]
+    },
+    "returning": [
+      [
+        "oIStHv9zmjxgyXNPwbDu7riltas7t-oXjgn-A_Qu7Zc",
+        {
+          "id": "1c346200-36cc-4595-8ad2-1e231f5c3880",
+          "name": "Bob",
+          "capabilities": [
+            "viewer",
+            "prompter"
+          ]
+        }
+      ],
+      [
+        "3nNpKMznVTQVQ1sJc0HIYtq0x3bVH8_d7NnfKiOkp-0",
+        {
+          "id": "938d9648-32cb-4ea4-bed5-e1cc4688edaf",
+          "name": "Grace",
+          "capabilities": [
+            "viewer",
+            "prompter",
+            "reviewer"
+          ],
+          "reviewerByInvite": true
+        }
+      ],
+      [
+        "f8kvNV9ZaovtWEdmEUG5zwIoAS1lhy1nfdeHxFj-0NY",
+        {
+          "id": "a73d013a-d0f8-4cde-aff9-cb6899f4335e",
+          "name": "Rita",
+          "capabilities": [
+            "viewer",
+            "prompter"
+          ],
+          "reviewerByInvite": true,
+          "byHost": true,
+          "reviewerRevoked": true
+        }
+      ],
+      [
+        "Iw3WWhUhZLU-XnzWQYzK6bgKvufzLV4bsFhTFlVtBYU",
+        {
+          "id": "57f4ce70-42e9-48cb-b5a6-47cbf9490804",
+          "name": "Nora",
+          "capabilities": [
+            "viewer",
+            "prompter"
+          ],
+          "held": true
+        }
+      ],
+      [
+        "v_A78G6rFjbbzOhYulXTROClUk8cA7wPqi89yGiYId8",
+        {
+          "id": "891951c1-296c-4de4-83d7-b8dcae48a554",
+          "name": "Vic",
+          "capabilities": [
+            "viewer"
+          ],
+          "byHost": true
+        }
+      ]
+    ],
+    "queue": [
+      {
+        "promptId": "prompt-3",
+        "participantId": "1c346200-36cc-4595-8ad2-1e231f5c3880",
+        "participantName": "Bob",
+        "text": "Then summarize them",
+        "model": "m1",
+        "effort": "high",
+        "submittedAt": "2026-12-26T21:16:29.461Z",
+        "attachments": [
+          {
+            "kind": "image",
+            "mediaType": "image/gif",
+            "bytes": 34
+          }
+        ],
+        "editedBy": [
+          {
+            "participantId": "a73d013a-d0f8-4cde-aff9-cb6899f4335e",
+            "participantName": "Rita"
+          }
+        ]
+      }
+    ],
+    "usage": [
+      {
+        "name": "Bob",
+        "prompts": 1,
+        "tokens": 1234,
+        "participants": [
+          {
+            "id": "1c346200-36cc-4595-8ad2-1e231f5c3880",
+            "prompts": 1,
+            "tokens": 1234,
+            "costUsd": 0.0125
+          }
+        ],
+        "costUsd": 0.0125
+      },
+      {
+        "name": "Rita",
+        "prompts": 1,
+        "tokens": 0,
+        "participants": [
+          {
+            "id": "a73d013a-d0f8-4cde-aff9-cb6899f4335e",
+            "prompts": 1,
+            "tokens": 0
+          }
+        ]
+      },
+      {
+        "name": "Hana",
+        "prompts": 1,
+        "tokens": 0,
+        "participants": [
+          {
+            "id": "host",
+            "prompts": 1,
+            "tokens": 0
+          }
+        ]
+      }
+    ],
+    "promptRecords": [
+      {
+        "name": "Bob",
+        "text": "Read the notes",
+        "author": {
+          "name": "Bob Builder",
+          "email": "bob@fixtures.invalid"
+        }
+      },
+      {
+        "name": "Bob",
+        "text": "Edit the notes, briefly",
+        "author": {
+          "name": "Bob Builder",
+          "email": "bob@fixtures.invalid"
+        },
+        "editors": [
+          {
+            "name": "Rita",
+            "author": {
+              "name": "Rita Reviewer",
+              "email": "rita@fixtures.invalid"
+            }
+          }
+        ]
+      },
+      {
+        "name": "Hana",
+        "text": "Keep the notes short",
+        "byHost": true
+      }
+    ],
+    "promptLimit": 5,
+    "spendLimitUsd": 25,
+    "promptAuthors": [
+      [
+        "prompt-3",
+        {
+          "name": "Bob Builder",
+          "email": "bob@fixtures.invalid"
+        }
+      ]
+    ],
+    "demoted": [
+      "891951c1-296c-4de4-83d7-b8dcae48a554"
+    ],
+    "promptIds": [
+      "prompt-1",
+      "prompt-2",
+      "prompt-3"
+    ],
+    "names": [
+      "Bob",
+      "Grace",
+      "Rita",
+      "Nora",
+      "Vic"
+    ]
+  },
+  "turns": {
+    "turns": [
+      [
+        "turn-1",
+        {
+          "before": "{{TREE_1}}",
+          "author": "Bob",
+          "after": "{{TREE_2}}",
+          "changed": true
+        }
+      ],
+      [
+        "turn-2",
+        {
+          "before": "{{TREE_2}}",
+          "author": "Grace",
+          "after": "{{TREE_3}}",
+          "changed": true,
+          "undone": true
+        }
+      ],
+      [
+        "turn-3",
+        {
+          "before": "{{TREE_2}}",
+          "author": "Bob"
+        }
+      ]
+    ],
+    "completed": [
+      "turn-1",
+      "turn-2"
+    ],
+    "active": [
+      "turn-3"
+    ]
+  },
+  "writer": {
+    "version": "0.8.1"
+  }
+}
