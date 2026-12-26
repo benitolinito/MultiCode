@@ -32,10 +32,11 @@ describe("Cloudflare Worker relay bounds", { timeout: 90_000 }, () => {
     const host = await open(worker, "/v3/host");
     host.send({ t: "create" });
     const { code, resumeToken } = await host.control<Created>("created");
-    // Each is refused, and reads nothing, so it never answers the close: the runtime keeps it attached to the room.
+    // Each is refused, and reads nothing, so it never answers the close: the runtime keeps it attached to the room. Half
+    // come as hosts and half as participants, since a network may make only so many of either at once.
     const idle: Peer[] = [];
     for (let index = 0; index < 128; index += 1) {
-      const peer = await open(worker, `/v3/host?room=${code}`, "198.51.100.1");
+      const peer = await open(worker, index % 2 ? `/v3/rooms/${code}` : `/v3/host?room=${code}`, "198.51.100.1");
       (peer.socket as unknown as { _socket: import("node:net").Socket })._socket.pause();
       peer.send({ t: "resume", code, resumeToken: "wrong" });
       idle.push(peer);
@@ -60,6 +61,22 @@ describe("Cloudflare Worker relay bounds", { timeout: 90_000 }, () => {
       const peer = await open(worker, `/v3/rooms/${code}`, "198.51.100.1");
       return await Promise.race([peer.closed.then(() => "refused"), back.control("open").then(() => "joined")]);
     }, { timeout: 20_000, interval: 500 }).toBe("joined");
+  });
+
+  it("lets one network make only so many connections a minute, before a room is woken for them", async () => {
+    const worker = await startWorker();
+    workers.push(worker);
+    const outcome = async (from: string) => {
+      const peer = await open(worker, "/v3/rooms/23456-789AB", from);
+      const { code } = await peer.closed;
+      peer.socket.terminate();
+      return code;
+    };
+    // 600 a minute; Cloudflare's count, and so the local one, may start anew once meanwhile.
+    const codes: number[] = [];
+    while (codes.length < 1_300 && !codes.includes(closeCode.busy)) codes.push(...await Promise.all(Array.from({ length: 50 }, () => outcome("198.51.100.9"))));
+    expect(new Set(codes)).toEqual(new Set([closeCode.notFound, closeCode.busy]));
+    expect(await outcome("203.0.113.9")).toBe(closeCode.notFound);
   });
 
   it("goes on counting an open room against its network, however old its claim", async () => {

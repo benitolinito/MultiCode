@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { KeyedBuckets, TokenBucket, networkGroup, networkKey, relayDefaults, relayLimits } from "./limits.js";
 import { ViewerFeed } from "./viewer.js";
 
@@ -70,6 +70,22 @@ describe("ViewerFeed", () => {
     expect(statuses).toContain(429);
     expect(feed.read(id, null, "office").status).toBe(200);
   });
+
+  it("serves other networks while two flood it, and doesn't count a page that is up to date against the room", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const feed = new ViewerFeed();
+      const id = "v".repeat(22);
+      const data = "Y".repeat(80);
+      feed.publish({ t: "watch", id, data, expires: Date.now() + 60_000 });
+      for (const network of ["a", "b", "c"]) for (let index = 0; index < 200; index += 1) feed.read(id, null, network);
+      expect(feed.read(id, null, "office").status).toBe(200);
+      const upToDate = new ViewerFeed();
+      upToDate.publish({ t: "watch", id, data, expires: Date.now() + 60_000 });
+      for (let network = 0; network < 10; network += 1) for (let index = 0; index < 90; index += 1) expect(upToDate.read(id, data.slice(0, 16), `n${network}`).status).toBe(204);
+      expect(upToDate.read(id, null, "office").status).toBe(200);
+    } finally { clock.mockRestore(); }
+  });
 });
 
 describe("networkGroup", () => {
@@ -88,6 +104,7 @@ describe("relay budgets", () => {
     expect(relayLimits).toEqual({
       participantFrames: { capacity: 200, refillPerSecond: 50 },
       participantBytes: { capacity: 2_097_152, refillPerSecond: 524_288 },
+      hostFrames: { capacity: 250_000, refillPerSecond: 2_000 },
       hostBytes: { capacity: 100_663_296, refillPerSecond: 16_777_216 },
       hostTextBytes: { capacity: 8_388_608, refillPerSecond: 524_288 },
     });
@@ -96,6 +113,7 @@ describe("relay budgets", () => {
 
   it("are frozen, since buckets keep their options by reference", () => {
     expect(Object.isFrozen(relayLimits)).toBe(true);
+    expect(Object.isFrozen(relayLimits.hostFrames)).toBe(true);
     expect(Object.isFrozen(relayLimits.hostBytes)).toBe(true);
     expect(Object.isFrozen(relayLimits.hostTextBytes)).toBe(true);
     expect(Object.isFrozen(relayLimits.participantFrames)).toBe(true);

@@ -123,6 +123,17 @@ describe("DirectTransport participant limits", () => {
     stalled.terminate();
   });
 
+  it("frees the place of someone it had admitted and removed, though they never answer the close", async () => {
+    const room = await directRoom();
+    await admit(room);
+    const closes: number[] = [];
+    transport?.attach({ open: () => {}, data: () => {}, close: (conn) => { closes.push(conn); } });
+    (room.socket as unknown as { _socket: Socket })._socket.pause();
+    transport?.kick(1, "Joined again");
+    expect(closes).toEqual([1]);
+    room.socket.terminate();
+  });
+
   it("delivers a burst under both the frame and byte budgets", async () => {
     const room = await directRoom();
     await admit(room);

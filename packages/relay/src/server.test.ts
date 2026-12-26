@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { admit, Peer, relayConformance } from "./conformance.js";
 import { RelayServer, type RelayLogger } from "./server.js";
-import { BacklogBound } from "./sockets.js";
+import { BacklogBound, deliver } from "./sockets.js";
 import { loadViewerAssets } from "./viewer-assets.js";
 
 describe("Node relay", () => {
@@ -237,6 +237,53 @@ describe("Node relay", () => {
       expect(dropped).toHaveBeenCalledExactlyOnceWith(1_400);
     });
 
+    it("closes a reader with too many messages waiting, however small, and counts what they cost", () => {
+      const send = vi.fn((_data: unknown, sent: () => void) => { waiting.push(sent); });
+      const waiting: Array<() => void> = [];
+      const socket = { readyState: WebSocket.OPEN, bufferedAmount: 1, send, close: vi.fn(), terminate: vi.fn(), once: vi.fn() };
+      const one = (target: typeof socket) => deliver(target as unknown as WebSocket, new Uint8Array(1));
+      for (let index = 0; index < 32_768; index += 1) one(socket);
+      expect(socket.close).not.toHaveBeenCalled();
+      one(socket);
+      expect(socket.close).toHaveBeenCalledExactlyOnceWith(closeCode.tooSlow, expect.any(String));
+      const bound = new BacklogBound(8 * 1024 * 1024);
+      bound.sent(socket as unknown as WebSocket, "a", 1024 * 1024);
+      expect(socket.terminate).toHaveBeenCalledOnce();
+      // One that has read them all may be sent more.
+      for (const sent of waiting) sent();
+      one(socket);
+      expect(send).toHaveBeenCalledTimes(32_769);
+    });
+
+    it("counts its own answers to a host that stops reading", { timeout: 30_000 }, async () => {
+      const log = vi.fn();
+      const { base, server } = await start({ maxBufferedBytes: 1024 * 1024, logger: log });
+      const { host } = await room(base);
+      const [held] = serverSockets(server);
+      stall(host);
+      host.socket.on("error", () => undefined);
+      // Each is no frame, and is answered with an error.
+      const closed = new Promise<void>((resolve) => held?.once("close", () => resolve()));
+      for (let index = 0; index < 100_000; index += 1) host.socket.send(new Uint8Array(1));
+      await closed;
+      expect(log).toHaveBeenCalledWith("warn", "relay.backlog_limit", expect.anything());
+      host.socket.terminate();
+    });
+
+    it("gives the place of a participant the host removed to the next one, though it never answers the close", async () => {
+      const { base, server } = await start({ maxParticipantsPerRoom: 1 });
+      const { host, created } = await room(base);
+      const { peer, conn } = await join(base, created.code, host);
+      stall(peer);
+      host.send({ t: "kick", conn, reason: "Joined again", code: closeCode.catchUp, fatal: false });
+      expect(await host.control("close")).toEqual({ t: "close", conn });
+      const next = await join(base, created.code, host);
+      expect(next.conn).not.toBe(conn);
+      // Its connection doesn't stay long either.
+      await vi.waitFor(() => expect(serverSockets(server).size).toBe(2), { timeout: 10_000 });
+      for (const { socket } of [peer, next.peer, host]) socket.terminate();
+    });
+
     it("keeps everything it holds under its bound, whatever the rooms' readers do", { timeout: 30_000 }, async () => {
       const mib = 1024 * 1024;
       const { base, server } = await start({ maxBufferedBytes: 6 * mib });
@@ -302,6 +349,59 @@ describe("Node relay", () => {
       }
       for (const peer of [...senders, ...stalledHosts, current]) peer.socket.terminate();
     });
+  });
+
+  it("closes a host that floods it with tiny messages", { timeout: 60_000 }, async () => {
+    const { base } = await start();
+    const host = new Peer(new WebSocket(`${base}/v3/host`));
+    await new Promise((resolve) => host.socket.once("open", resolve));
+    host.send({ t: "create" });
+    await host.control("created");
+    const frame = encodePipeData(pipeOp.broadcast, 0, new Uint8Array(1));
+    for (let index = 0; index < 300_000 && host.socket.readyState === WebSocket.OPEN; index += 1) {
+      host.socket.send(frame);
+      if (index % 5_000 === 0) await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect((await host.closed).code).toBe(closeCode.rateLimited);
+  });
+
+  it("takes only so many connections without a place from one network, and still those of others", async () => {
+    const { base } = await start({ trustProxy: { kind: "cloudflare" }, authenticationTimeoutMs: 60_000 });
+    const sockets: WebSocket[] = [];
+    const open = (from: string) => new Promise<number>((resolve) => {
+      const socket = new WebSocket(`${base}/v3/host`, { headers: { "cf-connecting-ip": from } });
+      sockets.push(socket);
+      socket.once("open", () => resolve(101));
+      socket.once("unexpected-response", (_request, response) => { resolve(response.statusCode ?? 0); socket.terminate(); });
+      socket.on("error", () => undefined);
+    });
+    expect(new Set(await Promise.all(Array.from({ length: 128 }, () => open("192.0.2.1"))))).toEqual(new Set([101]));
+    expect(await open("192.0.2.1")).toBe(503);
+    expect(await open("192.0.2.2")).toBe(101);
+    // One that hosts a room no longer counts.
+    const created = new Promise((resolve) => sockets[0]?.once("message", resolve));
+    sockets[0]?.send(JSON.stringify({ t: "create" }));
+    await created;
+    expect(await open("192.0.2.1")).toBe(101);
+    for (const socket of sockets) socket.terminate();
+  });
+
+  it("keeps its last rooms for networks that have none", async () => {
+    const { base } = await start({ maxRooms: 8, maxRoomsPerIp: 3, trustProxy: { kind: "cloudflare" } });
+    const hosts: Peer[] = [];
+    const create = async (from: string) => {
+      const host = new Peer(new WebSocket(`${base}/v3/host`, { headers: { "cf-connecting-ip": from } }));
+      hosts.push(host);
+      await new Promise((resolve) => host.socket.once("open", resolve));
+      host.send({ t: "create" });
+      return (await host.next<{ t: string }>((value) => "text" in value)).t;
+    };
+    for (const from of ["192.0.2.1", "192.0.2.1", "192.0.2.1", "192.0.2.2", "192.0.2.2", "192.0.2.2"]) expect(await create(from)).toBe("created");
+    expect(await create("192.0.2.3")).toBe("created");
+    expect(await create("192.0.2.3")).toBe("error");
+    expect(await create("192.0.2.4")).toBe("created");
+    expect(await create("192.0.2.5")).toBe("error");
+    for (const { socket } of hosts) socket.terminate();
   });
 
   it("gives a new room the slot of an abandoned one when full, and never that of one in use", async () => {

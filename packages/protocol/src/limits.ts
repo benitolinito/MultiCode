@@ -49,9 +49,12 @@ export class KeyedBuckets {
  * them; lowering one in a deployed relay disconnects existing clients, so
  * treat a change like a protocol change. Frozen: buckets keep their options by reference.
  */
-export const relayLimits: Readonly<Record<"participantFrames" | "participantBytes" | "hostBytes" | "hostTextBytes", Readonly<TokenBucketOptions>>> = Object.freeze({
+export const relayLimits: Readonly<Record<"participantFrames" | "participantBytes" | "hostFrames" | "hostBytes" | "hostTextBytes", Readonly<TokenBucketOptions>>> = Object.freeze({
   participantFrames: Object.freeze({ capacity: 200, refillPerSecond: 50 }),
   participantBytes: Object.freeze({ capacity: 2 * 1024 * 1024, refillPerSecond: 512 * 1024 }),
+  // Every message of a host's, whatever its size: small ones cost a relay as much as large ones. The most a real host sends
+  // at once is the whole conversation, some thousands of messages, to each person in a full room after a restart.
+  hostFrames: Object.freeze({ capacity: 250_000, refillPerSecond: 2_000 }),
   hostBytes: Object.freeze({ capacity: 96 * 1024 * 1024, refillPerSecond: 16 * 1024 * 1024 }),
   // A host's text messages: kicks, and a browser link's snapshots (at most 64 KiB, twice a second), which may come all
   // at once after a stall. Kept apart from its data, since hosts pace only that and a relay parses every text message.

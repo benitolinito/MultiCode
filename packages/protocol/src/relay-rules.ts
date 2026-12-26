@@ -194,6 +194,20 @@ export function findPlace<T extends Place>(places: readonly T[], { network, limi
   return displaces ? { ok: true, displaces } : busy;
 }
 
+/** How many connections that hold no place one network may have, and all networks together before each gets few. */
+const maxIdlePerNetwork = 128;
+const maxIdle = 512;
+const maxIdleWhenCrowded = 8;
+
+/**
+ * Whether to refuse a new connection because of those that hold no place: a host's that has not said hello, or ones
+ * closed whose other end has not answered. `idle` of them in all, `own` of its network. Past `limit` only the networks
+ * with several are refused, so a few of them can't keep everyone else out; past four times that, everyone is.
+ */
+export function idleLimitReached(idle: number, own: number, limit = maxIdle): boolean {
+  return own >= (idle < limit ? maxIdlePerNetwork : maxIdleWhenCrowded) || idle >= limit * 4;
+}
+
 /** The most a participant may send before the host admits it: its answer to the challenge is a few KiB. */
 export const maxUnadmittedBytes = 32 * 1024;
 

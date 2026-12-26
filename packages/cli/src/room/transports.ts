@@ -27,7 +27,7 @@ import {
 } from "@multicode/protocol";
 import { resumeProof, resumeProofHeader } from "@multicode/protocol/relay-rules";
 import { KeyedBuckets, TokenBucket, networkGroup, networkKey, relayDefaults, relayLimits, roomJoinLimit } from "@multicode/protocol/limits";
-import { deliver, drop, refuse, turnAway } from "@multicode/relay";
+import { deliver, refuse, turnAway } from "@multicode/relay";
 import WebSocket, { WebSocketServer } from "ws";
 import type { RoomTransport, RoomTransportEvents } from "./room-host.js";
 
@@ -618,11 +618,11 @@ export class DirectTransport implements RoomTransport {
     this.events?.open(conn);
   }
 
-  /** One the host admitted keeps its place until it has closed, so what it was sent still goes out; any other gives it up at once. */
+  /** As a relay does: one the host admitted, if it has a backlog, keeps its place until that is gone with it, within seconds; any other gives it up at once. */
   private dropConnection(connection: DirectConnection, verdict: { code: number; reason: string; fatal: boolean }): void {
-    if (connection.stage === "admitted") { drop(connection.socket, verdict); return; }
+    const behind = connection.stage === "admitted" && connection.socket.bufferedAmount > 0;
     turnAway(connection.socket, verdict);
-    this.forget(connection);
+    if (!behind) this.forget(connection);
   }
 
   private forget(connection: DirectConnection): void {

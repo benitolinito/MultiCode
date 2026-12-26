@@ -66,7 +66,7 @@ Limits are set in `apps/relay-worker/wrangler.jsonc` (`MAX_ROOMS_PER_IP`, `MAX_P
 > [!NOTE]
 > Deploying a new version drops every open connection. Hosts resume their rooms within 10 minutes (`HOST_RESUME_WINDOW_MS`), and participants reconnect automatically and catch up on what they missed.
 
-On the free plan, Durable Objects allow 100,000 requests a day. Each new connection and each incoming WebSocket message counts toward that; outgoing messages are free. If a day's allowance runs out, new messages fail until it resets; the Workers paid plan removes the cap.
+On the free plan, Durable Objects allow 100,000 requests a day. Each new connection and each incoming WebSocket message counts toward that; outgoing messages are free. If a day's allowance runs out, new messages fail until it resets; the Workers paid plan removes the cap. The relay limits how fast one network can connect and how fast one host can send, but someone determined can still use up a free allowance, so use the paid plan for a relay that people depend on.
 
 ### On your own server
 
@@ -79,7 +79,7 @@ curl http://127.0.0.1:7337/health
 
 With the CLI installed (from npm or linked from a clone), `multicode relay serve` does the same from anywhere; `multicode relay serve --help` lists its flags.
 
-Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100), `MULTICODE_ROOMS_PER_IP` (5, counted per IPv4 address or IPv6 /64, with at most four times as many per IPv6 /48), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32), and `MULTICODE_TRUST_PROXY` (or `--trust-proxy`), which says how to find a client's address behind your proxy. Behind a proxy or tunnel you must set it: without it the relay takes everyone who comes through the proxy for one network, which may have five rooms open in all, and logs `relay.forwarding_header_ignored` once:
+Put a reverse proxy or tunnel in front of it for TLS (hosts refuse `ws://` relays other than localhost), then point hosts at it with `--relay wss://your-relay.example`. Limits: `MULTICODE_MAX_ROOMS` (100, the last quarter kept for networks that have no room yet, unless one network may have them all), `MULTICODE_ROOMS_PER_IP` (5, counted per IPv4 address or IPv6 /64, with at most four times as many per IPv6 /48), `MULTICODE_MAX_PARTICIPANTS_PER_ROOM` (32), and `MULTICODE_TRUST_PROXY` (or `--trust-proxy`), which says how to find a client's address behind your proxy. Behind a proxy or tunnel you must set it: without it the relay takes everyone who comes through the proxy for one network, which may have five rooms and 128 unfinished connections open in all, and logs `relay.forwarding_header_ignored` once:
 
 | `MULTICODE_TRUST_PROXY` | Use when |
 | --- | --- |

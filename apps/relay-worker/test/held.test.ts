@@ -64,6 +64,20 @@ describe("held backlogs", () => {
     expect(woken.held.places({ exceptHost: true })).toBe(3);
   });
 
+  it("counts what one network's participants hold, also once woken and in state saved without networks", () => {
+    const first = setup({ slots: [[1_000_000 + holdMs, place]] });
+    const reader = { bufferedAmount: place };
+    first.held.closed(reader, "participant", "a");
+    first.held.closed({ bufferedAmount: place }, "participant", "a");
+    first.held.closed({ bufferedAmount: place }, "participant", "b");
+    first.held.closed({ bufferedAmount: place }, "host");
+    const held = (from: HeldBacklogs<{ bufferedAmount: number }>) => [from.places(), from.places({ network: "a" }), from.places({ network: "b" }), from.places({ network: "c" })];
+    expect(held(first.held)).toEqual([5, 2, 1, 0]);
+    expect(held(setup(structuredClone(first.saved.at(-1)!)).held)).toEqual([5, 2, 1, 0]);
+    first.held.dropped(reader);
+    expect(held(first.held)).toEqual([4, 1, 1, 0]);
+  });
+
   it("leaves out only the latest host connection's backlog for a resume", () => {
     const { held } = setup();
     const firstHost = { bufferedAmount: place };

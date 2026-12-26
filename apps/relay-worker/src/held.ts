@@ -23,12 +23,13 @@ export interface Backlogged {
 }
 
 /**
- * Bytes still charged, by when they stop counting (rounded up to the minute). `host` is the latest host connection's
+ * Bytes still charged, by when they stop counting (rounded up to the minute) and the network they were for (absent for a
+ * host's, and in state saved before it was kept). `host` is the latest host connection's
  * backlog, kept apart so a host's resume does not count its own previous connection; an older host connection's
  * backlog counts like any other.
  */
 export interface HeldState {
-  slots: Array<[until: number, bytes: number]>;
+  slots: Array<[until: number, bytes: number, network?: string]>;
   host?: [until: number, bytes: number];
 }
 
@@ -43,6 +44,7 @@ export interface HeldOptions {
 interface Charge {
   until: number;
   bytes: number;
+  network?: string;
   /** Whether the bytes are in `HeldState.host` rather than a slot. */
   host: boolean;
 }
@@ -60,9 +62,9 @@ export class HeldBacklogs<Socket extends Backlogged> {
 
   /**
    * A connection that is no longer open: charge what is still queued for it. `role` is undefined for a socket that
-   * is not a host or participant any more; it is only read again if it was already charged.
+   * is not a host or participant any more; it is only read again if it was already charged. `network`: a participant's.
    */
-  closed(socket: Socket, role: "host" | "participant" | undefined): void {
+  closed(socket: Socket, role: "host" | "participant" | undefined, network?: string): void {
     if (this.charges.has(socket)) {
       if (this.refresh()) this.persist();
       return;
@@ -77,8 +79,8 @@ export class HeldBacklogs<Socket extends Backlogged> {
         for (const charge of this.charges.values()) charge.host = false;
       }
       this.state.host = [until, bytes];
-    } else this.addToSlot(until, bytes);
-    this.charges.set(socket, { until, bytes, host: role === "host" });
+    } else this.addToSlot(until, bytes, network);
+    this.charges.set(socket, { until, bytes, host: role === "host", ...(role !== "host" && network !== undefined ? { network } : {}) });
     this.persist();
   }
 
@@ -93,17 +95,18 @@ export class HeldBacklogs<Socket extends Backlogged> {
 
   /**
    * How many places the held backlogs take: their bytes in whole `placeBytes`. `exceptHost` leaves out the latest
-   * host connection's, for a resume by that host.
+   * host connection's, for a resume by that host. `network` counts only that network's participants.
    */
-  places(options: { exceptHost?: boolean } = {}): number {
+  places(options: { exceptHost?: boolean; network?: string } = {}): number {
     let changed = this.refresh();
     const now = this.now();
     const slots = this.state.slots.filter(([until, bytes]) => until > now && bytes > 0);
     if (slots.length !== this.state.slots.length) { this.state.slots = slots; changed = true; }
     if (this.state.host && (this.state.host[0] <= now || this.state.host[1] <= 0)) { delete this.state.host; changed = true; }
     if (changed) this.persist();
-    let total = slots.reduce((sum, [, bytes]) => sum + bytes, 0);
-    if (!options.exceptHost && this.state.host) total += this.state.host[1];
+    const counted = options.network === undefined ? slots : slots.filter(([, , network]) => network === options.network);
+    let total = counted.reduce((sum, [, bytes]) => sum + bytes, 0);
+    if (!options.exceptHost && options.network === undefined && this.state.host) total += this.state.host[1];
     return Math.floor(total / this.options.placeBytes);
   }
 
@@ -121,18 +124,18 @@ export class HeldBacklogs<Socket extends Backlogged> {
     return changed;
   }
 
-  private addToSlot(until: number, bytes: number): void {
-    const slot = this.state.slots.find(([slotUntil]) => slotUntil === until);
+  private addToSlot(until: number, bytes: number, network?: string): void {
+    const slot = this.state.slots.find(([slotUntil, , slotNetwork]) => slotUntil === until && slotNetwork === network);
     if (slot) slot[1] += bytes;
-    else this.state.slots.push([until, bytes]);
+    else this.state.slots.push(network === undefined ? [until, bytes] : [until, bytes, network]);
   }
 
   private release(charge: Charge, bytes: number): void {
-    const target = charge.host && this.state.host?.[0] === charge.until ? this.state.host : this.state.slots.find(([until]) => until === charge.until);
+    const target = charge.host && this.state.host?.[0] === charge.until ? this.state.host : this.state.slots.find(([until, , network]) => until === charge.until && network === charge.network);
     if (target) target[1] = Math.max(0, target[1] - bytes);
   }
 
   private persist(): void {
-    this.save({ slots: this.state.slots.map(([until, bytes]) => [until, bytes]), ...(this.state.host ? { host: [...this.state.host] } : {}) });
+    this.save({ slots: this.state.slots.map((slot) => [...slot]), ...(this.state.host ? { host: [...this.state.host] } : {}) });
   }
 }

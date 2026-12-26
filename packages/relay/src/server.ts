@@ -12,6 +12,7 @@ import {
   encodePipeData,
   findPlace,
   generateRoomCode,
+  idleLimitReached,
   issueToken,
   keepToken,
   maxPipeFrameBytes,
@@ -34,7 +35,7 @@ import WebSocket, { type ServerOptions, WebSocketServer } from "ws";
 import { ViewerFeed, watchHeaders, watchRoute } from "@multicode/protocol/viewer";
 import { KeyedBuckets, TokenBucket, networkGroup, networkGroupShare, networkKey, relayDefaults, relayLimits, roomJoinLimit } from "@multicode/protocol/limits";
 import { describeTrustProxy, resolveClientIp, type ClientIp, type TrustProxy } from "./client-ip.js";
-import { BacklogBound, deliver, drop, control as sendControl, refuse, turnAway } from "./sockets.js";
+import { BacklogBound, deliver, control as sendControl, refuse, turnAway } from "./sockets.js";
 import { viewerAsset, type ViewerAssets } from "./viewer-assets.js";
 
 /**
@@ -107,6 +108,7 @@ class PipeRoom {
   private readonly formerHosts = new Set<WebSocket>();
   private hostAwayTimer: ReturnType<typeof setTimeout> | undefined;
   private hostAwayUntil = 0;
+  private readonly hostFrames = new TokenBucket(relayLimits.hostFrames);
   private readonly hostBytes = new TokenBucket(relayLimits.hostBytes);
   private readonly hostTextBytes = new TokenBucket(relayLimits.hostTextBytes);
   private closed = false;
@@ -196,9 +198,9 @@ class PipeRoom {
     else this.control(this.hostSocket, { t: "open", conn });
   }
 
-  /** Close a participant's connection. One the host admitted keeps its place until its backlog is gone with it; any other was sent nothing to speak of, so its place is free at once. */
+  /** Close a participant's connection. One the host admitted, if it has a backlog, keeps its place until that is gone with it, within seconds; the place of any other is free at once. */
   private dropConnection(connection: Connection, verdict: { code: number; reason: string; fatal: boolean }): void {
-    if (connection.stage === "admitted") drop(connection.socket, verdict);
+    if (connection.stage === "admitted" && connection.socket.bufferedAmount > 0) turnAway(connection.socket, verdict);
     else this.release(connection, verdict);
   }
 
@@ -219,7 +221,7 @@ class PipeRoom {
   }
 
   private control(socket: WebSocket, message: RelayControl | ParticipantControl): void {
-    sendControl(socket, message);
+    this.deliver(socket, JSON.stringify(message));
   }
 
   /**
@@ -247,7 +249,7 @@ class PipeRoom {
       // ws still delivers what a host sends while the relay closes on it.
       if (this.hostSocket !== socket || socket.readyState !== WebSocket.OPEN) return;
       const payload = messageBytes(data);
-      if (!(isBinary ? this.hostBytes : this.hostTextBytes).take(Math.max(1, payload.byteLength)).allowed) {
+      if (!this.hostFrames.take().allowed || !(isBinary ? this.hostBytes : this.hostTextBytes).take(Math.max(1, payload.byteLength)).allowed) {
         this.log("warn", "host.rate_limited", { room: this.code });
         socket.close(closeCode.rateLimited, relayText.rateLimited);
         return;
@@ -317,6 +319,8 @@ export class RelayServer {
   private readonly rooms = new Map<string, PipeRoom>();
   /** What each socket's last ping carried, until it is answered. Random, so an answer shows the ping was read. */
   private readonly unanswered = new WeakMap<WebSocket, string>();
+  /** Connections that hold no place in a room, with their wider network: a host's before its hello, and refused ones. */
+  private readonly idle = new Map<WebSocket, string>();
   private readonly startedAt = Date.now();
   private readonly maxRooms: number;
   private readonly maxRoomsPerIp: number;
@@ -445,14 +449,19 @@ export class RelayServer {
     // Browsers send Origin on every WebSocket upgrade; MultiCode's clients (Node `ws`) never do. Refusing it keeps
     // a web page from creating rooms that count against its visitor's network.
     if (request.headers.origin !== undefined) { this.rejectUpgrade(socket, "403 Forbidden"); return; }
+    const network = this.networkOf(request);
+    const group = networkGroup(network);
+    if (idleLimitReached(this.idle.size, [...this.idle.values()].filter((other) => other === group).length)) { this.rejectUpgrade(socket, "503 Service Unavailable"); return; }
     webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      this.idle.set(webSocket, group);
+      webSocket.once("close", () => this.idle.delete(webSocket));
       // ws reports a malformed frame as an error, which unheard ends the process, and every room with it. It then closes
       // the socket itself, but keeps it, and what is queued for it, until the client answers or half a minute has passed.
       webSocket.on("error", () => webSocket.terminate());
       webSocket.on("pong", (data) => { if (data.toString() === this.unanswered.get(webSocket)) this.unanswered.delete(webSocket); });
       if (route.kind === "outdated") this.refuseOutdatedClient(webSocket);
-      else if (route.kind === "participant") this.acceptParticipant(webSocket, route.code, this.networkOf(request));
-      else this.acceptHost(webSocket, this.networkOf(request), url.searchParams.has("room"));
+      else if (route.kind === "participant") this.acceptParticipant(webSocket, route.code, network);
+      else this.acceptHost(webSocket, network, url.searchParams.has("room"));
     });
   }
 
@@ -471,7 +480,7 @@ export class RelayServer {
 
   /** `resumeOnly`: the connection named a room to resume, so it may not create one. */
   private acceptHost(socket: WebSocket, ownerIp: string, resumeOnly: boolean): void {
-    const timer = setTimeout(() => refuse(socket, relayText.setupTimedOut, closeCode.setupTimeout), this.authenticationTimeoutMs);
+    const timer = setTimeout(() => this.refuse(socket, relayText.setupTimedOut, closeCode.setupTimeout), this.authenticationTimeoutMs);
     socket.once("close", () => clearTimeout(timer));
     socket.once("message", (data, isBinary) => {
       clearTimeout(timer);
@@ -486,35 +495,36 @@ export class RelayServer {
 
   private hostHello(socket: WebSocket, ownerIp: string, resumeOnly: boolean, data: WebSocket.RawData, isBinary: boolean): void {
     const message = parseHostHello(isBinary ? undefined : data.toString());
-    if (!message) { refuse(socket, relayText.badSetup, closeCode.badSetup); return; }
+    if (!message) { this.refuse(socket, relayText.badSetup, closeCode.badSetup); return; }
     if (message.t === "resume") {
       const code = canonicalRoomCode(String(message.code ?? ""));
       const room = code ? this.rooms.get(code) : undefined;
       if (!room || typeof message.resumeToken !== "string" || !room.accepts(message.resumeToken)) {
         this.log("warn", "room.resume_rejected", { room: code });
-        refuse(socket, relayText.resumeRefused, closeCode.notFound);
+        this.refuse(socket, relayText.resumeRefused, closeCode.notFound);
         return;
       }
       // Ending frees a slot rather than taking one, so it needs none on the network asking.
       if (message.end === true) {
         room.close(relayText.hostEnded, closeCode.ended);
-        refuse(socket, relayText.hostEnded, closeCode.ended);
+        this.refuse(socket, relayText.hostEnded, closeCode.ended);
         return;
       }
       // The room moves to the network now hosting it, so it cannot be held from one network while it counts against another.
       if (room.ownerIp !== ownerIp) {
         const full = this.networkLimitReached(ownerIp, room);
-        if (full) { refuse(socket, relayText.networkFull(full), closeCode.busy); return; }
+        if (full) { this.refuse(socket, relayText.networkFull(full), closeCode.busy); return; }
         room.ownerIp = ownerIp;
       }
+      this.idle.delete(socket);
       room.resume(socket, message.rotate === true);
       return;
     }
-    if (resumeOnly) { refuse(socket, relayText.createRefused, closeCode.busy); return; }
+    if (resumeOnly) { this.refuse(socket, relayText.createRefused, closeCode.busy); return; }
     const full = this.networkLimitReached(ownerIp);
-    if (full) { refuse(socket, relayText.networkFull(full), closeCode.busy); return; }
+    if (full) { this.refuse(socket, relayText.networkFull(full), closeCode.busy); return; }
     if (this.rooms.size >= this.maxRooms) this.abandonedRoom()?.close(relayText.hostGone);
-    if (this.rooms.size >= this.maxRooms) { refuse(socket, "The relay has reached its room limit; try again later", closeCode.busy); return; }
+    if (this.rooms.size >= this.maxRooms || this.lastRoomsReserved(ownerIp)) { this.refuse(socket, "The relay has reached its room limit; try again later", closeCode.busy); return; }
     let code = generateRoomCode();
     while (this.rooms.has(code)) code = generateRoomCode();
     const resumeToken = randomBytes(32).toString("base64url");
@@ -523,6 +533,7 @@ export class RelayServer {
       this.log("info", "room.closed", { room: code, reason, rooms: this.rooms.size });
     }, this.log, this.backlogs);
     this.rooms.set(code, room);
+    this.idle.delete(socket);
     sendControl(socket, { t: "created", ...(room.viewers ? { watch: 1 } : {}), code, resumeToken });
     this.log("info", "room.created", { room: code, rooms: this.rooms.size });
   }
@@ -534,6 +545,15 @@ export class RelayServer {
     const group = networkGroup(network);
     const groupLimit = this.maxRoomsPerIp * networkGroupShare;
     return group !== network && owners.filter((owner) => networkGroup(owner) === group).length >= groupLimit ? groupLimit : undefined;
+  }
+
+  /**
+   * Whether the few rooms left are kept from `network`, which has one: a relay's last quarter goes to networks without, so
+   * a handful of them can't take it all. Not on a relay set to let one network have them all.
+   */
+  private lastRoomsReserved(network: string): boolean {
+    if (this.maxRoomsPerIp >= this.maxRooms || this.rooms.size < this.maxRooms - Math.floor(this.maxRooms / 4)) return false;
+    return [...this.rooms.values()].some((room) => networkGroup(room.ownerIp) === networkGroup(network));
   }
 
   /** The room a full relay can best do without: hostless and empty for a while, the longest of the network that left the most of them. */
@@ -553,11 +573,14 @@ export class RelayServer {
     const room = this.rooms.get(code);
     if (!room) {
       this.log("warn", "participant.room_not_found", { room: code });
-      refuse(socket, relayText.roomNotFound, closeCode.notFound);
+      this.refuse(socket, relayText.roomNotFound, closeCode.notFound);
       return;
     }
+    this.idle.delete(socket);
     room.addParticipant(socket, network);
   }
+
+  private refuse(socket: WebSocket, reason: string, code: number): void { turnAway(socket, { code, reason, fatal: true }); }
 
   /** Clients from before the pipe protocol expect a JSON `room.error`; give them one they can show. */
   private refuseOutdatedClient(socket: WebSocket): void {

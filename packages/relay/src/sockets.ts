@@ -9,14 +9,28 @@ import WebSocket from "ws";
 /** How far behind the relay lets a connection fall before closing it; the Worker uses the same bound. */
 export const relayMaxBufferedBytes = 4 * 1024 * 1024;
 
+/** The same in messages, since each costs memory beyond its bytes: well above a whole conversation's replay to a slow reader. */
+const maxBufferedMessages = 32_768;
+
+/** About what a message waiting to be sent costs beyond its bytes. */
+const queuedMessageBytes = 512;
+
+/** How many messages wait to be sent on each socket. */
+const queuedMessages = new WeakMap<object, number>();
+
+/** What a socket's backlog holds in memory, about. */
+const heldBytes = (socket: Pick<WebSocket, "bufferedAmount">) => (socket.bufferedAmount === 0 ? 0 : socket.bufferedAmount + (queuedMessages.get(socket) ?? 0) * queuedMessageBytes);
+
 /** Send, closing the socket instead of buffering without bound for a reader that has stopped. */
 export function deliver(socket: WebSocket, data: Uint8Array | string, maxBufferedBytes = relayMaxBufferedBytes): void {
   if (socket.readyState !== WebSocket.OPEN) return;
-  if (socket.bufferedAmount > maxBufferedBytes) {
+  const queued = queuedMessages.get(socket) ?? 0;
+  if (socket.bufferedAmount > maxBufferedBytes || queued >= maxBufferedMessages) {
     socket.close(closeCode.tooSlow, relayText.tooSlow);
     return;
   }
-  socket.send(data);
+  queuedMessages.set(socket, queued + 1);
+  socket.send(data, () => queuedMessages.set(socket, (queuedMessages.get(socket) ?? 1) - 1));
 }
 
 /** What `BacklogBound` needs of a socket. */
@@ -47,7 +61,7 @@ export class BacklogBound {
       socket.once("close", () => this.behind.delete(socket));
     }
     this.behind.set(socket, network);
-    this.uncheckedBytes += bytes;
+    this.uncheckedBytes += bytes + queuedMessageBytes;
     if (this.uncheckedBytes < backlogCheckBytes) return;
     this.uncheckedBytes = 0;
     this.enforce();
@@ -57,7 +71,7 @@ export class BacklogBound {
     let total = 0;
     const networks = new Map<string, { bytes: number; sockets: Array<{ socket: Backlogged; bytes: number }> }>();
     for (const [socket, network] of this.behind) {
-      const bytes = socket.bufferedAmount;
+      const bytes = heldBytes(socket);
       if (bytes === 0) { this.behind.delete(socket); continue; }
       total += bytes;
       const held = networks.get(network) ?? { bytes: 0, sockets: [] };
@@ -91,17 +105,17 @@ export function refuse(socket: WebSocket, message: string, code: number): void {
   socket.close(code, closeReason(message));
 }
 
-/** How long a connection gets to read why it was closed, once it holds no place in its room. */
+/** How long a connection gets to read what it was sent and why it was closed. */
 const closeGraceMs = 5_000;
 
-/** Drop a connection that holds no place: `ws` alone would leave one that doesn't answer the close half a minute. */
+/** Drop a connection for good: `ws` alone would leave one that doesn't answer the close half a minute. */
 export function turnAway(socket: WebSocket, verdict: { code: number; reason: string; fatal: boolean }): void {
   drop(socket, verdict);
   setTimeout(() => socket.terminate(), closeGraceMs).unref();
 }
 
-/** Drop a participant as `admitParticipantFrame` or a kick says: a fatal refusal, or a plain close to reconnect after. */
-export function drop(socket: WebSocket, verdict: { code: number; reason: string; fatal: boolean }): void {
+/** Close as `admitParticipantFrame` or a kick says: a fatal refusal, or a plain close to reconnect after. */
+function drop(socket: WebSocket, verdict: { code: number; reason: string; fatal: boolean }): void {
   if (verdict.fatal) refuse(socket, verdict.reason, verdict.code);
   else socket.close(verdict.code, closeReason(verdict.reason));
 }

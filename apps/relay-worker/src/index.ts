@@ -12,7 +12,7 @@ import {
   type ParticipantControl,
   type RelayControl,
 } from "@multicode/protocol/pipe";
-import { admitParticipantFrame, findPlace, issueToken, keepToken, nextStage, outdatedClientRefusal, parseHostHello, parseHostRequest, relayRoute, relayText, resumeProof, resumeProofHeader, resumeTokens, type HostHello, type ParticipantBuckets, type Place, type ResumeTokens } from "@multicode/protocol/relay-rules";
+import { admitParticipantFrame, findPlace, idleLimitReached, issueToken, keepToken, nextStage, outdatedClientRefusal, parseHostHello, parseHostRequest, relayRoute, relayText, resumeProof, resumeProofHeader, resumeTokens, type HostHello, type ParticipantBuckets, type Place, type ResumeTokens } from "@multicode/protocol/relay-rules";
 import { ViewerFeed, watchHeaders, watchRoute } from "@multicode/protocol/viewer";
 import { KeyedBuckets, TokenBucket, networkGroup, networkGroupShare, networkKey, relayDefaults, relayLimits, roomJoinLimit } from "@multicode/protocol/limits";
 import { HeldBacklogs, type HeldState } from "./held.js";
@@ -31,6 +31,9 @@ import { HeldBacklogs, type HeldState } from "./held.js";
 export interface Env {
   ROOMS: DurableObjectNamespace<Room>;
   NETWORKS: DurableObjectNamespace<Network>;
+  /** Per network: connections, and a browser viewer's reads. Optional, so a relay configured without them still runs. */
+  CONNECTION_RATE?: RateLimit;
+  VIEWER_RATE?: RateLimit;
   MAX_ROOMS_PER_IP?: string;
   MAX_PARTICIPANTS_PER_ROOM?: string;
   HOST_RESUME_WINDOW_MS?: string;
@@ -58,8 +61,7 @@ const heldBacklogMs = 15 * 60_000;
 // hello, and ones the room closed whose other end has not answered (the runtime can't drop them, and still hands over
 // what they send). Clients answer at once, but a whole office whose network died leaves its connections behind. The host
 // is let in past all of it when it shows that it holds the room (`resumeProofHeader`); one from before that header gets
-// in past the total for participants.
-const maxIdlePerNetwork = 128;
+// in past the total for participants. See `idleLimitReached`.
 const maxIdle = { participant: 512, host: 640 } as const;
 
 // The Workers runtime only accepts 1000 and 3000–4999 as close codes; every code in `closeCode` is in that range.
@@ -110,6 +112,12 @@ function closeSocket(socket: WebSocket, code: number, reason: string): void {
   try { socket.close(code, closeReason(reason)); } catch { /* already closing */ }
 }
 
+/** Whether `network` may make another request that wakes a room. The count is Cloudflare's own and costs the account nothing. */
+async function withinRate(limiter: RateLimit | undefined, network: string): Promise<boolean> {
+  if (!limiter) return true;
+  try { return (await limiter.limit({ key: network })).success; } catch { return true; }
+}
+
 /** Refuse a connection the Worker itself answers, without involving a room. */
 function refuseUpgrade(build: (socket: WebSocket) => void): Response {
   const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
@@ -129,8 +137,10 @@ export default {
     if (!isUpgrade && request.method === "GET") {
       const watch = watchRoute(url.pathname);
       if (watch) {
+        const network = networkGroup(networkKey(request.headers.get("CF-Connecting-IP") ?? "unknown"));
+        if (!await withinRate(env.VIEWER_RATE, network)) return new Response(null, { status: 429, headers: watchHeaders });
         const room = env.ROOMS.get(env.ROOMS.idFromName(watch.code));
-        return room.fetch(new Request(url, { method: "GET", headers: { [networkHeader]: networkGroup(networkKey(request.headers.get("CF-Connecting-IP") ?? "unknown")) } }));
+        return room.fetch(new Request(url, { method: "GET", headers: { [networkHeader]: network } }));
       }
     }
     const upgradeRoute = relayRoute(url.pathname);
@@ -145,6 +155,7 @@ export default {
       });
     }
     const ip = networkKey(request.headers.get("CF-Connecting-IP") ?? "unknown");
+    if (!await withinRate(env.CONNECTION_RATE, networkGroup(ip))) return refuseUpgrade((socket) => closeSocket(socket, closeCode.busy, relayText.placesBusy));
     let route: Route;
     if (upgradeRoute.kind === "participant") route = { role: "participant", code: upgradeRoute.code, ip };
     else {
@@ -192,6 +203,9 @@ export class Room extends DurableObject<Env> {
   // Token buckets are kept in memory; they reset when an idle room hibernates, which only ever loosens them.
   private readonly participantLimits = new Map<number, ParticipantBuckets>();
   private readonly joins = new KeyedBuckets(roomJoinLimit);
+  // Resumes that don't show they hold the room: hosts from before `resumeProofHeader`, and anyone who has the code.
+  private readonly unprovenResumes = new KeyedBuckets(roomJoinLimit);
+  private readonly hostFrames = new TokenBucket(relayLimits.hostFrames);
   private readonly hostBytes = new TokenBucket(relayLimits.hostBytes);
   private readonly hostTextBytes = new TokenBucket(relayLimits.hostTextBytes);
   private held = this.heldBacklogs({ slots: [] });
@@ -224,7 +238,7 @@ export class Room extends DurableObject<Env> {
     }
     const route = JSON.parse(request.headers.get(routeHeader) ?? "null") as Route | null;
     if (!route) return new Response("Not found", { status: 404 });
-    const crowded = this.crowded(route);
+    const crowded = this.crowded(route) ?? (route.intent === "resume" && !this.unprovenResumes.take(networkGroup(route.ip)).allowed ? { reason: relayText.clearing, code: closeCode.busy, fatal: false } : undefined);
     const refusal = (crowded && !await this.holdsRoom(route, request) ? crowded : undefined) ?? (route.role === "participant" ? this.makePlace(route.ip) : undefined);
     // The reason is one of `relayText`'s, plain ASCII like any header must be.
     if (refusal) return new Response(null, { status: 409, headers: { [refusalHeader]: JSON.stringify(refusal) } });
@@ -319,7 +333,7 @@ export class Room extends DurableObject<Env> {
       const network = attachment.role === "gone" ? attachment.network : attachment.route.ip;
       if (network !== undefined && networkGroup(network) === group) own += 1;
     }
-    return own >= maxIdlePerNetwork || idle >= maxIdle[route.role] ? { reason: relayText.clearing, code: closeCode.busy, fatal: false } : undefined;
+    return idleLimitReached(idle, own, maxIdle[route.role]) ? { reason: relayText.clearing, code: closeCode.busy, fatal: false } : undefined;
   }
 
   /** Whether a connecting host shows that it holds a token of this room, before it is let in to say so. */
@@ -342,7 +356,8 @@ export class Room extends DurableObject<Env> {
   private chargeBacklog(socket: WebSocket, role?: "host" | "participant"): void {
     if (!this.room) return;
     const attachment = socket.deserializeAttachment() as Attachment;
-    this.held.closed(socket, role ?? (attachment.role === "host" || attachment.role === "participant" ? attachment.role : undefined));
+    const network = attachment.role === "participant" || attachment.role === "gone" ? attachment.network : undefined;
+    this.held.closed(socket, role ?? (attachment.role === "host" || attachment.role === "participant" ? attachment.role : undefined), network && networkGroup(network));
   }
 
   private nextDeadline(): number | undefined {
@@ -497,6 +512,8 @@ export class Room extends DurableObject<Env> {
     if (!this.room) return { reason: relayText.roomNotFound, code: closeCode.notFound, fatal: true };
     const busy = { reason: relayText.placesBusy, code: closeCode.busy, fatal: false };
     if (!this.joins.take(networkGroup(network)).allowed) return busy;
+    // One network's held backlogs can't take every place: past half of them it waits, and everyone else still gets in.
+    if (this.held.places({ network: networkGroup(network) }) > this.maxParticipants / 2) return { ...busy, reason: relayText.clearing };
     const place = findPlace(this.participants(), { network, limit: this.maxParticipants, held: this.held.places(), hostPresent: this.host() !== undefined, now: Date.now() });
     if (!place.ok) return { reason: place.reason, code: place.code, fatal: place.fatal };
     if (place.displaces) this.dropParticipant(place.displaces.socket, place.displaces.conn, busy.reason, busy.code, busy.fatal);
@@ -539,7 +556,7 @@ export class Room extends DurableObject<Env> {
 
   private fromHost(socket: WebSocket, message: string | ArrayBuffer): void {
     const [budget, size] = typeof message === "string" ? [this.hostTextBytes, message.length] : [this.hostBytes, message.byteLength];
-    if (!budget.take(Math.max(1, size)).allowed) { this.dropHost(socket, closeCode.rateLimited, relayText.rateLimited); return; }
+    if (!this.hostFrames.take().allowed || !budget.take(Math.max(1, size)).allowed) { this.dropHost(socket, closeCode.rateLimited, relayText.rateLimited); return; }
     if (typeof message === "string") {
       const request = parseHostRequest(message);
       if (request?.t === "watch") return this.viewers.publish(request);

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { TokenBucket } from "./limits.js";
 import { closeCode, maxSealedPayloadBytes, messageBytes } from "./pipe.js";
-import { admitParticipantFrame, findPlace, issueToken, keepToken, maxUnadmittedBytes, nextStage, outdatedClientRefusal, parseHostHello, parseHostRequest, parseRelayControl, relayRoute, relayText, resumeTokens, type Place, type PlaceStage, type ResumeTokens } from "./relay-rules.js";
+import { admitParticipantFrame, findPlace, idleLimitReached, issueToken, keepToken, maxUnadmittedBytes, nextStage, outdatedClientRefusal, parseHostHello, parseHostRequest, parseRelayControl, relayRoute, relayText, resumeTokens, type Place, type PlaceStage, type ResumeTokens } from "./relay-rules.js";
 
 const buckets = () => ({ frames: new TokenBucket({ capacity: 2, refillPerSecond: 0.001 }), bytes: new TokenBucket({ capacity: 1_000_000, refillPerSecond: 0.001 }) });
 
@@ -64,6 +64,13 @@ describe("relay rules", () => {
     expect(after("host", "participant", "host", "participant", "host")).toBe("admitted");
     // Speaking before the challenge, or a second frame nobody answered, shows nothing.
     for (const frames of [["participant", "host"], ["participant", "participant", "host", "host"], ["host", "host", "participant"], ["host", "participant", "participant"]] as const) expect(after(...frames), frames.join()).not.toBe("admitted");
+  });
+
+  it("lets a few networks' idle connections keep only their own networks out", () => {
+    expect([idleLimitReached(0, 0), idleLimitReached(127, 127), idleLimitReached(128, 128)]).toEqual([false, false, true]);
+    // Four networks hold all of it: another still gets in, with a few connections.
+    expect([idleLimitReached(512, 128), idleLimitReached(512, 0), idleLimitReached(519, 7), idleLimitReached(520, 8)]).toEqual([true, false, false, true]);
+    expect([idleLimitReached(640, 20, 640), idleLimitReached(600, 20, 640), idleLimitReached(2_048, 0)]).toEqual([true, false, true]);
   });
 
   describe("findPlace", () => {
