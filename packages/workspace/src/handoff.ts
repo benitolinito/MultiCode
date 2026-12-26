@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { foldPolicyCase, mayLeaveHost, normalizePolicyPath, protectedWorkspaceRule, type EgressConsent } from "@multicode/protocol";
 import { sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
-import { assertBundleWithinLimits, egressConsent, egressTreeFilter, mirrorCheckoutLimits, type MirrorCheckoutLimits } from "./checkpoints.js";
+import { assertReceivedBundle, egressConsent, egressTreeFilter, mirrorCheckoutLimits, type MirrorCheckoutLimits } from "./checkpoints.js";
 import { repositoryControlFiles } from "./control-files.js";
 import { acquireDirectCheckoutLease, releaseDirectCheckoutLease } from "./direct-host.js";
 import { git, gitRaw, gitStream, gitWithEnv, gitlinkMode, inspectRepository, listForMessage, utf8Name } from "./git.js";
@@ -307,7 +307,7 @@ export async function receiveHandoffBundle(options: { cwd: string; roomId: strin
   if (!commitPattern.test(options.commit)) throw new Error("The handoff names a malformed commit");
   if (!handoffRefPattern.test(options.ref)) throw new Error("The handoff names a malformed ref");
   const { root } = await inspectAdoptableCheckout(options);
-  await assertBundleWithinLimits(options.bundle, { maxEntries: mirrorCheckoutLimits.maxEntries, maxPackBytes: mirrorCheckoutLimits.maxPackBytes });
+  await assertReceivedBundle(root, options.bundle, { maxEntries: mirrorCheckoutLimits.maxEntries, maxPackBytes: mirrorCheckoutLimits.maxPackBytes });
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-handoff-"));
   const localRef = handoffRef(options.roomId);
   const mismatch = "The room's handoff commit doesn't match what the host sent";

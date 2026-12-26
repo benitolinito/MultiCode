@@ -425,15 +425,22 @@ async function inflatePackEntry(data: Buffer, size: number): Promise<{ consumed:
  * the objects of their two trees: each a root tree and, once the trees pass
  * the checkout check, at most `maxEntries` more objects. A pack whose header
  * counts more entries than that is refused before any of them is read.
+ *
+ * Returns what the bundle's header says: the refs it lists, and how long its hashes are.
  */
-export async function assertBundleWithinLimits(bundle: Buffer, limits: { maxEntries: number; maxPackBytes: number }): Promise<void> {
+export async function assertBundleWithinLimits(bundle: Buffer, limits: { maxEntries: number; maxPackBytes: number }): Promise<{ refs: string[]; hashBytes: number }> {
   const maxBytes = limits.maxPackBytes;
   // Signature, then capabilities (v3), prerequisites and references, one per line, then an empty line and the pack.
   const headerEnd = bundle.indexOf("\n\n");
   if (headerEnd === -1) throw unreadableBundle();
-  const header = bundle.toString("utf8", 0, headerEnd).split("\n");
-  if (header[0] !== "# v2 git bundle" && header[0] !== "# v3 git bundle") throw unreadableBundle();
-  const hashBytes = header.includes("@object-format=sha256") ? 32 : 20;
+  const [signature, ...header] = bundle.toString("utf8", 0, headerEnd).split("\n");
+  if (signature !== "# v2 git bundle" && signature !== "# v3 git bundle") throw unreadableBundle();
+  // One hash format, in the only place git writes it: with two, git and this scan could each go by another one.
+  const format = signature === "# v3 git bundle" && header[0]?.startsWith("@") ? header.shift() : undefined;
+  if (format !== undefined && format !== "@object-format=sha1" && format !== "@object-format=sha256") throw unreadableBundle();
+  if (header.some((line) => line.startsWith("@"))) throw unreadableBundle();
+  const hashBytes = format === "@object-format=sha256" ? 32 : 20;
+  const refs = header.filter((line) => !line.startsWith("-")).map((line) => line.slice(line.indexOf(" ") + 1));
   let offset = headerEnd + 2;
   const byteAt = (at: number) => {
     const value = bundle[at];
@@ -501,6 +508,18 @@ export async function assertBundleWithinLimits(bundle: Buffer, limits: { maxEntr
   }
   // Only the pack's checksum follows its last entry.
   if (offset + hashBytes !== bundle.length) throw unreadableBundle();
+  return { refs, hashBytes };
+}
+
+/**
+ * Check a received bundle before git reads it: its size (see `assertBundleWithinLimits`), and that its hashes are the
+ * kind the repository at `root` has, since git reads the pack by the repository's. Returns the refs it lists.
+ */
+export async function assertReceivedBundle(root: string, bundle: Buffer, limits: { maxEntries: number; maxPackBytes: number }): Promise<string[]> {
+  const { refs, hashBytes } = await assertBundleWithinLimits(bundle, limits);
+  const ownHash = (await gitRaw(root, ["hash-object", "--stdin"], { input: "" })).trim();
+  if (ownHash.length !== 2 * hashBytes) throw new Error("The received files use another git hash format than the repository here");
+  return refs;
 }
 
 /**
@@ -714,7 +733,11 @@ export async function applyPortableWorkspaceCheckpoint(options: {
       await git(workspacePath, ["init"]);
     }
     // The mirror sits deep in the user's data folder, so paths that fit on the host can pass Windows' 260 characters here.
-    if (process.platform === "win32") await git(workspacePath, ["config", "core.longpaths", "true"]);
+    // Links become files holding their target: VS Code opens the mirror by itself, and Windows signs in to a server a link names.
+    if (process.platform === "win32") {
+      await git(workspacePath, ["config", "core.longpaths", "true"]);
+      await git(workspacePath, ["config", "core.symlinks", "false"]);
+    }
     if (prerequisite !== undefined) {
       const present = await git(workspacePath, ["cat-file", "-e", `${prerequisite}^{tree}`]).then(() => true, () => false);
       if (!present) throw new MirrorPrerequisiteMissingError(prerequisite);
@@ -732,14 +755,15 @@ export async function applyPortableWorkspaceCheckpoint(options: {
 
     const limits = options.checkoutLimits ?? mirrorCheckoutLimits;
     const bundle = Buffer.from(options.checkpoint.bundle, "base64");
-    await assertBundleWithinLimits(bundle, { maxEntries: limits.maxEntries, maxPackBytes: limits.maxPackBytes ?? mirrorCheckoutLimits.maxPackBytes });
+    const refs = await assertReceivedBundle(workspacePath, bundle, { maxEntries: limits.maxEntries, maxPackBytes: limits.maxPackBytes ?? mirrorCheckoutLimits.maxPackBytes });
+    if (refs.length !== 1 || refs[0] !== options.checkpoint.ref) throw new Error("Received workspace checkpoint holds more than the shared workspace");
     await writeFile(bundlePath, bundle);
     await git(workspacePath, ["bundle", "verify", bundlePath]);
     const localRef = `refs/multicode/received/${roomId}`;
     // The received ref is what keeps marker.commit reachable; a refused checkpoint puts it back.
     const previousReceived = await git(workspacePath, ["rev-parse", "-q", "--verify", localRef]).catch(() => "");
     // The pack was measured above; one indexing thread and a time limit bound what is left of git's work on it.
-    await gitRaw(workspacePath, ["-c", "pack.threads=1", "fetch", "--no-recurse-submodules", bundlePath, `+${options.checkpoint.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
+    await gitRaw(workspacePath, ["-c", "pack.threads=1", "fetch", "--no-recurse-submodules", "--no-tags", "--no-prune", bundlePath, `+${options.checkpoint.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
     let receivedCommit: string;
     let receivedBaseCommit: string;
     try {
