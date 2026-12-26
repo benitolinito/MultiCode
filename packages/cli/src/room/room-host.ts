@@ -188,6 +188,10 @@ export interface RoomHostSnapshot {
   promptAuthors?: Array<[string, GitAuthor]>;
   /** Participant IDs of the people whose prompter role the host took away; see `RoomHost.newcomersView`. Absent when there are none. */
   demoted?: string[];
+  /** The latest prompt IDs the room has taken, oldest first, so none is taken again. Absent from rooms saved before it. */
+  promptIds?: string[];
+  /** Every name someone was admitted under; see `RoomHost.names`. Absent from rooms saved before it. */
+  names?: string[];
 }
 
 /**
@@ -229,6 +233,13 @@ export const defaultQueueLimits: Readonly<QueueLimits> = Object.freeze({ perPart
 
 /** People whose prompter role the host took away, by participant ID; one is enough to keep newcomers from prompting. */
 const maxDemoted = 512;
+
+/** Prompt IDs a host remembers while it runs, and how many of them it saves. */
+const maxSeenPromptIds = 10_000;
+const maxSavedPromptIds = 1_000;
+
+/** Names of people who were here that the room remembers. */
+const maxNames = 1_000;
 
 /** The latest people named as having changed a queued prompt. */
 const maxPromptEditors = 8;
@@ -277,6 +288,7 @@ export class RoomHost {
   /** The agent's thread, for the room notices the host itself adds to the conversation. */
   private threadId = "";
   private readonly seenPromptIds = new Set<string>();
+  private readonly admittedNames: Set<string>;
   private activePrompt: QueuedPrompt | null = null;
   /** The active prompt while the agent is still taking it: not yet counted in usage, so the prompt limit counts it here. */
   private startingPrompt: QueuedPrompt | null = null;
@@ -336,10 +348,14 @@ export class RoomHost {
     this.usage = new RoomUsage(options.promptLimit, restore, options.spendLimitUsd);
     this.returning = new ReturningParticipants(restore?.returning, { connected: (id) => this.findParticipant(id) !== undefined, prompted: (id) => this.usage.promptsRun(id) > 0 });
     this.demoted = new Set(restore?.demoted);
+    this.admittedNames = new Set(restore?.names?.slice(-maxNames));
     this.queueLimits = { ...defaultQueueLimits, ...options.queueLimits };
     if (restore) {
       // The saved queue is held to the same limits as live submissions.
       let dropped = 0;
+      for (const promptId of restore.promptIds ?? []) this.seenPromptIds.add(promptId);
+      // A room saved before it kept the ids: those of the prompts its conversation still shows.
+      for (const { message } of restore.transcript.entries) if (message.type === "prompt.started" || message.type === "prompt.steered") this.seenPromptIds.add(message.prompt.promptId);
       const authors = new Map(restore.promptAuthors ?? []);
       for (const prompt of restore.queue) {
         if (prompt.participantId !== "host" && this.queueRefusal(prompt)) { dropped += 1; continue; }
@@ -377,6 +393,8 @@ export class RoomHost {
       ...this.usage.snapshot(),
       promptAuthors: [...this.promptAuthors].map(([promptId, author]) => [promptId, { ...author }]),
       ...(this.demoted.size ? { demoted: [...this.demoted] } : {}),
+      ...(this.seenPromptIds.size ? { promptIds: [...this.seenPromptIds].slice(-maxSavedPromptIds) } : {}),
+      ...(this.admittedNames.size ? { names: [...this.admittedNames] } : {}),
     };
   }
 
@@ -484,6 +502,9 @@ export class RoomHost {
   participants(): RoomParticipant[] {
     return [...this.connections.values()].flatMap((connection) => connection.stage === "admitted" ? [connection.participant] : []);
   }
+
+  /** Every name someone was here under, people who have left included, so a share can leave them all out. */
+  names(): string[] { return [...this.admittedNames]; }
 
   /** People who aren't here but whom the room gives a role to act with when they come back, for the host to see and change. */
   awayParticipants(): RolePerson[] {
@@ -992,6 +1013,8 @@ export class RoomHost {
       ...(ownWindow ? { hostWindow: true as const } : {}),
     };
     if (ownWindow) this.ownWindows.add(participant.id);
+    this.admittedNames.add(participant.name);
+    if (this.admittedNames.size > maxNames) this.admittedNames.delete(this.admittedNames.values().next().value as string);
     if (remembered) this.usage.recognised(participant);
     if (rejoinKey) this.returning.admitted(rejoinKey, participant, roles);
     // Announce the arrival before admitting, so the newcomer is not told about itself.
@@ -1365,7 +1388,7 @@ export class RoomHost {
   private enqueue(prompt: QueuedPrompt): void {
     if (!prompt.text) throw new Error("Prompt cannot be empty");
     this.seenPromptIds.add(prompt.promptId);
-    if (this.seenPromptIds.size > 10_000) this.seenPromptIds.delete(this.seenPromptIds.values().next().value as string);
+    if (this.seenPromptIds.size > maxSeenPromptIds) this.seenPromptIds.delete(this.seenPromptIds.values().next().value as string);
     this.queue.push(prompt);
     this.broadcast({ type: "prompt.queued", prompt, position: this.queue.length + (this.activePrompt ? 1 : 0) });
     this.dispatchNext();

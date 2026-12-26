@@ -204,6 +204,8 @@ function savedRoomSchema(warnings: string[]) {
     promptAuthors: optional(z.array(z.tuple([z.string(), author])), "queued prompt authors"),
     // Older builds ignore it, and let newcomers prompt as they always did.
     demoted: optional(z.array(z.string()), "who the host stopped from prompting"),
+    promptIds: optional(z.array(z.string()), "prompt ids"),
+    names: optional(z.array(z.string()), "names of people who were here"),
   });
   /**
    * The Claude sandbox the room was started with (--claude-sandbox). Damage

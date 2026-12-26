@@ -771,6 +771,26 @@ describe("RoomHost over the relay", () => {
     await vi.waitFor(() => expect(calls.prompts.map((prompt) => prompt.text)).toEqual(["Busy", "What Grace wants"]));
   });
 
+  it("takes no prompt again under the id of one that ran before a restart", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace");
+    grace.send({ type: "prompt.submit", promptId: "p1", text: "Looks harmless" });
+    await vi.waitFor(() => expect(room.promptHistory()).toHaveLength(1));
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(room.participants()).toEqual([]));
+    const { promptIds, ...older } = room.snapshot();
+    expect(promptIds).toEqual(["p1"]);
+    expect(older.names).toEqual(["Grace"]);
+    // From the saved ids, also once the conversation has dropped the prompt, or from the conversation of a room saved before them.
+    for (const restore of [{ ...older, transcript: { ...older.transcript, entries: [] }, promptIds: ["p1"] }, older]) {
+      const again = await setUp({ restore });
+      const back = await again.join("Grace");
+      back.send({ type: "prompt.submit", promptId: "p1", text: "Something else" });
+      expect((await back.next("room.error")).message).toBe("That prompt was already submitted");
+      expect(again.room.names()).toEqual(["Grace"]);
+    }
+  });
+
   it("runs a restored prompt only when its owner may still prompt", async () => {
     const { room: first } = await setUp();
     const prompt = (promptId: string, participantId: string) => ({ promptId, participantId, participantName: participantId, text: promptId, submittedAt: new Date().toISOString() });

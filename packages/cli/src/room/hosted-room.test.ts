@@ -228,10 +228,16 @@ describe("HostedRoom", () => {
     expect(html).toContain("Done in ./src.");
     expect(html).not.toMatch(/ghp_|private thoughts|<script/);
 
+    // Someone the conversation names who left without a prompt is no less a person in it.
+    const zebedee: RoomClient = new RoomClient({ invite: parseInvite(readies[0]?.token as string, relayUrl), hello: { name: "Zebedee", history: {} }, reconnectDelayMs: 100, onMessage: (message) => { if (message.type === "room.welcome") zebedee.close(); } });
+    zebedee.start();
+    await vi.waitFor(() => { expect(room.room.names()).toContain("Zebedee"); expect(room.room.participants()).toEqual([]); }, { timeout: 5_000 });
+    agent.emit({ type: "agent.message.completed", threadId: "thread-1", turnId: "turn-1", itemId: "m2", text: "As Zebedee asked." });
+    await vi.waitFor(() => expect(JSON.stringify(room.room.snapshot().transcript)).toContain("As Zebedee asked."), { timeout: 5_000 });
     const chosen = path.join(repo, "..", `${path.basename(repo)}-share.html`);
     directories.push(chosen);
-    await expect(control.request({ type: "share.export", path: chosen, anonymize: true })).resolves.toMatchObject({ path: chosen, entries: 2 });
-    expect(await readFile(chosen, "utf8")).not.toMatch(/\bAda\b/i);
+    await expect(control.request({ type: "share.export", path: chosen, anonymize: true })).resolves.toMatchObject({ path: chosen, entries: 3 });
+    expect(await readFile(chosen, "utf8")).not.toMatch(/\bAda\b|Zebedee/i);
     await expect(control.request({ type: "share.export", path: "relative.html" })).rejects.toThrow(/absolute/);
   });
 
