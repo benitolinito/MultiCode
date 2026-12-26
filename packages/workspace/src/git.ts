@@ -355,6 +355,12 @@ async function excluding(root: string, file: string, bracketed: readonly string[
 /** The path of `file`, which has one character per byte, in `root`. */
 const inRoot = (root: string, file: string): Buffer => Buffer.concat([Buffer.from(`${root}/`), Buffer.from(file, "latin1")]);
 
+/** The same for the file system: as text when the name is UTF-8 (Windows takes long paths only that way), else its bytes. */
+export function onDisk(root: string, file: string): string | Buffer {
+  const name = utf8Name(file);
+  return Buffer.from(name).toString("latin1") === file ? path.join(root, name) : inRoot(root, file);
+}
+
 /** Whether every folder on the way to `file` is a folder, not a link to one. */
 async function inRealFolders(root: string, file: string): Promise<boolean> {
   const names = file.split("/");

@@ -12,7 +12,7 @@
  * - The base has to be in the new host's own branches, since everything in it counts as the new host's already.
  * - A file here that isn't in git is never written over or deleted, whether the room is taken over or that fails.
  */
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { foldPolicyCase, mayLeaveHost, normalizePolicyPath, protectedWorkspaceRule, type EgressConsent } from "@multicode/protocol";
@@ -20,7 +20,7 @@ import { sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
 import { assertReceivedBundle, egressConsent, egressTreeFilter, mirrorCheckoutLimits, type MirrorCheckoutLimits } from "./checkpoints.js";
 import { repositoryControlFiles } from "./control-files.js";
 import { acquireDirectCheckoutLease, releaseDirectCheckoutLease } from "./direct-host.js";
-import { git, gitRaw, gitStream, gitWithEnv, gitlinkMode, inspectRepository, listForMessage, utf8Name } from "./git.js";
+import { git, gitRaw, gitStream, gitWithEnv, gitlinkMode, inspectRepository, listForMessage, onDisk, utf8Name } from "./git.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace } from "./types.js";
 
 const handoffIdentity = {
@@ -34,6 +34,9 @@ const commitPattern = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const receiveTimeoutMs = 120_000;
 /** Room for a listing of every path in a large repository. */
 const listingBuffer = 256 * 1024 * 1024;
+
+/** So checking files out never downloads them from a Git LFS server: that could be any amount, and what the room itself changed isn't there yet. */
+const withoutLfsDownloads = { GIT_LFS_SKIP_SMUDGE: "1" };
 
 /** The ref a handoff commit travels under, on both machines. */
 export function handoffRef(roomId: string): string { return `refs/multicode/handoff/${sanitizeSessionId(roomId)}`; }
@@ -96,19 +99,38 @@ export async function inspectAdoptableCheckout(options: { cwd: string; baseCommi
 
 /**
  * The base is taken as it is, agent settings and hooks included, so it has to be this person's: in a branch of theirs or
- * in a remote's default branch. That git has the commit proves nothing, since an earlier offer's files are kept in git
+ * in their remote's default branch. That git has the commit proves nothing, since an earlier offer's files are kept in git
  * too. A base only in some other remote branch, which anyone who can push may have written, is fine as long as that
  * branch changed no protected file; checking it out here first is how the person says they trust it.
  */
 async function assertOwnBase(root: string, baseCommit: string): Promise<void> {
-  const outside = async (...refs: string[]) => await git(root, ["rev-list", "--max-count=1", baseCommit, "--not", "HEAD", "--branches", "--remotes=*/HEAD", ...refs]) !== "";
+  const own = ["HEAD", "--branches", ...await defaultBranches(root)];
+  const outside = async (...refs: string[]) => await git(root, ["rev-list", "--max-count=1", baseCommit, "--not", ...own, ...refs]) !== "";
   if (!await outside()) return;
   const short = baseCommit.slice(0, 12);
   if (await outside("--remotes")) throw new Error(`None of this checkout's branches has the room's base commit ${short}; pull or fetch the branch the room is on first, or check that commit out here (git switch --detach ${short}) if you trust it`);
   const fork = await git(root, ["merge-base", "HEAD", baseCommit]).catch(() => "HEAD");
-  const holds = await holdRule(root, baseCommit);
+  const holds = await holdRule(root, baseCommit, baseCommit);
   const files = (await changedPaths(root, fork, baseCommit)).map((change) => change.name).filter(holds);
   if (files.length) throw new Error(`The room starts from commit ${short}, a branch you haven't checked out that changes ${listForMessage(files)}, which can run code or steer the agent here. Look at that branch first and, if you trust it, check it out (git switch --detach ${short}), then take the room over`);
+}
+
+/**
+ * The default branch of the remote the current branch follows, of `origin`, and of the only remote there is. By exact name:
+ * in a pattern `*` takes slashes too, so it would find a pushed branch called `x/HEAD`, and only git makes the real one a
+ * pointer to another branch.
+ */
+async function defaultBranches(root: string): Promise<string[]> {
+  const remotes = (await git(root, ["remote"])).split(/\r?\n/).filter(Boolean);
+  const branch = await git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => "");
+  const followed = branch && await git(root, ["config", "--get", `branch.${branch}.remote`]).catch(() => "");
+  const found: string[] = [];
+  for (const remote of remotes.filter((name) => remotes.length === 1 || name === "origin" || name === followed)) {
+    const ref = `refs/remotes/${remote}/HEAD`;
+    const target = await git(root, ["symbolic-ref", "--quiet", ref]).catch(() => "");
+    if (target.startsWith(`refs/remotes/${remote}/`) && await refValue(root, target)) found.push(target);
+  }
+  return found;
 }
 
 interface ChangedPath {
@@ -117,6 +139,8 @@ interface ChangedPath {
   /** For judging and showing. */
   name: string;
   status: string;
+  /** The mode it had before ("000000" when it is new). */
+  oldMode: string;
   /** The mode it has afterwards ("000000" when it is gone). */
   mode: string;
 }
@@ -126,21 +150,40 @@ async function changedPaths(root: string, from: string, to: string): Promise<Cha
   const fields = (await gitRaw(root, ["diff-tree", "-r", "--no-renames", "--raw", "-z", from, to], { encoding: "latin1", maxBuffer: listingBuffer })).split("\0");
   const changes: ChangedPath[] = [];
   for (let index = 0; index + 1 < fields.length; index += 2) {
-    const [, mode = "", , , status = ""] = (fields[index] as string).split(" ");
+    const [oldMode = "", mode = "", , , status = ""] = (fields[index] as string).replace(/^:/, "").split(" ");
     const raw = fields[index + 1] as string;
-    changes.push({ raw, name: utf8Name(raw), status, mode });
+    changes.push({ raw, name: utf8Name(raw), status, oldMode, mode });
   }
   return changes;
 }
 
 const startsWith = (segments: readonly string[], start: readonly string[]) => start.length <= segments.length && start.every((segment, index) => segments[index] === segment);
 
+/** The folders of `tree` that git takes for a repository whatever their name, whose config then runs programs: HEAD with objects and refs, or with commondir. Folded, as paths. */
+async function repositoryFolders(root: string, tree: string): Promise<Set<string>> {
+  const parts = new Map<string, Set<string>>();
+  for (const file of (await gitRaw(root, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", tree], { maxBuffer: listingBuffer })).split("\0")) {
+    const segments = normalizePolicyPath(file);
+    for (const [index, segment] of segments.entries()) {
+      if (!index || !["head", "objects", "refs", "commondir"].includes(segment)) continue;
+      const folder = segments.slice(0, index).join("/");
+      parts.set(folder, (parts.get(folder) ?? new Set()).add(segment));
+    }
+  }
+  return new Set([...parts].flatMap(([folder, names]) => names.has("head") && (names.has("commondir") || names.has("objects") && names.has("refs")) ? [folder] : []));
+}
+
+/** Where npx and npm scripts look for programs before the system's own folders, MultiCode among them; and node_modules itself as a link or file. */
+const runsFromNodeModules = (segments: readonly string[]) => segments.some((segment, index) => segment === "node_modules" && (index === segments.length - 1 || [".bin", "@benitolinito"].includes(segments[index + 1] as string)));
+
 /**
- * Which files a handoff never changes here: protected paths, credential files the repository doesn't have, and what this
- * machine's own git config reads or runs in the checkout (a `core.hooksPath` such as `.githooks`, an included config
- * file). A link among them at the base protects what it leads to as well.
+ * Which files of `tree` a handoff never changes here: protected paths, credential files the repository doesn't have,
+ * programs npm would run, a git repository's own files, and what this machine's own git config reads or runs in the
+ * checkout (a `core.hooksPath` such as `.githooks`, an included config file). A link among them at the base protects what
+ * it leads to as well.
  */
-async function holdRule(root: string, baseCommit: string): Promise<(file: string) => boolean> {
+async function holdRule(root: string, baseCommit: string, tree: string): Promise<(file: string) => boolean> {
+  const repositories = await repositoryFolders(root, tree);
   const consent = await egressConsent(root, baseCommit);
   const own = (await repositoryControlFiles(root)).map((file) => normalizePolicyPath(file));
   const links = (await gitRaw(root, ["ls-tree", "-r", "-z", "--full-tree", baseCommit], { maxBuffer: listingBuffer })).split("\0")
@@ -165,6 +208,7 @@ async function holdRule(root: string, baseCommit: string): Promise<(file: string
   return (file) => {
     if (protectedWorkspaceRule(file) || !mayLeaveHost("checkpoint", file, consent)) return true;
     const segments = normalizePolicyPath(file);
+    if (runsFromNodeModules(segments) || repositories.size && segments.some((_, index) => repositories.has(segments.slice(0, index).join("/")))) return true;
     // A file or link in the place of a folder on the way there would replace what is in it.
     return own.some((entry) => startsWith(segments, entry) || startsWith(entry, segments));
   };
@@ -172,7 +216,7 @@ async function holdRule(root: string, baseCommit: string): Promise<(file: string
 
 /** The tree to put in place: the handoff's, with held files (see `holdRule`) as they are at the base. */
 async function landingTree(root: string, baseCommit: string, commit: string): Promise<{ tree: string; held: string[] }> {
-  const holds = await holdRule(root, baseCommit);
+  const holds = await holdRule(root, baseCommit, commit);
   const heldIn = async (tree: string) => (await changedPaths(root, baseCommit, tree)).filter((change) => holds(change.name));
   const tree = await git(root, ["rev-parse", `${commit}^{tree}`]);
   const held = await heldIn(tree);
@@ -183,13 +227,15 @@ async function landingTree(root: string, baseCommit: string, commit: string): Pr
   return { tree: landing, held: held.map((change) => change.name) };
 }
 
+type HandoffLimits = Partial<Pick<MirrorCheckoutLimits, "maxEntries" | "maxBytes" | "maxPathBytes">>;
+
 const tooLarge = (limit: string) => new Error(`The room's changes are too large to check out here (more than ${limit})`);
 
 /**
  * Refuse a handoff whose changes would take too much of this machine. A small bundle can name one large file many times,
  * so what counts is every path the handoff adds or changes, not the bundle's size, and nothing for what the base has.
  */
-async function assertChangesWithinLimits(root: string, baseCommit: string, commit: string, limits: Required<Pick<MirrorCheckoutLimits, "maxEntries" | "maxBytes" | "maxPathBytes">>): Promise<void> {
+async function assertChangesWithinLimits(root: string, baseCommit: string, commit: string, limits: Required<HandoffLimits>): Promise<void> {
   const uses = new Map<string, number>();
   let entries = 0, pathBytes = 0, header = "", inPath = false;
   // :<old mode> <new mode> <old object> <new object> <status> NUL <path> NUL, with every folder too (-t).
@@ -240,7 +286,7 @@ async function assertNotSparse(root: string, from: string, tree: string, changes
     const index = path.join(scratch, "index"), files = path.join(scratch, "files");
     await copyFile(path.resolve(root, await git(root, ["rev-parse", "--git-path", "index"])), index);
     await mkdir(files);
-    const run = { env: { GIT_INDEX_FILE: index, GIT_WORK_TREE: files }, maxBuffer: listingBuffer };
+    const run = { env: { ...withoutLfsDownloads, GIT_INDEX_FILE: index, GIT_WORK_TREE: files }, maxBuffer: listingBuffer };
     await gitRaw(root, ["read-tree", "-m", "-u", from, tree], run);
     const skipped = new Set((await gitRaw(root, ["ls-files", "-t", "-z", "--full-name"], { ...run, encoding: "latin1" })).split("\0").flatMap((record) => record.startsWith("S ") ? [record.slice(2)] : []));
     // A file the room deleted is in no index: one that isn't checked out here is gone either way.
@@ -253,17 +299,31 @@ async function assertNotSparse(root: string, from: string, tree: string, changes
 
 /**
  * Check that no file here that isn't in git is where the room's files go: git would replace an ignored one without
- * asking. Returns the folders that aren't there yet, which are the handoff's to remove again.
+ * asking. Nor one the base has and the room deleted: with the base checked out it would count as the room's again, and be
+ * shared. `changes` lead from what is checked out to the room's files. Returns the folders that aren't there yet (as git
+ * stores them), which are the handoff's to remove again.
  */
-async function assertNothingInTheWay(root: string, changes: readonly ChangedPath[]): Promise<Set<string>> {
+async function assertNothingInTheWay(root: string, changes: readonly ChangedPath[], baseCommit: string, tree: string): Promise<Set<string>> {
   const removed = changes.filter((change) => change.status === "D");
   const gone = new Set(removed.map((change) => change.raw));
   // Where names ignore case, a file in git that is only renamed (Readme.md to README.md) is found at its new name too.
-  const renamedFrom = new Map(removed.map((change) => [foldPolicyCase(change.name), change.name]));
+  const renamedFrom = new Map(removed.map((change) => [foldPolicyCase(change.name), change.raw]));
   const onlyRenamed = async (file: string, found: { dev: number; ino: number }): Promise<boolean> => {
     const before = renamedFrom.get(foldPolicyCase(file));
-    const old = before === undefined ? undefined : await lstat(path.join(root, before)).catch(() => undefined);
+    const old = before === undefined ? undefined : await lstat(onDisk(root, before)).catch(() => undefined);
     return old !== undefined && old.dev === found.dev && old.ino === found.ino;
+  };
+  /** What isn't in git at or below `raw`, by the name it has here: git goes by exact names, and the disk may not. */
+  const notInGit = async (raw: string): Promise<string[]> => {
+    const file = utf8Name(raw), actual: string[] = [];
+    if (typeof onDisk(root, raw) !== "string") return [file];
+    for (const name of file.split("/")) {
+      const names = await readdir(path.join(root, ...actual));
+      const found = names.includes(name) ? name : names.find((entry) => sameName(entry.normalize("NFC"), name.normalize("NFC")));
+      if (found === undefined) return [file];
+      actual.push(found);
+    }
+    return (await gitRaw(root, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", actual.join("/")])).split("\0").filter(Boolean);
   };
   const folders = new Map<string, "folder" | "missing" | "replaced" | "blocked">();
   const missing = new Set<string>();
@@ -275,35 +335,57 @@ async function assertNothingInTheWay(root: string, changes: readonly ChangedPath
     const parent = await folderState(path.posix.dirname(folder));
     let state = parent;
     if (parent === "folder") {
-      const target = path.join(root, utf8Name(folder));
+      const target = onDisk(root, folder);
       const found = await lstat(target).catch(() => undefined);
       if (!found) state = "missing";
       // An 8.3 name (GITHOO~1) is another folder's: writing there would change that one.
-      else if (found.isDirectory()) state = !folder.includes("~") || sameName(path.basename(await realpath(target)), path.basename(target)) ? "folder" : "blocked";
+      else if (found.isDirectory()) state = typeof target !== "string" || !folder.includes("~") || sameName(path.basename(await realpath(target)), path.basename(target)) ? "folder" : "blocked";
       else state = gone.has(folder) ? "replaced" : "blocked";
       if (state === "blocked") inTheWay.add(utf8Name(folder));
     }
-    if (state === "missing") missing.add(utf8Name(folder));
+    if (state === "missing") missing.add(folder);
     folders.set(folder, state);
     return state;
   };
   for (const change of changes) {
     if (change.status !== "A" || await folderState(path.posix.dirname(change.raw)) !== "folder") continue;
-    const found = await lstat(path.join(root, change.name)).catch(() => undefined);
+    const found = await lstat(onDisk(root, change.raw)).catch(() => undefined);
     if (!found || await onlyRenamed(change.name, found)) continue;
     // A folder in the place of a file is fine when all of it is in git, which removes it.
-    const kept = found.isDirectory() ? (await gitRaw(root, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", change.name])).split("\0").filter(Boolean) : [change.name];
+    const kept = found.isDirectory() ? await notInGit(change.raw) : [change.name];
     for (const file of kept.slice(0, 5)) inTheWay.add(file);
   }
   if (inTheWay.size) throw new Error(`This checkout has ${listForMessage([...inTheWay])}, which isn't in git and is where the room's files go. Move it away, or run from a clean clone of the room's repository, then take the room over`);
+  await assertSubmodulesKept(root, changes);
+
+  const shared = new Set<string>();
+  for (const change of await changedPaths(root, baseCommit, tree)) {
+    if (change.status !== "D" || gone.has(change.raw) || await folderState(path.posix.dirname(change.raw)) !== "folder") continue;
+    const found = await lstat(onDisk(root, change.raw)).catch(() => undefined);
+    if (found && !found.isDirectory()) for (const file of await notInGit(change.raw)) shared.add(file);
+  }
+  if (shared.size) throw new Error(`This checkout has ${listForMessage([...shared])}, which isn't in git here but is in the commit the room starts from, so the room would share your copy. Move it away, or run from a clean clone of the room's repository, then take the room over`);
   return missing;
+}
+
+/** Git replaces a submodule with a file by deleting its folder, whatever is in there: work that isn't committed, or not pushed. */
+async function assertSubmodulesKept(root: string, changes: readonly ChangedPath[]): Promise<void> {
+  const files = new Set(changes.filter((change) => (change.status === "A" || change.status === "T") && change.mode !== gitlinkMode).map((change) => foldPolicyCase(change.name)));
+  const lost: string[] = [];
+  for (const change of changes) {
+    if (change.oldMode !== gitlinkMode || change.mode === gitlinkMode) continue;
+    const segments = foldPolicyCase(change.name).split("/");
+    if (!segments.some((_, index) => files.has(segments.slice(0, index + 1).join("/")))) continue;
+    if ((await readdir(onDisk(root, change.raw)).catch(() => [])).length) lost.push(change.name);
+  }
+  if (lost.length) throw new Error(`The room put a file in the place of ${lost.length === 1 ? "the submodule" : "the submodules"} ${listForMessage(lost)}, and what you have there would be deleted. Run "git submodule deinit" for it, or run from a clean clone of the room's repository, then take the room over`);
 }
 
 /**
  * Fetch a handoff bundle into this checkout's handoff ref, checking it holds `commit` and that its files can be put in
  * place here, so a handoff that can't work fails before the room's credentials are sent. Touches no files.
  */
-export async function receiveHandoffBundle(options: { cwd: string; roomId: string; baseCommit: string; bundle: Buffer; ref: string; commit: string; limits?: Partial<Pick<MirrorCheckoutLimits, "maxEntries" | "maxBytes" | "maxPathBytes">> }): Promise<void> {
+export async function receiveHandoffBundle(options: { cwd: string; roomId: string; baseCommit: string; bundle: Buffer; ref: string; commit: string; limits?: HandoffLimits }): Promise<void> {
   if (!commitPattern.test(options.commit)) throw new Error("The handoff names a malformed commit");
   if (!handoffRefPattern.test(options.ref)) throw new Error("The handoff names a malformed ref");
   const { root } = await inspectAdoptableCheckout(options);
@@ -326,7 +408,7 @@ export async function receiveHandoffBundle(options: { cwd: string; roomId: strin
       await assertChangesWithinLimits(root, options.baseCommit, options.commit, { ...mirrorCheckoutLimits, ...options.limits });
       const { tree } = await landingTree(root, options.baseCommit, options.commit);
       const changes = await changedPaths(root, "HEAD", tree);
-      await assertNothingInTheWay(root, changes);
+      await assertNothingInTheWay(root, changes, options.baseCommit, tree);
       await git(root, ["read-tree", "-n", "-m", "-u", "HEAD", tree]);
       await assertNotSparse(root, "HEAD", tree, changes);
     } catch (error) {
@@ -373,11 +455,15 @@ export async function adoptDirectHostedWorkspace(options: {
   branch: string;
   dataDirectory?: string;
   finish?: (adopted: AdoptedWorkspace) => Promise<void>;
+  limits?: HandoffLimits;
 }): Promise<AdoptedWorkspace> {
   const { root } = await inspectAdoptableCheckout({ cwd: options.cwd, baseCommit: options.baseCommit });
   const commit = await git(root, ["rev-parse", "--verify", `${options.commit}^{commit}`]);
-  await assertOnBase(root, options.baseCommit, commit);
   const { roomId, directory: sessionDirectory } = sessionEndpoint(options.roomId, { root: options.dataDirectory });
+  // Git keeps the files of a handoff that was refused, so that it has the commit isn't enough.
+  if (await refValue(root, handoffRef(roomId)) !== commit) throw new Error("The room's files didn't arrive here; ask for the room again");
+  await assertOnBase(root, options.baseCommit, commit);
+  await assertChangesWithinLimits(root, options.baseCommit, commit, { ...mirrorCheckoutLimits, ...options.limits });
   await mkdir(path.dirname(sessionDirectory), { recursive: true, mode: 0o700 });
   try {
     await mkdir(sessionDirectory, { mode: 0o700 });
@@ -397,7 +483,7 @@ export async function adoptDirectHostedWorkspace(options: {
     const previousHead = await git(root, ["rev-parse", "HEAD"]);
     const { tree, held } = await landingTree(root, options.baseCommit, commit);
     const changes = await changedPaths(root, previousHead, tree);
-    const newFolders = await assertNothingInTheWay(root, changes);
+    const newFolders = await assertNothingInTheWay(root, changes, options.baseCommit, tree);
     // What git itself refuses, it refuses here, before any file changes.
     await git(root, ["read-tree", "-n", "-m", "-u", previousHead, tree]);
     await assertNotSparse(root, previousHead, tree, changes);
@@ -412,7 +498,7 @@ export async function adoptDirectHostedWorkspace(options: {
       if (existing) await gitRaw(root, ["checkout-index", "-f", "-q", "-u", "-z", "--stdin"], { input: Buffer.from(existing, "latin1") });
     });
     // From what is checked out straight to the room's files; the branch and the index follow, so they stay uncommitted.
-    await git(root, ["read-tree", "-m", "-u", previousHead, tree]);
+    await gitRaw(root, ["read-tree", "-m", "-u", previousHead, tree], { env: withoutLfsDownloads });
     const branchRef = `refs/heads/${branch}`;
     await git(root, ["update-ref", "-m", "branch: Created for a MultiCode room", branchRef, options.baseCommit, "0".repeat(options.baseCommit.length)]);
     undo.push(() => git(root, ["update-ref", "-d", branchRef, options.baseCommit]));
@@ -466,16 +552,16 @@ async function removeAdded(root: string, changes: readonly ChangedPath[], newFol
     const known = real.get(folder);
     if (known !== undefined) return known;
     // Never through a link: what lies behind one isn't the handoff's.
-    const answer = await isRealFolder(path.posix.dirname(folder)) && await lstat(path.join(root, folder)).then((found) => found.isDirectory(), () => false);
+    const answer = await isRealFolder(path.posix.dirname(folder)) && await lstat(onDisk(root, folder)).then((found) => found.isDirectory(), () => false);
     real.set(folder, answer);
     return answer;
   };
   for (const change of changes) {
-    if (change.status !== "A" || !await isRealFolder(path.posix.dirname(change.name))) continue;
-    const target = path.join(root, change.name);
+    if (change.status !== "A" || !await isRealFolder(path.posix.dirname(change.raw))) continue;
+    const target = onDisk(root, change.raw);
     await (change.mode === gitlinkMode ? rmdir(target) : unlink(target)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
   }
-  for (const folder of [...newFolders].sort((left, right) => right.length - left.length)) await rmdir(path.join(root, folder)).catch(() => undefined);
+  for (const folder of [...newFolders].sort((left, right) => right.length - left.length)) await rmdir(onDisk(root, folder)).catch(() => undefined);
 }
 
 /** `commit`'s tree with `paths` (as git stores them) as they are in `reference` (removed when they were not there). */
