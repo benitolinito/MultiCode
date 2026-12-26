@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.8.2
 
 - Security: update if you host rooms with people you don't fully trust, or take rooms over from others. This release closes more ways around the room's approvals and file protections; the points below are the ones you may notice.
 - **If you host with `npx`, install MultiCode instead:** `npm install -g @benitolinito/multicode`, then `multicode host`. In a repository, `npx` would run a copy of MultiCode that the project itself contains.
