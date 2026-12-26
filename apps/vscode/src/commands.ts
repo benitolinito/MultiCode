@@ -7,7 +7,7 @@ import type { AgentPermissionMode, AgentProvider, WorkspaceAction } from "@multi
 import { agentExecutable, type CliCommand } from "./cli.js";
 import type { MultiCodeController } from "./extension.js";
 import { inviteShareText } from "./invite.js";
-import { plainNotice } from "./notice.js";
+import { plainNotice, withoutIcons } from "./notice.js";
 import { errorText, notify } from "./notify.js";
 import type { ActionResult } from "./room-actions.js";
 import { saveSetting, setting } from "./settings.js";
@@ -146,8 +146,8 @@ export async function pickConversation(provider: AgentProvider, conversations: r
     { label: "$(add) Start a new conversation", id: null },
     { label: "Earlier conversations", kind: vscode.QuickPickItemKind.Separator, id: null },
     ...conversations.map((conversation) => ({
-      // A title is any participant's prompt: $(name) in it must not render as an icon.
-      label: conversation.title ? conversation.title.replaceAll("$(", "$\u200b(") : "Untitled conversation",
+      // A title is any participant's prompt.
+      label: conversation.title ? withoutIcons(conversation.title) : "Untitled conversation",
       description: [conversationAge(conversation.updatedAt, now), conversation.sandboxed ? "sandboxed" : ""].filter(Boolean).join(" · "),
       id: conversation.id,
     })),
@@ -279,14 +279,14 @@ export async function setSpendLimit(c: MultiCodeController): Promise<void> {
 }
 
 /** The host asks its own process; a participant reads what the welcome and `room.usage` reported. */
-async function showUsage(c: MultiCodeController): Promise<void> {
+export async function showUsage(c: MultiCodeController): Promise<void> {
   const usageReport = c.state.mode === "join" ? c.chat.usageReport() : report(await c.actions.usage());
   if (!usageReport) return;
   const { usage, promptLimit, spendLimitUsd } = usageReport;
   if (!usage.length) { void notify.info("No prompts have run in this room yet."); return; }
   const totals = usageTotals(usage);
   await vscode.window.showQuickPick([
-    ...usage.map((entry) => ({ label: entry.name, description: describeUsage(entry, promptLimit ?? null) })),
+    ...usage.map((entry) => ({ label: withoutIcons(entry.name), description: describeUsage(entry, promptLimit ?? null) })),
     { label: "Total", description: describeUsage(totals) },
     ...(spendLimitUsd ? [{ label: "Spending cap", description: describeSpend(totals.costUsd ?? 0, spendLimitUsd) }] : []),
   ], { title: promptLimit ? `Usage in this room · limit ${promptCount(promptLimit)} per participant` : "Usage in this room", placeHolder: "Cost is the agent's estimate; on a plan it is the API-equivalent price." });
@@ -455,8 +455,7 @@ export function handoffTargetItems(candidates: readonly HandoffCandidate[]): Arr
   return candidates.map((candidate) => {
     const key = nameLook(candidate.name), many = (count.get(key) ?? 0) > 1, index = (seen.get(key) ?? 0) + 1;
     seen.set(key, index);
-    // A name is the person's own text: $(name) in it must not render as an icon.
-    const label = candidate.name.replaceAll("$(", "$\u200b(");
+    const label = withoutIcons(candidate.name);
     const description = [candidate.version ? `MultiCode ${candidate.version}` : "", many ? `connection ${index} of ${count.get(key)}` : "", hereSince(candidate.joinedAt), `id ${shortParticipantId(candidate.id)}`].filter(Boolean).join(" · ");
     return { label, description, candidate };
   });

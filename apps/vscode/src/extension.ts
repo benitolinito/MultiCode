@@ -17,7 +17,7 @@ import { MirrorChanges } from "./mirror-changes.js";
 import { IncomingHandoff, type IncomingOutcome } from "./incoming-handoff.js";
 import { inviteShareText } from "./invite.js";
 import { fromSourceCheckout, minimumNodeVersion, nodeDownloadUrl, nodeMissing, nodeTooOld, nodeVersion } from "./node-runtime.js";
-import { plainNotice, unreachableMessage } from "./notice.js";
+import { plainNotice, unreachableMessage, withoutIcons } from "./notice.js";
 import { errorText, notify } from "./notify.js";
 import { offerOldPublisherUninstall, oldPublisherInstalled } from "./old-publisher.js";
 import { RoomActions, type ActionResult } from "./room-actions.js";
@@ -677,7 +677,7 @@ export class MultiCodeController implements vscode.Disposable {
       if (!path.isAbsolute(file) && roomRelativePath(root, file) && !existsSync(path.resolve(root, file))) {
         // Agents often name a file without its folder.
         const named = filesNamed(await this.workspaceFiles(true), file);
-        const chosen = named.length > 1 ? await vscode.window.showQuickPick(named, { placeHolder: `Which ${plainNotice(file)}?` }) : named[0];
+        const chosen = named.length > 1 ? (await vscode.window.showQuickPick(named.map((name) => ({ label: withoutIcons(name), name })), { placeHolder: `Which ${plainNotice(file)}?` }))?.name : named[0];
         if (named.length > 1 && !chosen) return;
         file = chosen ?? file;
       }

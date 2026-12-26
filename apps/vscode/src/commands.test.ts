@@ -1,6 +1,6 @@
 import { pullRequestHiddenCharactersWarning, type HostCommandResult } from "@multicode/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cancelHandoff, conversationAge, copyInvite, handOffRoom, handoffConfirmation, handoffTargetItems, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHandoffConversation, pickHostAgent, saveTranscript } from "./commands.js";
+import { cancelHandoff, conversationAge, copyInvite, handOffRoom, handoffConfirmation, handoffTargetItems, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHandoffConversation, pickHostAgent, saveTranscript, showUsage } from "./commands.js";
 import type { MultiCodeController } from "./extension.js";
 
 const { showWarningMessage } = vi.hoisted(() => ({ showWarningMessage: vi.fn((_message: string, _options?: unknown, ..._items: string[]): Promise<string | undefined> => Promise.resolve(undefined)) }));
@@ -323,5 +323,14 @@ describe("handing the room off", () => {
     showOpenDialog.mockResolvedValueOnce([{ scheme: "vscode-remote", fsPath: "/remote/app" }]);
     await expect(pickHandoffCheckout([], "Ada")).resolves.toBeUndefined();
     expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("on this computer"));
+  });
+});
+
+describe("showUsage", () => {
+  it("draws no icon that a person put in their name", async () => {
+    showQuickPick.mockReset();
+    const chat = { usageReport: () => ({ usage: [{ name: "$(shield) Host", prompts: 2 }], promptLimit: null }) };
+    await showUsage({ state: { mode: "join" }, chat } as unknown as MultiCodeController);
+    expect((showQuickPick.mock.calls[0]?.[0] as Array<{ label: string }>).map((item) => item.label)).toEqual(["$\u200b(shield) Host", "Total"]);
   });
 });

@@ -15,6 +15,11 @@ export function plainNotice(text: string): string {
   return plainText(text).replace(/\]\(/g, "] (");
 }
 
+/** A name or title someone else wrote, as an item of a VS Code picker, where `$(name)` in it would draw an icon. */
+export function withoutIcons(text: string): string {
+  return text.replaceAll("$(", "$\u200b(");
+}
+
 /** Said in the chat while a room is being started or joined and the relay (or a direct host) at `url` doesn't answer. */
 export function unreachableMessage(url: string): string {
   let server = url;
