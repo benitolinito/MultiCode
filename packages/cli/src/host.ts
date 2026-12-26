@@ -152,7 +152,7 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
     const reportError = (error: unknown) => reporter.error(error instanceof Error ? error.message : String(error));
     input = promptInput((text, images) => {
       const slash = parseSlashCommand(text);
-      if ("prompt" in slash) { room.room.submitHostPrompt(slash.prompt, {}, images); return; }
+      if ("prompt" in slash) { try { room.room.submitHostPrompt(slash.prompt, {}, images); } catch (error) { reportError(error); } return; }
       if ("error" in slash) { reportError(slash.error); return; }
       const refusal = slash.command.type === "approval.resolve" && slash.command.decision === "accept" && !slash.partial ? partialRefusal(slash.command.requestId) : undefined;
       if (refusal) { console.error(err.warning(refusal)); return; }

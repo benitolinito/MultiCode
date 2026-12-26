@@ -645,6 +645,7 @@ export class HostedRoom implements HostEngine {
     const latest = await this.authority.withWorkspaceLock(async () => createHandoffBundle({ root: workspacePath, roomId: this.roomId, baseCommit, tree: (await this.snapshotter.capture()).tree, consent: safety.consent, previous }));
     const resumeToken = relay.credentials.resumeToken;
     if (!resumeToken) throw new Error("the relay hasn't given this room a resume token yet");
+    this.room.sealForHandoff();
     const header: CommitHeader = {
       kind: "multicode-handoff-commit",
       version: 1,

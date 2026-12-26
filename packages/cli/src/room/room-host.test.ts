@@ -807,6 +807,31 @@ describe("RoomHost over the relay", () => {
     expect(calls.prompts.map(({ promptId }) => promptId)).toEqual(["g1", "l1"]);
   });
 
+  it("keeps the queue and the roles as a handoff packed them, until it ends", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace");
+    const { selfId } = await grace.welcome;
+    room.holdForHandoff("The room is being handed to Lin.");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Waits" });
+    await grace.next("prompt.queued");
+    room.sealForHandoff();
+    const packed = room.snapshot();
+    for (const message of [{ type: "prompt.submit", promptId: "g2", text: "Late" }, { type: "prompt.update", promptId: "g1", text: "Changed" }, { type: "prompt.remove", promptId: "g1" }] as const) {
+      grace.send(message);
+      expect((await grace.next("room.error")).message).toMatch(/on its way to its new host/);
+    }
+    for (const change of [() => room.setParticipantCapabilities(selfId, ["viewer"]), () => room.allowNewcomers(), () => room.submitHostPrompt("Late")]) expect(change).toThrow(/on its way to its new host/);
+    expect(room.snapshot()).toMatchObject({ queue: packed.queue, returning: packed.returning });
+    // It didn't go through: the room carries on here.
+    room.holdForHandoff(undefined);
+    await grace.next("prompt.started", (message) => message.prompt.text === "Waits");
+    room.setParticipantCapabilities(selfId, ["viewer"]);
+    expect(room.newcomersView()).toBe(true);
+    // Nothing to seal between handoffs.
+    room.sealForHandoff();
+    expect(room.allowNewcomers()).toEqual({ allowed: true });
+  });
+
   it("says who removed or steered a prompt another person queued", async () => {
     const { room, join } = await setUp();
     const grace = await join("Grace"), lin = await join("Lin");

@@ -310,6 +310,8 @@ export class RoomHost {
   private readonly queueLimits: QueueLimits;
   /** Set while the room is being handed off: why prompts don't start and room members can't change the files. */
   private handoff: string | undefined;
+  /** Set once that handoff has packed the room's state; see `sealForHandoff`. */
+  private sealed = false;
   /** Request rate windows by participant ID, so reconnects share one budget. */
   private readonly rates = new Map<string, Map<string, { startedAt: number; count: number }>>();
 
@@ -451,8 +453,17 @@ export class RoomHost {
    */
   holdForHandoff(refusal: string | undefined): void {
     this.handoff = refusal;
+    this.sealed = false;
     if (!refusal) this.dispatchNext();
   }
+
+  /**
+   * The handoff packs the room's state now. What changes here afterwards would never reach the new host, so the queue
+   * and the roles stay as they are until the handoff ends.
+   */
+  sealForHandoff(): void { this.sealed = this.handoff !== undefined; }
+
+  private requireUnsealed(): void { if (this.sealed) throw new Error(sealedMessage); }
 
   /** A line in the room's conversation from the host itself (see `notice`). */
   announce(kind: string, text: string, tone: "muted" | "warning" = "muted"): void { this.notice(kind, text, tone); }
@@ -474,6 +485,7 @@ export class RoomHost {
 
   /** `images`: what the host's terminal UI attached (already checked against their types), kept as a participant's are. */
   submitHostPrompt(text: string, settings: { model?: string; effort?: string } = {}, images: readonly PromptImage[] = []): string {
+    this.requireUnsealed();
     const promptId = randomUUID();
     const attachments = images.map((image) => ({ kind: "image" as const, mediaType: image.mediaType, bytes: Buffer.byteLength(image.data, "base64") }));
     // Kept before it is queued, which may start it at once; an empty prompt is refused there, keeping nothing.
@@ -716,6 +728,7 @@ export class RoomHost {
 
   /** Lets newcomers prompt again; false when they already could. */
   allowNewcomers(): { allowed: boolean } {
+    this.requireUnsealed();
     const allowed = this.newcomersView();
     this.demoted.clear();
     if (allowed) this.options.onChange?.();
@@ -730,6 +743,11 @@ export class RoomHost {
    * start as viewers from now on; see `newcomersView`.
    */
   setParticipantCapabilities(participantId: string, capabilities: RoomParticipant["capabilities"]): { warning?: string } {
+    this.requireUnsealed();
+    return this.changeRoles(participantId, capabilities);
+  }
+
+  private changeRoles(participantId: string, capabilities: RoomParticipant["capabilities"]): { warning?: string } {
     const target = this.findParticipant(participantId);
     const person = target?.participant ?? this.returning.people(this.newcomersView()).find(({ id }) => id === participantId);
     if (!person) throw new Error("Participant is no longer connected");
@@ -773,7 +791,7 @@ export class RoomHost {
     const known = own.participant.hostWindow;
     own.participant.hostWindow = true;
     // The prompter role too: a window that reloads is a newcomer, who may start as a viewer.
-    if (!["prompter", "reviewer"].every((role) => own.participant.capabilities.some((capability) => capability === role))) this.setParticipantCapabilities(own.participant.id, [...own.participant.capabilities, "prompter", "reviewer"]);
+    if (!["prompter", "reviewer"].every((role) => own.participant.capabilities.some((capability) => capability === role))) this.changeRoles(own.participant.id, [...own.participant.capabilities, "prompter", "reviewer"]);
     else if (!known) this.broadcast({ type: "participant.capabilities", participantId: own.participant.id, capabilities: own.participant.capabilities, hostWindow: true });
   }
 
@@ -1106,6 +1124,7 @@ export class RoomHost {
       case "prompt.remove":
       case "prompt.steer": {
         if (!allow("queue", 60) || !can("prompter")) return;
+        if (this.sealed) { fail(sealedMessage); return; }
         const index = this.queue.findIndex((prompt) => prompt.promptId === message.promptId);
         const queued = this.queue[index];
         if (!queued) { fail("Queued prompt was not found"); return; }
@@ -1166,6 +1185,7 @@ export class RoomHost {
       }
       case "prompt.submit": {
         if (!allow("prompt", 20) || !can("prompter")) return;
+        if (this.sealed) { fail(sealedMessage); return; }
         if (this.seenPromptIds.has(message.promptId)) { fail("That prompt was already submitted"); return; }
         const limited = this.promptLimitRefusal(participant);
         if (limited) { fail(limited); return; }
@@ -1522,4 +1542,5 @@ export function resetPhrase(ms: number): string {
   return `in about ${Math.round(hours / 24)} days`;
 }
 
+const sealedMessage = "The room is on its way to its new host, with its queue and roles as they are. Try again once it has arrived.";
 const queueFullMessage = "The room's prompt queue is full. Wait for a prompt to run, or remove one.";

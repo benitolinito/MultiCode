@@ -805,8 +805,14 @@ describe("HostedRoom", () => {
     const room = await open(scriptedAgent());
     await room.start();
     // Bob takes the package, then fails putting the room in place: the commit, and the credentials in it, reached him.
-    await handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async () => { throw new Error("disk full"); });
+    const late: unknown[] = [];
+    await handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async () => {
+      // Too late to reach him, so it isn't confirmed here either.
+      await room.execute({ type: "role", participant: "Bob", capability: "prompter", grant: false }).catch((error: unknown) => late.push(error));
+      throw new Error("disk full");
+    });
     expect(await room.done).toBe("paused");
+    expect(late).toEqual([expect.objectContaining({ message: expect.stringContaining("on its way to its new host") })]);
     // The parent hears the pause before the process exits, with whom it was offered to and why.
     const [offered, paused, ...rest] = handoffStatuses();
     expect(offered).toMatchObject({ state: "offered", participant: { name: "Bob" } });
