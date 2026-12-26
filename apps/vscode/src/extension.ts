@@ -8,7 +8,7 @@ import { MultiCodeChatView } from "./chat-view.js";
 import { agentExecutable, CliTimeoutError, MultiCodeCli, noticeWorkspaceExecutables, type AgentCredentials } from "./cli.js";
 import { CollaborationBridge, type SynchronizedWorkspace } from "./collaboration.js";
 import { allowNewcomers, askContinueConversation, askRoomToken, cancelHandoff, copyInvite, doctor, handOffRoom, openPullRequest, parseConversations, pickConversation, pickHandoffCheckout, pickHostAgent, registerCommands, rewindToPrompt, roomInvite, saveTranscript, setPromptLimit, setSpendLimit, validRoomToken, workspaceAction } from "./commands.js";
-import { filesNamed, parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
+import { filesNamed, followLinksInside, linkOnDisk, parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines } from "./file-link.js";
 import { HostConnectionChoice } from "./host-connection.js";
 import { HostControl } from "./host-control.js";
 import { hostingRepositoryWarning, sensitiveFilesQuestion } from "./host-workspace.js";
@@ -653,7 +653,7 @@ export class MultiCodeController implements vscode.Disposable {
     // The host names the file, and a symlink in the mirror could point anywhere.
     let target: string | undefined;
     try {
-      target = resolveChangedFile(this.roomRoot(), file, realpathSync.native, (candidate) => { try { lstatSync(candidate); return true; } catch { return false; } });
+      target = resolveChangedFile(this.roomRoot(), file, realpathSync.native, linkOnDisk, (candidate) => { try { lstatSync(candidate); return true; } catch { return false; } });
     } catch { /* A dangling link: refused below. */ }
     if (!target) {
       void notify.warn("MultiCode refused to open a change outside the room workspace.");
@@ -674,14 +674,15 @@ export class MultiCodeController implements vscode.Disposable {
     const root = this.roomRoot();
     let file = parsed.file;
     try {
-      if (!path.isAbsolute(file) && roomRelativePath(root, file) && !existsSync(path.resolve(root, file))) {
+      const inside = !path.isAbsolute(file) && roomRelativePath(root, file) && followLinksInside(root, path.resolve(root, file), realpathSync.native, linkOnDisk);
+      if (inside && !existsSync(inside)) {
         // Agents often name a file without its folder.
         const named = filesNamed(await this.workspaceFiles(true), file);
         const chosen = named.length > 1 ? (await vscode.window.showQuickPick(named.map((name) => ({ label: withoutIcons(name), name })), { placeHolder: `Which ${plainNotice(file)}?` }))?.name : named[0];
         if (named.length > 1 && !chosen) return;
         file = chosen ?? file;
       }
-      const realTarget = resolveWorkspaceFile(root, file, realpathSync.native);
+      const realTarget = resolveWorkspaceFile(root, file, realpathSync.native, linkOnDisk);
       if (!realTarget) {
         void notify.warn("MultiCode refused to open a link outside the room workspace.");
         return;

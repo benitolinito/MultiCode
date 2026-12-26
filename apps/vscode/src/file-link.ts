@@ -1,3 +1,4 @@
+import { readlinkSync } from "node:fs";
 import path from "node:path";
 
 interface WorkspaceFileReference {
@@ -166,18 +167,66 @@ export function rankFileMatches(files: readonly string[], query: string): string
   return ranked.sort((a, b) => a.rank - b.rank || a.file.length - b.file.length).slice(0, maxFileMatches).map((entry) => entry.file);
 }
 
+/** Where the symlink at `target` leads, as `readlink` gives it; undefined for anything that isn't a link. */
+export type LinkTarget = (target: string) => string | undefined;
+
+/** LinkTarget on disk. */
+export const linkOnDisk: LinkTarget = (target) => { try { return readlinkSync(target); } catch { return undefined; } };
+
+/** A chain of more links than this is a loop, as on most systems. */
+const maxLinks = 40;
+
+/**
+ * `target` with the symlinks below the room root followed one at a time, or undefined when it or one of them leaves the
+ * root. Nothing outside is touched on the way, since on Windows looking at a link to a network share already connects
+ * to it. What isn't there stays as written.
+ */
+export function followLinksInside(root: string, target: string, realpath: (target: string) => string, linkTarget: LinkTarget, paths: typeof path = path): string | undefined {
+  const rootOf = (file: string) => {
+    const holds = (folder: string) => paths.relative(folder, file) === "" || isStrictlyInside(folder, file, paths);
+    if (holds(root)) return root;
+    const realRoot = realpath(root);
+    return holds(realRoot) ? realRoot : undefined;
+  };
+  const names = (file: string) => file.split(paths.sep === "\\" ? /[\\/]/ : "/").filter((name) => name && name !== ".");
+  let base = rootOf(target);
+  if (base === undefined) return undefined;
+  let at = base, links = 0;
+  const rest = names(paths.relative(base, target));
+  while (rest.length) {
+    const name = rest.shift() as string;
+    if (name === "..") {
+      if (paths.relative(base, at) === "") return undefined;
+      at = paths.dirname(at);
+      continue;
+    }
+    const next = paths.join(at, name), link = linkTarget(next);
+    if (link === undefined) { at = next; continue; }
+    const steps = names(link);
+    // Systems disagree on where `..` leads after a name that is a link itself.
+    if (++links > maxLinks || steps.some((step, index) => step === ".." && index > 0 && steps[index - 1] !== "..")) return undefined;
+    if (paths.isAbsolute(link)) {
+      const absolute = paths.resolve(link);
+      base = rootOf(absolute);
+      if (base === undefined) return undefined;
+      at = base;
+      rest.unshift(...names(paths.relative(base, absolute)));
+    } else rest.unshift(...steps);
+  }
+  return at;
+}
+
 /**
  * The real path of a linked file inside the room workspace, or undefined when it lies outside.
- * The target must be inside the workspace as written before it is touched, so a link that leaves
- * it (a UNC share on Windows) is never resolved on disk, and again once symlinks are resolved.
+ * The target must be inside the workspace as written before it is touched, and so must every link on the way to it, so
+ * one that leaves it (a UNC share on Windows) is never resolved on disk. The real path is then checked again.
  * Throws when the file does not exist.
  */
-export function resolveWorkspaceFile(root: string, file: string, realpath: (target: string) => string, paths: typeof path = path): string | undefined {
+export function resolveWorkspaceFile(root: string, file: string, realpath: (target: string) => string, linkTarget: LinkTarget, paths: typeof path = path): string | undefined {
   const target = paths.resolve(root, file);
-  const realRoot = realpath(root);
-  if (!isStrictlyInside(root, target, paths) && !isStrictlyInside(realRoot, target, paths)) return undefined;
+  if (followLinksInside(root, target, realpath, linkTarget, paths) === undefined) return undefined;
   const realTarget = realpath(target);
-  return isStrictlyInside(realRoot, realTarget, paths) ? realTarget : undefined;
+  return isStrictlyInside(realpath(root), realTarget, paths) ? realTarget : undefined;
 }
 
 /**
@@ -185,11 +234,11 @@ export function resolveWorkspaceFile(root: string, file: string, realpath: (targ
  * as written and, when something is there, once symlinks are resolved. A deleted file has nothing to resolve.
  * `exists` must not follow links, so a dangling link reaches `realpath` and throws.
  */
-export function resolveChangedFile(root: string, file: string, realpath: (target: string) => string, exists: (target: string) => boolean, paths: typeof path = path): string | undefined {
+export function resolveChangedFile(root: string, file: string, realpath: (target: string) => string, linkTarget: LinkTarget, exists: (target: string) => boolean, paths: typeof path = path): string | undefined {
   const target = paths.resolve(root, file);
-  if (!isStrictlyInside(root, target, paths)) return undefined;
+  if (!isStrictlyInside(root, target, paths) || followLinksInside(root, target, realpath, linkTarget, paths) === undefined) return undefined;
   if (!exists(target)) return target;
-  return resolveWorkspaceFile(root, file, realpath, paths) ? target : undefined;
+  return resolveWorkspaceFile(root, file, realpath, linkTarget, paths) ? target : undefined;
 }
 
 /**

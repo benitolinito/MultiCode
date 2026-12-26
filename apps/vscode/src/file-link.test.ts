@@ -1,6 +1,6 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { fileReferenceHref, filesNamed, parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines, textFileReferences } from "./file-link.js";
+import { fileReferenceHref, filesNamed, followLinksInside, parseWorkspaceFileReference, rankFileMatches, resolveChangedFile, resolveWorkspaceFile, roomRelativePath, selectionLines, textFileReferences } from "./file-link.js";
 
 describe("selectionLines", () => {
   const at = (startLine: number, endLine: number, endCharacter: number, isEmpty = false) => ({ isEmpty, start: { line: startLine }, end: { line: endLine, character: endCharacter } });
@@ -80,26 +80,63 @@ describe("parseWorkspaceFileReference", () => {
   });
 });
 
+/** No links, or those given by where they are. */
+const links = (all: Record<string, string> = {}) => (target: string): string | undefined => all[target];
+
+describe("followLinksInside", () => {
+  const identity = (target: string) => target;
+  const windows = (file: string, all: Record<string, string>) => followLinksInside("C:\\repo", path.win32.resolve("C:\\repo", file), identity, links(all), path.win32);
+  const posix = (file: string, all: Record<string, string>) => followLinksInside("/repo", path.posix.resolve("/repo", file), identity, links(all), path.posix);
+
+  it("follows links that stay inside, through folders and other links", () => {
+    expect(posix("a/b.ts", {})).toBe("/repo/a/b.ts");
+    expect(posix("cfg/x.json", { "/repo/cfg": "pkg/cfg", "/repo/pkg/cfg": "../real" })).toBe("/repo/real/x.json");
+    expect(posix("cfg/x.json", { "/repo/cfg": "/repo/real" })).toBe("/repo/real/x.json");
+    expect(windows("cfg/x.json", { "C:\\repo\\cfg": "c:\\repo\\real" })?.toLowerCase()).toBe("c:\\repo\\real\\x.json");
+  });
+
+  it("refuses a link that leaves the root, a loop, and one that systems read differently", () => {
+    for (const share of ["\\\\share.example\\x", "//share.example/x", "\\??\\UNC\\share.example\\x", "D:\\x", "..\\..\\x"]) expect(windows("cfg/x.json", { "C:\\repo\\cfg": share }), share).toBeUndefined();
+    expect(posix("cfg", { "/repo/cfg": "../repo-two" })).toBeUndefined();
+    expect(posix("cfg", { "/repo/cfg": "cfg" })).toBeUndefined();
+    expect(posix("cfg", { "/repo/cfg": "sub/../real" })).toBeUndefined();
+  });
+
+  it("looks at nothing past a link that leaves the root", () => {
+    const linkTarget = vi.fn(links({ "C:\\repo\\a": "b", "C:\\repo\\b": "\\\\share.example\\x" }));
+    followLinksInside("C:\\repo", "C:\\repo\\a\\c.ts", identity, linkTarget, path.win32);
+    expect(linkTarget.mock.calls.flat()).toEqual(["C:\\repo\\a", "C:\\repo\\b"]);
+  });
+});
+
 describe("resolveWorkspaceFile", () => {
   const identity = (target: string) => target;
 
   it("resolves files inside the workspace, as written or through its real path", () => {
-    expect(resolveWorkspaceFile("C:\\repo", "src/a.ts", identity, path.win32)).toBe("C:\\repo\\src\\a.ts");
+    expect(resolveWorkspaceFile("C:\\repo", "src/a.ts", identity, links(), path.win32)).toBe("C:\\repo\\src\\a.ts");
     const realpath = (target: string) => target.replace(/^\/var\//, "/private/var/");
-    expect(resolveWorkspaceFile("/var/repo", "/private/var/repo/a.ts", realpath, path.posix)).toBe("/private/var/repo/a.ts");
+    expect(resolveWorkspaceFile("/var/repo", "/private/var/repo/a.ts", realpath, links(), path.posix)).toBe("/private/var/repo/a.ts");
   });
 
   it("never touches a target outside the workspace as written", () => {
     const realpath = vi.fn(identity);
     for (const file of ["//attacker.example/share/a.ts", "..\\..\\other\\a.ts", "D:\\other\\a.ts", "C:\\repo"]) {
-      expect(resolveWorkspaceFile("C:\\repo", file, realpath, path.win32), file).toBeUndefined();
+      expect(resolveWorkspaceFile("C:\\repo", file, realpath, links(), path.win32), file).toBeUndefined();
     }
-    expect(realpath.mock.calls.map(([target]) => target)).toEqual(["C:\\repo", "C:\\repo", "C:\\repo", "C:\\repo"]);
+    expect(new Set(realpath.mock.calls.flat())).toEqual(new Set(["C:\\repo"]));
   });
 
   it("refuses a link whose real path leaves the workspace", () => {
     const realpath = (target: string) => target === "/repo/escape.ts" ? "/etc/passwd" : target;
-    expect(resolveWorkspaceFile("/repo", "escape.ts", realpath, path.posix)).toBeUndefined();
+    expect(resolveWorkspaceFile("/repo", "escape.ts", realpath, links(), path.posix)).toBeUndefined();
+  });
+
+  it("never resolves a link to a network share, for a file link or a changed file", () => {
+    const realpath = vi.fn(identity), exists = vi.fn(() => true), shared = links({ "C:\\repo\\docs": "\\\\share.example\\x" });
+    expect(resolveWorkspaceFile("C:\\repo", "docs/a.md", realpath, shared, path.win32)).toBeUndefined();
+    expect(resolveChangedFile("C:\\repo", "docs/a.md", realpath, shared, exists, path.win32)).toBeUndefined();
+    expect(realpath.mock.calls.flat().filter((target) => target !== "C:\\repo")).toEqual([]);
+    expect(exists).not.toHaveBeenCalled();
   });
 });
 
@@ -109,16 +146,16 @@ describe("resolveChangedFile", () => {
 
   it("opens a changed file inside the workspace at the path the room names, not its real path", () => {
     const realpath = (target: string) => target.replace(/^\/var\//, "/private/var/");
-    expect(resolveChangedFile("/var/repo", "src/a.ts", realpath, always, path.posix)).toBe("/var/repo/src/a.ts");
+    expect(resolveChangedFile("/var/repo", "src/a.ts", realpath, links(), always, path.posix)).toBe("/var/repo/src/a.ts");
   });
 
   it("refuses a link that leaves the workspace and a path outside it, but opens a deleted file", () => {
     const realpath = (target: string) => target === "/repo/escape.ts" ? "/etc/passwd" : target;
-    expect(resolveChangedFile("/repo", "escape.ts", realpath, always, path.posix)).toBeUndefined();
-    expect(resolveChangedFile("/repo", "../other/a.ts", identity, always, path.posix)).toBeUndefined();
-    expect(resolveChangedFile("/repo", "/repo", identity, always, path.posix)).toBeUndefined();
+    expect(resolveChangedFile("/repo", "escape.ts", realpath, links(), always, path.posix)).toBeUndefined();
+    expect(resolveChangedFile("/repo", "../other/a.ts", identity, links(), always, path.posix)).toBeUndefined();
+    expect(resolveChangedFile("/repo", "/repo", identity, links(), always, path.posix)).toBeUndefined();
     const realpathNeverCalled = vi.fn(identity);
-    expect(resolveChangedFile("/repo", "gone.ts", realpathNeverCalled, () => false, path.posix)).toBe("/repo/gone.ts");
+    expect(resolveChangedFile("/repo", "gone.ts", realpathNeverCalled, links(), () => false, path.posix)).toBe("/repo/gone.ts");
     expect(realpathNeverCalled).not.toHaveBeenCalled();
   });
 });
