@@ -751,6 +751,7 @@ export class RoomHost {
     const invited = target?.connection.roles.reviewerByInvite === true || rememberedInvite;
     if (target) this.broadcast({ type: "participant.capabilities", participantId, capabilities: person.capabilities, ...(target.participant.hostWindow ? { hostWindow: true as const } : {}) });
     else this.options.onChange?.();
+    if (hadPrompter && !hasPrompter) this.dropRefusedPrompts();
     const name = this.labelOf(person), warnings: string[] = [];
     // The invite proves itself under any key, so a newcomer who proves it isn't held to viewing either.
     if (invited && ((hadReviewer && !hasReviewer) || (hadPrompter && !hasPrompter))) {
@@ -836,6 +837,7 @@ export class RoomHost {
       this.options.transport.kick(conn, "The host replaced the reviewer invite", "reconnect"); // FROZEN: matched by deployed clients
     }
     for (const participantId of this.returning.inviteReplaced(this.newcomersView())) this.warnedReviewers.delete(participantId);
+    this.dropRefusedPrompts();
     this.options.onChange?.();
   }
 
@@ -1123,22 +1125,20 @@ export class RoomHost {
           this.queue[index] = updated;
           this.broadcast({ type: "prompt.updated", prompt: updated });
           // Clients that don't show `editedBy` still show this. Once per editor, not for each change they save.
-          if (editors && participant.id !== queued.participantId && !queued.editedBy?.some((editor) => editor.participantId === participant.id)) {
-            this.notice("prompt-edited", `${this.labelOf(participant)} edited ${this.labelOf({ id: queued.participantId, name: queued.participantName })}'s queued prompt.`, "muted");
+          if (editors && !queued.editedBy?.some((editor) => editor.participantId === participant.id)) {
+            this.notePromptAction(participant, queued, (owner) => `edited ${owner}'s queued prompt.`);
           }
           return;
         }
         if (message.type === "prompt.remove") {
-          this.queue.splice(index, 1);
-          this.promptAuthors.delete(queued.promptId);
-          this.promptImages.delete(queued.promptId);
-          this.broadcast({ type: "prompt.removed", promptId: queued.promptId });
+          this.dropQueued(queued);
+          this.notePromptAction(participant, queued, (owner) => `removed ${owner}'s queued prompt.`);
           return;
         }
         if (!this.activePrompt) { fail("There is no active turn to steer"); return; }
         if (this.handoff) { fail(this.handoff); return; }
-        const spent = this.spendRefusal();
-        if (spent) { fail(spent); return; }
+        const refused = this.spendRefusal() ?? this.ownerRefusal(queued);
+        if (refused) { fail(refused); return; }
         this.steeringPromptIds.add(queued.promptId);
         void this.options.onSteer(queued, this.promptImages.get(queued.promptId)).then(() => {
           this.steeringPromptIds.delete(queued.promptId);
@@ -1146,6 +1146,7 @@ export class RoomHost {
           const current = this.queue.findIndex((prompt) => prompt.promptId === queued.promptId);
           if (current >= 0) this.queue.splice(current, 1);
           this.broadcast({ type: "prompt.steered", prompt: queued });
+          this.notePromptAction(participant, queued, (owner) => `sent ${owner}'s queued prompt into the running turn.`);
           this.recordPrompt(queued);
           this.dispatchNext();
         }).catch((error: unknown) => {
@@ -1269,6 +1270,53 @@ export class RoomHost {
     return `You've reached this room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant. Ask the host to raise it.`;
   }
 
+  /** Tells the room what someone did to a prompt another person queued; their own is theirs to change. */
+  private notePromptAction(actor: RoomParticipant, prompt: QueuedPrompt, text: (owner: string) => string): void {
+    if (actor.id !== prompt.participantId) this.notice("prompt-edited", `${this.labelOf(actor)} ${text(this.labelOf({ id: prompt.participantId, name: prompt.participantName }))}`, "muted");
+  }
+
+  /**
+   * Whether someone may prompt: as they are here, or as the room remembers them. Someone it doesn't remember left with
+   * the role they had, unless the host took it.
+   */
+  private mayPrompt(participantId: string): boolean {
+    if (this.isHostSelf(participantId)) return true;
+    const person = this.findParticipant(participantId)?.participant ?? this.returning.people(false).find(({ id }) => id === participantId);
+    return person ? person.capabilities.includes("prompter") : !this.demoted.has(participantId);
+  }
+
+  /**
+   * Why a waiting prompt can't go to the agent, or undefined when it can. A prompt was allowed when it was queued; the
+   * host may have taken its owner's role, or lowered the prompt limit, since.
+   */
+  private ownerRefusal(prompt: QueuedPrompt): string | undefined {
+    const owner = promptOwner(prompt), limit = this.usage.promptLimit;
+    if (!this.mayPrompt(owner.id)) return `${this.labelOf(owner)} can't prompt any more.`;
+    if (limit === null || this.isHostSelf(owner.id) || this.isReviewer(owner.id) || this.usage.promptsRun(owner.id) < limit) return undefined;
+    return `${this.labelOf(owner)} has reached the room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant.`;
+  }
+
+  /** Takes a prompt out of the queue, with what the host kept for it, and tells the room. */
+  private dropQueued(prompt: QueuedPrompt): void {
+    const index = this.queue.indexOf(prompt);
+    if (index >= 0) this.queue.splice(index, 1);
+    this.promptAuthors.delete(prompt.promptId);
+    this.promptImages.delete(prompt.promptId);
+    this.broadcast({ type: "prompt.removed", promptId: prompt.promptId });
+  }
+
+  /** Someone lost the prompter role: their waiting prompts go with it. */
+  private dropRefusedPrompts(): void {
+    const dropped = new Map<string, { label: string; count: number }>();
+    for (const prompt of [...this.queue]) {
+      const owner = promptOwner(prompt);
+      if (this.steeringPromptIds.has(prompt.promptId) || this.mayPrompt(owner.id)) continue;
+      dropped.set(owner.id, { label: this.labelOf(owner), count: (dropped.get(owner.id)?.count ?? 0) + 1 });
+      this.dropQueued(prompt);
+    }
+    for (const { label, count } of dropped.values()) this.notice("prompts-removed", `${label} can't prompt any more, so ${count === 1 ? "their queued prompt was" : `their ${count} queued prompts were`} removed.`, "muted");
+  }
+
   private queuedBytes(): number {
     return this.queue.reduce((sum, prompt) => sum + queuedBytes(prompt), 0);
   }
@@ -1302,11 +1350,10 @@ export class RoomHost {
     this.promptImages.delete(prompt.promptId);
     // A prompt queued before the agent published its settings has its model and reasoning level checked now,
     // before anyone is told it started.
-    const refused = prompt.model || prompt.effort ? this.settingsRefusal(prompt.model, prompt.effort, true) : undefined;
+    const refused = this.ownerRefusal(prompt) ?? (prompt.model || prompt.effort ? this.settingsRefusal(prompt.model, prompt.effort, true) : undefined);
     if (refused) {
-      this.promptAuthors.delete(prompt.promptId);
       this.broadcast({ type: "room.error", message: `Could not start prompt: ${refused}` });
-      this.broadcast({ type: "prompt.removed", promptId: prompt.promptId });
+      this.dropQueued(prompt);
       this.dispatchNext();
       return;
     }

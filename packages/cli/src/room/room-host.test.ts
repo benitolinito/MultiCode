@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { wireFrames } from "../../../protocol/src/testing/wire-fixtures.js";
 import WebSocket, { WebSocketServer } from "ws";
 import { relayDefaults, relayLimits } from "@multicode/protocol/limits";
-import { RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomTransport } from "./room-host.js";
+import { RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomHostSnapshot, type RoomTransport } from "./room-host.js";
 import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
@@ -750,6 +750,74 @@ describe("RoomHost over the relay", () => {
     expect(calls.prompts[1]).toMatchObject({ text: "Delete the parser now", editedBy: [{ participantName: "Lin" }] });
     expect(room.promptHistory()[1]).toEqual({ name: "Grace", text: "Delete the parser now", author: { name: "Grace Hopper", email: "grace@example.com" }, editors: [{ name: "Lin", author: { name: "Lin", email: "lin@example.com" } }] });
     expect(room.usageReport().usage.find((entry) => entry.name === "Lin")).toMatchObject({ prompts: 1, participants: [{ id: linId }] });
+  });
+
+  it("removes the waiting prompts of someone who may no longer prompt, and tells the room", async () => {
+    const { room, calls, join } = await setUp();
+    const grace = await join("Grace"), mal = await join("Mal", undefined, undefined, { rejoin: newRejoinIdentity() });
+    const malId = (await mal.welcome).selfId;
+    room.submitHostPrompt("Busy");
+    for (const promptId of ["m1", "m2", "m3"]) mal.send({ type: "prompt.submit", promptId, text: promptId });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "m3");
+    // Grace wrote what this one says now, so it is hers.
+    grace.send({ type: "prompt.update", promptId: "m3", text: "What Grace wants" });
+    await grace.next("prompt.updated");
+    mal.socket.terminate();
+    await vi.waitFor(() => expect(room.participants()).toHaveLength(1));
+    room.setParticipantCapabilities(malId, ["viewer"]);
+    for (const promptId of ["m1", "m2"]) await grace.next("prompt.removed", (message) => message.promptId === promptId);
+    await grace.next("agent.event", (message) => message.event.type === "agent.status" && message.event.text === "Mal can't prompt any more, so their 2 queued prompts were removed.");
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" });
+    await vi.waitFor(() => expect(calls.prompts.map((prompt) => prompt.text)).toEqual(["Busy", "What Grace wants"]));
+  });
+
+  it("runs a restored prompt only when its owner may still prompt", async () => {
+    const { room: first } = await setUp();
+    const prompt = (promptId: string, participantId: string) => ({ promptId, participantId, participantName: participantId, text: promptId, submittedAt: new Date().toISOString() });
+    const restore = {
+      ...first.snapshot(),
+      queue: [prompt("no", "stopped"), prompt("gone", "forgotten"), prompt("yes", "known")],
+      returning: [["a", { id: "stopped", capabilities: ["viewer" as const] }], ["b", { id: "known", capabilities: ["viewer" as const, "prompter" as const] }]] as RoomHostSnapshot["returning"],
+      demoted: ["stopped", "forgotten"],
+    };
+    const { room, calls } = await setUp({ restore });
+    room.startDispatch();
+    await vi.waitFor(() => expect(calls.prompts.map(({ promptId }) => promptId)).toEqual(["yes"]));
+  });
+
+  it("holds a waiting prompt to the limit as it is when its turn comes, and to its owner's roles", async () => {
+    const { room, calls, join } = await setUp();
+    const grace = await join("Grace"), lin = await join("Lin");
+    const linId = (await lin.welcome).selfId;
+    room.setParticipantCapabilities(linId, ["viewer", "prompter", "reviewer"]);
+    room.setPromptLimit(5);
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "g1" });
+    await grace.next("prompt.started");
+    for (const [who, promptId] of [[grace, "g2"], [lin, "l1"], [lin, "l2"]] as const) { who.send({ type: "prompt.submit", promptId, text: promptId }); await grace.next("prompt.queued", (message) => message.prompt.promptId === promptId); }
+    room.setPromptLimit(1);
+    const finish = () => room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" });
+    finish();
+    // Grace has run hers; Lin reviews, so the limit isn't for her until she no longer does.
+    expect((await grace.next("room.error")).message).toBe("Could not start prompt: Grace has reached the room's limit of 1 prompt per participant.");
+    await grace.next("prompt.removed", (message) => message.promptId === "g2");
+    await grace.next("prompt.started", (message) => message.prompt.promptId === "l1");
+    room.setParticipantCapabilities(linId, ["viewer", "prompter"]);
+    finish();
+    await grace.next("prompt.removed", (message) => message.promptId === "l2");
+    expect(calls.prompts.map(({ promptId }) => promptId)).toEqual(["g1", "l1"]);
+  });
+
+  it("says who removed or steered a prompt another person queued", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace"), lin = await join("Lin");
+    room.submitHostPrompt("Busy");
+    for (const promptId of ["g1", "g2", "g3"]) grace.send({ type: "prompt.submit", promptId, text: promptId });
+    await lin.next("prompt.queued", (message) => message.prompt.promptId === "g3");
+    grace.send({ type: "prompt.remove", promptId: "g1" });
+    lin.send({ type: "prompt.remove", promptId: "g2" });
+    lin.send({ type: "prompt.steer", promptId: "g3" });
+    await grace.next("prompt.steered");
+    await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "agent.event" && message.event.type === "agent.status" && message.event.kind === "prompt-edited" ? [message.event.text] : [])).toEqual(["Lin removed Grace's queued prompt.", "Lin sent Grace's queued prompt into the running turn."]));
   });
 
   it("takes no steer and no plan changes once the spending cap is spent, only answers", async () => {
