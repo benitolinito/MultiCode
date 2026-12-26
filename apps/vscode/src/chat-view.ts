@@ -5,7 +5,7 @@ import type { ApprovalDecision, ApprovalFileView, ApprovalScope, RoomAlert, Usag
 import { ChatModel } from "./chat-model.js";
 import { renderChatMarkdown, renderPlanMarkdown } from "./markdown.js";
 import { errorText, notify } from "./notify.js";
-import { renderWorkspaceDiff } from "./syntax-highlight.js";
+import { escapeHtml, renderWorkspaceDiff } from "./syntax-highlight.js";
 import type { ChatSnapshot, TimelineItem } from "./chat-snapshot.js";
 import type { HostToWebview, WebviewMessage, WebviewState, WebviewTimelineItem } from "./webview-protocol.js";
 import { iconMarkup } from "./webview/icons.js";
@@ -203,9 +203,10 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "undoTurn": if (nonEmpty(message.turnId)) await this.actions.undoTurn(message.turnId); break;
       case "rewindTurn": if (nonEmpty(message.turnId)) await this.actions.rewindTurn(message.turnId); break;
       case "rewindToPrompt": if (nonEmpty(message.promptId)) await this.actions.rewindToPrompt(message.promptId); break;
-      case "revertFile": { const file = trimmed(message.file); if (file) await this.actions.revertFile(file); break; }
-      case "revertHunk": { const file = trimmed(message.file); if (file && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(file, message.hunk); break; }
-      case "acceptFile": { const file = trimmed(message.file); if (file) await this.actions.acceptFile(file); break; }
+      // A file's path and a prompt's id go on exactly as they are: ` a.ts` and `a.ts` are two files.
+      case "revertFile": if (nonEmpty(message.file)) await this.actions.revertFile(message.file); break;
+      case "revertHunk": if (nonEmpty(message.file) && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(message.file, message.hunk); break;
+      case "acceptFile": if (nonEmpty(message.file)) await this.actions.acceptFile(message.file); break;
       case "fileSearch": {
         const files = await this.actions.searchFiles(String(message.query ?? "").slice(0, 200)).catch(() => []);
         this.post({ type: "fileResults", ...(typeof message.requestId === "number" ? { requestId: message.requestId } : {}), files });
@@ -229,7 +230,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       case "cancelHandoff": await this.actions.cancelHandoff(); break;
       case "acceptHandoff": await this.actions.acceptHandoff(); break;
       case "declineHandoff": await this.actions.declineHandoff(); break;
-      case "openChangedFile": { const file = trimmed(message.file); if (file) await this.actions.openChangedFile(file); break; }
+      case "openChangedFile": if (nonEmpty(message.file)) await this.actions.openChangedFile(message.file); break;
       case "openLink": {
         const href = trimmed(message.href);
         if (!href) break;
@@ -275,13 +276,12 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
         break;
       }
       case "queueUpdate": {
-        const promptId = trimmed(message.promptId);
         const text = trimmed(message.text);
-        if (promptId && text) await this.actions.updateQueuedPrompt(promptId, text, agentSettings(message));
+        if (nonEmpty(message.promptId) && text) await this.actions.updateQueuedPrompt(message.promptId, text, agentSettings(message));
         break;
       }
-      case "queueRemove": { const promptId = trimmed(message.promptId); if (promptId) await this.actions.removeQueuedPrompt(promptId); break; }
-      case "queueSteer": { const promptId = trimmed(message.promptId); if (promptId) await this.actions.steerQueuedPrompt(promptId); break; }
+      case "queueRemove": if (nonEmpty(message.promptId)) await this.actions.removeQueuedPrompt(message.promptId); break;
+      case "queueSteer": if (nonEmpty(message.promptId)) await this.actions.steerQueuedPrompt(message.promptId); break;
       case "agentMode":
         if (agentPermissionModes.includes(message.mode as AgentPermissionMode)) await this.actions.setAgentMode(message.mode as AgentPermissionMode);
         break;
@@ -317,7 +317,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     const rendered = new Map<string, { source: string; html: string }>();
     const withHtml = (item: TimelineItem, field: "markdownHtml" | "diffHtml" | "planHtml", key: string, source: string, renderer: (source: string) => string): WebviewTimelineItem => {
       const cached = this.rendered.get(key);
-      const html = cached?.source === source ? cached.html : renderer(source);
+      const html = cached?.source === source ? cached.html : renderedOrPlain(renderer, source);
       const held = this.posted.get(key) === source;
       rendered.set(key, { source, html });
       return held ? { ...item, sameHtml: true } : { ...item, [field]: html };
@@ -446,6 +446,11 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
 </body>
 </html>`;
   }
+}
+
+/** An item's HTML, or its text as it was written if that fails: one item must never keep the rest of the room off the screen. */
+function renderedOrPlain(renderer: (source: string) => string, source: string): string {
+  try { return renderer(source); } catch { return `<pre>${escapeHtml(source)}</pre>`; }
 }
 
 /*

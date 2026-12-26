@@ -24,6 +24,10 @@ describe("syntax highlighting", () => {
     for (const [source, language, html] of cases) expect(highlightCode(source, language)).toBe(html);
   });
 
+  it("takes a language named like a built-in object property as unknown", () => {
+    for (const language of ["constructor", "__proto__", "toString"]) expect(highlightCode("const x", language)).toBe('<span class="tok-keyword">const</span> x');
+  });
+
   it("highlights in time linear in the source's length", () => {
     const time = (source: string) => {
       let best = Infinity;

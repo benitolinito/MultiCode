@@ -4,11 +4,12 @@ type TokenKind = "comment" | "constant" | "function" | "keyword" | "number" | "o
 const commonKeywords = new Set([
   "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "export", "extends", "finally", "for", "from", "function", "get", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "of", "package", "private", "protected", "public", "return", "set", "static", "super", "switch", "throw", "try", "type", "typeof", "var", "void", "while", "with", "yield",
 ]);
-const languageKeywords: Record<string, Set<string>> = {
-  python: new Set(["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"]),
-  shell: new Set(["case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if", "in", "local", "readonly", "select", "then", "until", "while"]),
-  css: new Set(["and", "not", "only", "or"]),
-};
+/** A Map, as anyone in the room can name a language: `constructor` finds nothing in it. */
+const languageKeywords = new Map<string, Set<string>>([
+  ["python", new Set(["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"])],
+  ["shell", new Set(["case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if", "in", "local", "readonly", "select", "then", "until", "while"])],
+  ["css", new Set(["and", "not", "only", "or"])],
+]);
 const constants = new Set(["false", "null", "none", "true", "undefined", "False", "None", "True"]);
 const commentLanguages = new Set(["python", "shell", "yaml", "toml", "ruby"]);
 
@@ -71,7 +72,7 @@ function tokenClass(token: string, language: string, source: string, start: numb
   if (/^(?:0x[\da-f]+|\d+(?:\.\d+)?)$/i.test(token)) return "number";
   if (/^[=!<>+\-*/%&|?:~^]+$/.test(token)) return "operator";
   if (!/^[A-Za-z_$][\w$-]*$/.test(token)) return undefined;
-  if ((languageKeywords[language] ?? commonKeywords).has(token) || commonKeywords.has(token)) return "keyword";
+  if ((languageKeywords.get(language) ?? commonKeywords).has(token) || commonKeywords.has(token)) return "keyword";
   if (constants.has(token)) return "constant";
   if (/^[A-Z][A-Za-z0-9_$]*$/.test(token)) return "type";
   const next = source[skipSpaceForward(source, start + token.length)];

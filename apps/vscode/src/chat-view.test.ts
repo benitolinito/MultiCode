@@ -135,8 +135,32 @@ describe("MultiCodeChatView", () => {
     await receive({ type: "undoTurn", turnId: "" });
     await receive({ type: "rewindToPrompt", promptId: "p1" });
     await receive({ type: "submit", text: " fix it ", model: " gpt ", effort: "" });
-    await receive({ type: "queueUpdate", promptId: " q1 ", text: "later", effort: "high" });
+    await receive({ type: "queueUpdate", promptId: "q1", text: " later ", effort: "high" });
     expect(calls).toEqual([["join", "abc.def"], ["join", undefined], ["undoTurn", "turn-1"], ["rewindToPrompt", "p1"], ["submit", "fix it", { model: "gpt" }], ["updateQueuedPrompt", "q1", "later", { effort: "high" }]]);
+  });
+
+  it("names files and queued prompts exactly, with the space at either end that tells them from others", async () => {
+    const calls: unknown[][] = [];
+    const record = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
+    const view = new MultiCodeChatView({} as never, { ...actions, revertFile: record("revertFile"), revertHunk: record("revertHunk"), acceptFile: record("acceptFile"), openChangedFile: record("openChangedFile"), removeQueuedPrompt: record("removeQueuedPrompt"), steerQueuedPrompt: record("steerQueuedPrompt") });
+    const receive = (view as unknown as { receive(message: unknown): Promise<void> }).receive.bind(view), hunk = "h".repeat(22);
+    for (const type of ["revertFile", "acceptFile", "openChangedFile"]) await receive({ type, file: "app.ts " });
+    await receive({ type: "revertHunk", file: " app.ts", hunk });
+    for (const type of ["queueRemove", "queueSteer"]) await receive({ type, promptId: "p1 " });
+    expect(calls).toEqual([["revertFile", "app.ts "], ["acceptFile", "app.ts "], ["openChangedFile", "app.ts "], ["revertHunk", " app.ts", hunk], ["removeQueuedPrompt", "p1 "], ["steerQueuedPrompt", "p1 "]]);
+  });
+
+  it("shows the rest of the room when one item can't be rendered", async () => {
+    const markdown = await import("./markdown.js");
+    const broken = vi.spyOn(markdown, "renderChatMarkdown").mockImplementation(() => { throw new Error("no"); });
+    const posted: Array<{ type: string; state?: { timeline: Array<{ text: string; markdownHtml?: string }> } }> = [];
+    const view = new MultiCodeChatView({} as never, actions);
+    Object.assign(view, { view: { webview: { postMessage: (message: never) => { posted.push(message); return Promise.resolve(true); } } } });
+    try {
+      view.handle({ type: "prompt.started", prompt: { promptId: "p1", participantId: "a", participantName: "Ada", text: "a <b>", submittedAt: "2026-01-01T00:00:00.000Z" } });
+      (view as unknown as { publish(): void }).publish();
+    } finally { broken.mockRestore(); }
+    expect(posted.flatMap((message) => message.state?.timeline ?? [])).toContainEqual(expect.objectContaining({ text: "a <b>", markdownHtml: "<pre>a &lt;b&gt;</pre>" }));
   });
 
   it("forwards the acknowledgement for a request the user couldn't see all of, only on an accept", async () => {
