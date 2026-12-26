@@ -252,10 +252,18 @@ const frameDigest = (bytes: Uint8Array): string => createHash("sha256").update(b
 
 function randomId(bytes: number): string { return randomBytes(bytes).toString("base64url"); }
 
+/** Connection ids a host remembers having answered; see `HostSession.sids`. */
+const maxSids = 10_000;
+
 /** The host's half of the session: challenges new connections and seals broadcasts. `identity` signs them; a room from before host signing has none. */
 export class HostSession {
   readonly broadcastChannel = `b:${randomId(12)}`;
   private broadcastCount = 0;
+  /**
+   * The connection ids it has answered, open or not. Each names one connection's `d:` channel, so what the host signed
+   * for one is never the next frame of another. Clients draw a new one for every connection.
+   */
+  private readonly sids = new Set<string>();
 
   constructor(private readonly key: Buffer, private readonly identity?: HostIdentity) {}
 
@@ -282,6 +290,9 @@ export class HostSession {
     const hello = parsed.data;
     if (hello.challenge !== challenge) throw new Error("The room handshake was answered for a different challenge");
     if (frame.ch !== `p:${hello.sid}`) throw new Error("The room handshake used the wrong channel");
+    if (this.sids.has(hello.sid)) throw new Error("The room handshake named a connection that was already used");
+    this.sids.add(hello.sid);
+    if (this.sids.size > maxSids) this.sids.delete(this.sids.values().next().value as string);
     const reviewerKey = hello.reviewer && reviewer ? reviewerChannelFor(hello, reviewer, exchange) : undefined;
     const status = hello.reviewer ? (reviewerKey ? "verified" : "refused") : undefined;
     const channel = new HostChannel(reviewerKey ?? this.key, hello.sid, this.identity, frameDigest(bytes));
@@ -630,6 +641,8 @@ export class ParticipantSession {
         this.guard.startAfter(accepted.broadcastChannel, accepted.broadcastAfter);
         return { messages: [] };
       }
+      // Before it admits a connection, all a host says is why it doesn't.
+      if (!this.accepted && message?.type !== "room.error") return { messages: [] };
       return { messages: [frame.m as RoomServerMessage] };
     }
     // Broadcasts sealed before this participant was admitted are not its to read.
