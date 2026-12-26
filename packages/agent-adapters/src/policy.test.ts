@@ -602,7 +602,11 @@ describe("codexRoomProfile", () => {
       ["home/.git-credentials", "none"],
       ["home/.config/git/credentials", "none"],
       ["home/.codex/auth.json", "none"],
+      ["home/.codex/config.toml", "none"],
       ["home/.claude/.credentials.json", "none"],
+      ["home/.claude/settings.json", "none"],
+      ["home/.claude/backups", "none"],
+      ["home/.claude.json", "none"],
       ["home/.npmrc", "none"],
       ["home/.docker/config.json", "none"],
       ["home/.kube", "none"],
@@ -961,6 +965,7 @@ describe("codexRoomProfile", () => {
       CARGO_HOME: moved("cargo"),
       XDG_CONFIG_HOME: moved("xdg"),
       CODEX_HOME: moved("codex"),
+      CLAUDE_CONFIG_DIR: moved("claude"),
       npm_config_userconfig: moved("npmrc"),
       KUBECONFIG: [moved("kube", "a"), moved("kube", "b")].join(process.platform === "win32" ? ";" : ":"),
       // Relative values say nothing about where the store is, and other variables are not stores.
@@ -970,7 +975,8 @@ describe("codexRoomProfile", () => {
     };
     const expected = [
       moved("cargo", "credentials"), moved("cargo", "credentials.toml"), moved("xdg", "gh"), moved("xdg", "gcloud"), moved("xdg", "git", "credentials"),
-      moved("codex", "auth.json"), moved("npmrc"), moved("kube", "a"), moved("kube", "b"),
+      moved("codex", "auth.json"), moved("codex", "config.toml"), moved("npmrc"), moved("kube", "a"), moved("kube", "b"),
+      ...[".credentials.json", ".claude.json", "settings.json", "backups"].map((name) => moved("claude", name)),
     ];
     expect(relocatedCredentialPaths(environment).sort()).toEqual([...expected].sort());
     const policy = await AgentPolicy.create({ workspace: paths.workspace, home: paths.home, environment });

@@ -80,7 +80,10 @@ export interface PolicyAccess {
  * host-control check all come from this list, and the README names each one.
  * `.npmrc` is here although npm reads it at startup: npm still runs when it is
  * unreadable, and it can hold registry publish tokens. Only an install from a
- * private registry that needs those tokens fails in the sandbox.
+ * private registry that needs those tokens fails in the sandbox. Claude Code's
+ * and Codex's own settings can hold an API key or the tokens of MCP servers,
+ * and `.claude/backups` holds copies of `.claude.json`. The agents read them
+ * outside the sandbox.
  */
 export const credentialPathNames: readonly string[] = [
   ".ssh",
@@ -91,7 +94,11 @@ export const credentialPathNames: readonly string[] = [
   ".git-credentials",
   ".config/git/credentials",
   ".codex/auth.json",
+  ".codex/config.toml",
   ".claude/.credentials.json",
+  ".claude/settings.json",
+  ".claude/backups",
+  ".claude.json",
   ".npmrc",
   ".docker/config.json",
   ".kube",
@@ -118,8 +125,8 @@ export const credentialPathVariables: Readonly<Record<string, readonly string[]>
   CLOUDSDK_CONFIG: [""],
   DOCKER_CONFIG: ["config.json"],
   NPM_CONFIG_USERCONFIG: [""],
-  CODEX_HOME: ["auth.json"],
-  CLAUDE_CONFIG_DIR: [".credentials.json"],
+  CODEX_HOME: ["auth.json", "config.toml"],
+  CLAUDE_CONFIG_DIR: [".credentials.json", ".claude.json", "settings.json", "backups"],
   GNUPGHOME: [""],
   AWS_SHARED_CREDENTIALS_FILE: [""],
   AWS_CONFIG_FILE: [""],
