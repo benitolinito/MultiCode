@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -49,6 +49,33 @@ describe("repositoryControlFiles", () => {
     } finally {
       if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = before;
     }
+  });
+
+  it("reports the scripts git's filters and other commands name, there or not yet, but no other words", async () => {
+    const root = await repository();
+    await mkdir(path.join(root, "scripts"));
+    for (const file of ["scripts/clean.py", "smudge.sh", "my tool.sh"]) await writeFile(path.join(root, file), "");
+    await git(root, "config", "filter.x.clean", "./scripts/clean.py --mode=fast %f");
+    await git(root, "config", "filter.x.smudge", "python3 smudge.sh | sed s/a/b/");
+    await git(root, "config", "filter.x.process", "sh -c 'scripts/later.sh \"$1\"' --");
+    await git(root, "config", "diff.x.textconv", "'my tool.sh' ./scripts");
+    await git(root, "config", "credential.https://example.invalid.helper", `!${root.replaceAll("\\", "/")}/helper.sh get`);
+    await git(root, "config", "filter.y.clean", "git-lfs clean -- %f");
+    await git(root, "config", "alias.x", "!./scripts/alias.sh");
+    expect(await repositoryControlFiles(root)).toEqual(["helper.sh", "my tool.sh", "scripts/clean.py", "scripts/later.sh", "smudge.sh"]);
+  });
+
+  it("reports where a linked config file or hooks folder really is", async () => {
+    const root = await repository();
+    const outside = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-control-files-home-")));
+    for (const folder of ["dotfiles", "tools", "tools/hooks"]) await mkdir(path.join(root, folder));
+    await writeFile(path.join(root, "dotfiles", "gitconfig"), "[user]\n\tname = Someone\n");
+    // Folder links, which Windows makes without asking for rights.
+    await symlink(path.join(root, "dotfiles"), path.join(outside, "home"), "junction");
+    await symlink(path.join(root, "tools", "hooks"), path.join(root, ".githooks"), "junction");
+    await git(root, "config", "include.path", path.join(outside, "home", "gitconfig").replaceAll("\\", "/"));
+    await git(root, "config", "core.hooksPath", ".githooks");
+    expect(await repositoryControlFiles(root)).toEqual([".githooks", "dotfiles/gitconfig", "tools/hooks"]);
   });
 
   it("leaves out paths outside the workspace", async () => {

@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { realLocation } from "@multicode/protocol/search-path";
 import { gitRaw } from "./git.js";
 
 /*
@@ -24,13 +26,39 @@ async function toplevel(root: string): Promise<string> {
   return realpath((await gitRaw(root, ["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, ""));
 }
 
+/** Settings whose value is a command git runs by itself, or in one of its own commands. Aliases are the person's own scripts, run by name. */
+const commandSettings = /^(?:filter\..+\.(?:clean|smudge|process)|diff\.(?:external|.+\.(?:command|textconv))|merge\..+\.driver|core\.(?:sshcommand|gitproxy|fsmonitor|pager|editor|askpass)|pager\..+|sequence\.editor|interactive\.difffilter|credential\.(?:.+\.)?helper|gpg\.(?:.+\.)?(?:program|defaultkeycommand)|(?:diff|merge)tool\..+\.(?:cmd|path)|trailer\..+\.(?:cmd|command))$/;
+
+const fileKind = (target: string): "file" | "folder" | undefined => {
+  try { return statSync(target).isDirectory() ? "folder" : "file"; } catch { return undefined; }
+};
+
+/**
+ * The files `command` may name, as paths from `top`, where git runs it: its quoted parts and words that are files there,
+ * and words that read as a path (`./clean.sh`, or in a folder that is there, but not `s/a/b/`) also when the file isn't.
+ */
+function filesNamedBy(command: string, top: string): string[] {
+  const quoted = [...command.matchAll(/"([^"]*)"|'([^']*)'/g)].map((match) => match[1] ?? match[2] ?? "");
+  const words = command.split(/[\s"'`;&|<>(){}=,$!]+/).filter((word) => word && !word.startsWith("-"));
+  const readsAsPath = (word: string) => {
+    const start = /^([^\\/]*)[\\/](?=.)/.exec(word)?.[1];
+    return start !== undefined && (/^(?:\.\.?|~|[A-Za-z]:|)$/.test(start) || fileKind(path.join(top, start)) === "folder");
+  };
+  return [
+    ...[...quoted, ...words].map((name) => expandHome(name, top)).filter((target) => fileKind(target) === "file"),
+    ...words.filter(readsAsPath).map((word) => expandHome(word, top)).filter((target) => fileKind(target) === undefined),
+  ];
+}
+
 /**
  * Workspace files that git's config pulls in, the host's own global and system
  * config as well as the repository's (a dotfiles repository, or a global
  * `core.hooksPath` of `.githooks`, which names a folder in every repository): files
  * named by `include.path` or `includeIf.*.path` (and any file git reports as
- * the origin of an included setting), and a `core.hooksPath` directory. An
+ * the origin of an included setting), a `core.hooksPath` directory, and files
+ * named in a command git runs (a filter such as `./scripts/clean.py`). An
  * agent that changes them changes what the host's next git command runs.
+ * Where one is a link, or is reached through one, its real place is listed too.
  * Paths are relative to the repository's top level, with `/` separators;
  * anything outside it, and anything under the top-level `.git` (protected by
  * that exact path already), is left out. Other spellings, such as `.GIT/hooks`
@@ -43,8 +71,10 @@ export async function repositoryControlFiles(root: string): Promise<string[]> {
   const fields = output.split("\0");
   const found = new Set<string>();
   const consider = (target: string) => {
-    const relative = within(top, target);
-    if (relative && relative !== ".git" && !relative.startsWith(".git/")) found.add(relative);
+    for (const place of [target, realLocation(target)]) {
+      const relative = within(top, place);
+      if (relative && relative !== ".git" && !relative.startsWith(".git/")) found.add(relative);
+    }
   };
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const origin = fields[index] as string;
@@ -58,7 +88,8 @@ export async function repositoryControlFiles(root: string): Promise<string[]> {
     const value = entry.slice(newline + 1);
     if (!value) continue;
     if (key === "include.path" || (key.startsWith("includeif.") && key.endsWith(".path"))) consider(expandHome(value, path.dirname(originPath)));
-    else if (key === "core.hookspath") consider(expandHome(value, top));
+    else if (key === "core.hookspath" || key === "core.attributesfile") consider(expandHome(value, top));
+    else if (commandSettings.test(key)) filesNamedBy(value, top).forEach(consider);
   }
   return [...found].sort();
 }
