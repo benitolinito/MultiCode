@@ -1,8 +1,9 @@
-import { lstat, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { lstatSync, unlinkSync, type Stats } from "node:fs";
+import { lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { diffHunks } from "@multicode/protocol";
-import { addWorkingTree, committedAttributesArgs, git, gitDiffArgs, gitlinkMode, gitRaw, gitWithEnv, inspectRepository } from "./git.js";
+import { addWorkingTree, committedAttributesArgs, git, gitDiffArgs, gitlinkMode, gitRaw, gitWithEnv, inspectRepository, onDisk, utf8Name } from "./git.js";
 
 /** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
 export function assertRepositoryPath(file: string): string {
@@ -18,26 +19,58 @@ function splitNul(value: string): string[] {
   return value.split("\0").filter(Boolean);
 }
 
-/** Files that differ between two trees (or commits), as repository-relative paths. */
+/** Room for a listing of every path in a large repository. */
+const listingBuffer = 256 * 1024 * 1024;
+
+/** A name as git stores it, one character per byte: the reverse of `utf8Name`. */
+const rawName = (name: string): string => Buffer.from(name).toString("latin1");
+
+/**
+ * Files that differ between two trees (or commits), as repository-relative paths. Here and in the next two functions
+ * paths have one character per byte, since a name need not be UTF-8 and git has to be given the same bytes back; show
+ * and judge them as `utf8Name` gives them.
+ */
 export async function changedPathsBetween(cwd: string, from: string, to: string): Promise<string[]> {
   const repository = await inspectRepository(cwd);
-  return splitNul(await gitRaw(repository.root, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]));
+  return splitNul(await gitRaw(repository.root, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to], { encoding: "latin1", maxBuffer: listingBuffer }));
 }
 
-/** `mode blob` for each requested path present in the tree; absent paths are missing from the map. */
+/** `mode blob` for each requested path present in the tree, and for the files in it where it is a folder; absent paths are missing from the map. */
 export async function treeEntries(cwd: string, treeish: string, paths: string[]): Promise<Map<string, string>> {
   const entries = new Map<string, string>();
   if (!paths.length) return entries;
   const repository = await inspectRepository(cwd);
-  // `--full-tree` with literal pathspecs keeps results root-relative whatever the cwd.
-  const output = await gitRaw(repository.root, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", treeish, "--", ...paths]);
-  for (const record of splitNul(output)) {
-    const tab = record.indexOf("\t");
-    if (tab < 0) continue;
+  const wanted = new Set(paths);
+  // The whole tree: a command line takes neither every name nor any number of them.
+  for (const record of splitNul(await gitRaw(repository.root, ["ls-tree", "-r", "-z", "--full-tree", treeish], { encoding: "latin1", maxBuffer: listingBuffer }))) {
+    const tab = record.indexOf("\t"), file = record.slice(tab + 1);
+    let found = wanted.has(file);
+    for (let slash = file.indexOf("/"); !found && slash >= 0; slash = file.indexOf("/", slash + 1)) found = wanted.has(file.slice(0, slash));
+    if (!found) continue;
     const [mode, , object] = record.slice(0, tab).split(" ");
-    entries.set(record.slice(tab + 1), `${mode} ${object}`);
+    entries.set(file, `${mode} ${object}`);
   }
   return entries;
+}
+
+/**
+ * Delete one file of the working tree, and never one that a link in its path leads to, outside the workspace perhaps. In
+ * one step after the look, since a command that still runs could put such a link there. A file that is gone is fine.
+ */
+function unlinkInside(root: string, file: string): void {
+  const look = (target: string | Buffer): Stats | undefined => {
+    try { return lstatSync(target); } catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+      throw error;
+    }
+  };
+  for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1)) {
+    const folder = look(onDisk(root, file.slice(0, slash)));
+    if (folder?.isSymbolicLink()) throw new Error(`Not deleting ${utf8Name(file)}: ${utf8Name(file.slice(0, slash))} is a link now.`);
+    if (!folder?.isDirectory()) return;
+  }
+  const target = onDisk(root, file);
+  if (look(target)) unlinkSync(target);
 }
 
 /**
@@ -52,16 +85,13 @@ export async function restoreWorkspacePaths(cwd: string, sourceTree: string, pat
   const present = await treeEntries(cwd, sourceTree, files);
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-restore-"));
   try {
+    // First, so a file that took a folder's place, or the other way round, is out of the way of what goes back there.
+    for (const file of files.filter((candidate) => !present.has(candidate))) unlinkInside(repository.root, file);
     const restore = files.filter((file) => present.has(file));
     if (restore.length) {
       const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
       await gitWithEnv(repository.root, ["read-tree", sourceTree], environment);
-      await gitWithEnv(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "checkout-index", "-f", "--", ...restore], environment);
-    }
-    for (const file of files.filter((candidate) => !present.has(candidate))) {
-      await unlink(path.join(repository.root, ...file.split("/"))).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
+      await gitRaw(repository.root, [...committedAttributesArgs, "checkout-index", "-f", "-z", "--stdin"], { env: environment, input: Buffer.from(`${restore.join("\0")}\0`, "latin1") });
     }
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
@@ -96,11 +126,16 @@ async function assertSingleFile(root: string, relative: string, head?: Map<strin
   if (!gitlink) throw refuse();
 }
 
+/** `treeEntries` of HEAD for one path, by name as text. */
+async function headEntries(cwd: string, relative: string): Promise<Map<string, string>> {
+  return new Map([...await treeEntries(cwd, "HEAD", [rawName(relative)])].map(([file, entry]) => [utf8Name(file), entry]));
+}
+
 /** Discard every uncommitted change to one file, staged or not, returning it to HEAD (or deleting it when HEAD lacks it). */
 export async function discardFileChanges(cwd: string, file: string): Promise<void> {
   const relative = assertRepositoryPath(file);
   const repository = await inspectRepository(cwd);
-  const head = await treeEntries(cwd, "HEAD", [relative]);
+  const head = await headEntries(cwd, relative);
   await assertSingleFile(repository.root, relative, head);
   const inHead = head.has(relative);
   if (inHead) {
@@ -118,9 +153,7 @@ export async function discardFileChanges(cwd: string, file: string): Promise<voi
     throw new Error(`Not changing ${relative}: git ignores it, so it isn't one of the changes here.`);
   }
   await git(repository.root, ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--", relative]);
-  await unlink(path.join(repository.root, ...relative.split("/"))).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  unlinkInside(repository.root, rawName(relative));
 }
 
 /** Stage one file (including a deletion) in the repository's real index. */
@@ -140,7 +173,7 @@ export async function stageFile(cwd: string, file: string): Promise<void> {
 export async function discardFileHunk(cwd: string, file: string, hunkId: string): Promise<void> {
   const relative = assertRepositoryPath(file);
   const repository = await inspectRepository(cwd);
-  await assertSingleFile(repository.root, relative, await treeEntries(cwd, "HEAD", [relative]));
+  await assertSingleFile(repository.root, relative, await headEntries(cwd, relative));
   // The same diff as the room's preview, with the blank lines `git apply` expects whatever the host's config says, byte for byte.
   const diff = await gitRaw(repository.root, [
     ...committedAttributesArgs, "-c", "diff.suppressBlankEmpty=false", "--no-optional-locks", "--literal-pathspecs",
@@ -174,9 +207,7 @@ export async function discardFileHunk(cwd: string, file: string, hunkId: string)
     if (after) {
       await gitWithEnv(repository.root, [...committedAttributesArgs, "--literal-pathspecs", "checkout-index", "-f", "--", relative], scratch);
     } else {
-      await unlink(path.join(repository.root, ...relative.split("/"))).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
+      unlinkInside(repository.root, rawName(relative));
     }
     // When the whole change was staged the index loses the hunk too; a partly staged file's index is left alone.
     if (await entry() === before) {

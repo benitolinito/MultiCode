@@ -93,6 +93,24 @@ describe("TurnHistory", () => {
     await expect(turns.apply({ action: "undo-turn", turnId: "t1" }, "Aiko")).rejects.toThrow(/already undone/);
   });
 
+  it("undoes files whose names aren't plain ASCII, or on Linux not even UTF-8", async () => {
+    const root = await repository();
+    const names = [Buffer.from("héllo ✓.txt"), ...(process.platform === "linux" ? [Buffer.from([0xff, 0x2e, 0x73, 0x68])] : [])].map((name) => Buffer.concat([Buffer.from(`${root}/`), name]));
+    const file = names.map((name) => process.platform === "linux" ? name : name.toString());
+    await writeFile(file[0]!, "before\n");
+    const turns = new TurnHistory(root);
+    await turns.beforePrompt();
+    turns.turnStarted("t1");
+    for (const name of file) await writeFile(name, "agent\n");
+    await turns.turnCompleted("t1");
+    const event = await turns.apply({ action: "undo-turn", turnId: "t1" }, "Aiko");
+    expect(event).toMatchObject({ skipped: [] });
+    expect(event.paths).toContain("héllo ✓.txt");
+    expect(event.paths).toHaveLength(file.length);
+    expect(await readFile(file[0]!, "utf8")).toBe("before\n");
+    for (const name of file.slice(1)) await expect(readFile(name)).rejects.toThrow();
+  });
+
   it("keeps its undo history across a host restart", async () => {
     const root = await repository();
     const turns = new TurnHistory(root);
