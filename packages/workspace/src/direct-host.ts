@@ -26,7 +26,8 @@ export async function prepareDirectHostedWorkspace(options: {
   roomId: string;
   dataDirectory?: string;
   /** Called when the checkout was leased by a room that is no longer running and the lease was reclaimed. */
-  onStaleLease?: (roomId: string) => void;
+  /** `owner`: "room <id>", or "another room". */
+  onStaleLease?: (owner: string) => void;
 }): Promise<DirectHostedWorkspace> {
   const repository = await inspectDirectCheckout({ cwd: options.cwd });
   const { roomId, directory: sessionDirectory } = sessionEndpoint(options.roomId, { root: options.dataDirectory });
@@ -127,7 +128,7 @@ export async function resumeDirectHostedWorkspace(options: {
         throw new Error(`Room ${roomId} is still running (process ${pid}). Stop it first.`);
       }
     } else if (!await isStaleCheckoutLease(existing)) {
-      throw new Error(`Checkout is already in use by room ${String(existing.roomId)}. Stop that room first.`);
+      throw new Error(`Checkout is already in use by ${leaseOwner(existing)}. Stop that room first.`);
     }
     await rm(leasePath, { force: true });
   }
@@ -248,11 +249,17 @@ export async function isStaleCheckoutLease(existing: Record<string, unknown>, no
   return !await controlSocketAnswers(endpointAt(existing.roomId, existing.sessionDirectory).socketPath);
 }
 
+/** Whose lease it is, for a message: the file is in the checkout, where commands the agent ran could write too, so only a real room id is named. */
+function leaseOwner({ roomId }: Record<string, unknown>): string {
+  return typeof roomId === "string" && /^[a-z0-9_-]{1,64}$/.test(roomId) ? `room ${roomId}` : "another room";
+}
+
 export async function acquireDirectCheckoutLease(options: {
   repository: RepositoryInfo & { initialTree: string };
   roomId: string;
   sessionDirectory: string;
-  onStaleLease?: (roomId: string) => void;
+  /** `owner`: "room <id>", or "another room". */
+  onStaleLease?: (owner: string) => void;
 }): Promise<DirectCheckoutLease> {
   const commonDirectory = await realpath(path.resolve(options.repository.root, await git(options.repository.root, ["rev-parse", "--git-common-dir"])));
   const leaseDirectory = path.join(commonDirectory, "multicode");
@@ -281,13 +288,13 @@ export async function acquireDirectCheckoutLease(options: {
       let existing: Record<string, unknown> | undefined;
       try {
         existing = JSON.parse(await readFile(leasePath, "utf8")) as Record<string, unknown>;
-        if (typeof existing.roomId === "string") owner = `room ${existing.roomId}`;
+        owner = leaseOwner(existing);
         if (typeof existing.pid === "number") owner += ` (process ${existing.pid})`;
       } catch { /* Preserve an invalid lease for explicit recovery instead of deleting it. */ }
       // A host that crashed or had its terminal closed can leave its lease behind; take it over once.
       if (attempt === 0 && existing && await isStaleCheckoutLease(existing)) {
         await rm(leasePath, { force: true });
-        if (typeof existing.roomId === "string") options.onStaleLease?.(existing.roomId);
+        options.onStaleLease?.(leaseOwner(existing));
         continue;
       }
       throw new Error(`Checkout is already in use by ${owner}. Stop that room first; if it is no longer running, delete ${leasePath}.`);

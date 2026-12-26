@@ -292,7 +292,8 @@ const execution = shouldLaunchInteractiveUi
 
 execution.catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
-  console.error(err.error(`${err.label("Error")} ${message}`));
+  // It may repeat what a file or another program said.
+  console.error(err.error(`${err.label("Error")} ${sanitizeTerminalText(message)}`));
   // For the program that started this one (VS Code), which shows it instead of "ended unexpectedly".
   if (message.trim()) emitSessionStatus({ kind: "error", message: message.trim().slice(0, sessionErrorMaxLength) });
   process.exitCode = 1;

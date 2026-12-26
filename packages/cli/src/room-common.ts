@@ -49,7 +49,7 @@ export async function prepareHostedWorkspace(roomId: string): Promise<DirectHost
   const room = await prepareDirectHostedWorkspace({
     cwd: process.cwd(),
     roomId,
-    onStaleLease: (previous) => console.error(err.warning(`Took over this checkout from room ${previous}, which ended without releasing it.`)),
+    onStaleLease: (previous) => console.error(err.warning(`Took over this checkout from ${previous}, which ended without releasing it.`)),
   });
   if (!uiEventsEnabled()) console.log(out.success(`${out.label("Room workspace")} ${out.value(room.workspacePath)}`));
   if (!uiEventsEnabled()) console.log(out.success(`${out.label("Room session")} ${out.value(room.roomId)}`));
