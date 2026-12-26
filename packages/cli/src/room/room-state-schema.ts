@@ -169,7 +169,9 @@ function savedRoomSchema(warnings: string[]) {
     attachments: optional(z.array(z.object({ kind: z.literal("image"), mediaType: z.enum(promptImageMediaTypes), bytes: z.number().int().nonnegative() }))),
     editedBy: optional(z.array(z.object({ participantId: z.string(), participantName: z.string() }))),
   });
-  const used = { prompts: z.number(), tokens: z.number(), costUsd: optional(z.number()) };
+  // Below zero, one person's use would pay for the others' and keep the room under its spending cap.
+  const amount = z.number().transform((value) => Math.max(0, value));
+  const used = { prompts: amount, tokens: amount, costUsd: optional(amount) };
   // Older builds read the totals by name and ignore who is behind each.
   const usage = z.object({ name: z.string(), ...used, participants: optional(z.array(z.object({ id: z.string(), ...used })), "usage by participant") });
   const promptRecord = z.object({ name: z.string(), text: z.string(), byHost: optional(z.boolean()), author: optional(author), editors: optional(z.array(z.object({ name: z.string(), author: optional(author) }))) });
@@ -190,7 +192,15 @@ function savedRoomSchema(warnings: string[]) {
       droppedThrough: recoverable(z.number().int().min(0), 0, "transcript position"),
       entries: tolerantArray(transcriptEntry, "transcript entries"),
     }),
-    returning: tolerantArray(z.tuple([z.string(), remembered]), "returning participants"),
+    returning: tolerantArray(z.tuple([z.string(), remembered]), "returning participants").transform((people) => {
+      // Roles are given by participant ID, so an ID under two rejoin keys would give one person's role to another. Nobody
+      // can say whose it is: both join as someone new.
+      const keys = new Map<string, number>();
+      for (const [, { id }] of people) keys.set(id, (keys.get(id) ?? 0) + 1);
+      const kept = people.filter(([, { id }]) => keys.get(id) === 1);
+      if (kept.length < people.length) warnings.push(`forgot ${people.length - kept.length} returning participants who shared an ID`);
+      return kept;
+    }),
     queue: tolerantArray(queuedPrompt, "queue entries"),
     usage: tolerantArray(usage, "usage entries"),
     promptRecords: tolerantArray(promptRecord, "prompt records"),

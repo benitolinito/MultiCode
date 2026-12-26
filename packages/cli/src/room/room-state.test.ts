@@ -379,6 +379,10 @@ describe("RoomStateStore", () => {
       raw.turns.completed = ["t1", "t2"];
     }, (room: SavedRoom) => expect(room.turns.turns.map(([turnId]) => turnId)).toEqual(["t1"])],
     ["turn records", "dropped 1 of 1 turn records", (raw: Record<string, any>) => { raw.turns.turns = [["t1", { before: "c".repeat(40), after: "HEAD~1" }]]; }, (room: SavedRoom) => expect(room.turns.turns).toEqual([])],
+    ["shared participant ID", "forgot 2 returning participants who shared an ID", (raw: Record<string, any>) => {
+      const person = (id: string) => ({ id, capabilities: ["viewer", "prompter"] });
+      raw.room.returning = [["a", person("u1")], ["b", person("u2")], ["c", person("u1")]];
+    }, (room: SavedRoom) => expect(room.room.returning.map(([key]) => key)).toEqual(["b"])],
     ["usage entries", "reset damaged usage entries", (raw: Record<string, any>) => { raw.room.usage = "lots"; }, (room: SavedRoom) => expect(room.room.usage).toEqual([])],
     ["prompt records", "dropped 1 of 1 prompt records", (raw: Record<string, any>) => { raw.room.promptRecords = [{ name: "Grace" }]; }, (room: SavedRoom) => expect(room.room.promptRecords).toEqual([])],
     ["prompt limit", "reset damaged prompt limit", (raw: Record<string, any>) => { raw.room.promptLimit = "five"; }, (room: SavedRoom) => expect(room.room.promptLimit).toBeNull()],
