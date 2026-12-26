@@ -202,6 +202,10 @@ function withVerdict(approval: ApprovalRequested, verdict: PolicyVerdict): Appro
   return withReason({ ...approval, details: { ...approval.details, policy: verdict } }, verdict.why ? [verdict.why] : []);
 }
 
+/** What a grant of network access also gives when the host has an SSH agent, whose socket commands get (codexRoomLaunchFlags). */
+const sshAgentNote = "With network access, commands can also use the keys in the host's SSH agent, for example to push with git.";
+const grantsNetwork = (params: JsonObject): boolean => [params.permissions, params.additionalPermissions].some((permissions) => object(object(permissions)?.network)?.enabled === true);
+
 /** The response Codex expects for an approval request of each kind. */
 function approvalResponse(approval: PendingApproval, decision: ApprovalDecision): CodexApprovalResponse {
   // An empty accepted form is a plain "Allow" for this one call.
@@ -1909,7 +1913,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return;
     }
     this.pendingApprovals.set(approval.requestId, { kind, params: approval.details, targets });
-    this.eventQueue.push(approval);
+    this.eventQueue.push(grantsNetwork(approval.details) && (this.options.environment ?? process.env).SSH_AUTH_SOCK ? withReason(approval, [sshAgentNote]) : approval);
   }
 
   /** Declines a request that no one in the room may allow, so it never reaches the room, and says why. */

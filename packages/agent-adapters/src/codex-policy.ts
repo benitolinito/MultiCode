@@ -168,6 +168,7 @@ export function codexPlanApproval(requestId: string, plan: string): Extract<Agen
  * SSH agent socket, CA-bundle paths, where toolchains and their caches live (a sandboxed build has no network to fetch
  * them again), the XDG base directories, and the Windows system variables programs need to start, which Codex's core
  * set may lack. None holds a secret; tokens and proxy settings (a proxy URL can carry a password) stay out.
+ * A command can use the SSH agent's keys once it has network access, which that approval says (sshAgentNote).
  */
 const codexCommandVariables = new Set([
   "LANG", "LANGUAGE", "TERM", "SSH_AUTH_SOCK", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",

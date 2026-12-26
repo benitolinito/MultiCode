@@ -2675,6 +2675,23 @@ describe("CodexAppServerAdapter permission profile", () => {
     ] as const) expect(approval(changes as unknown[] | undefined)).toMatchObject({ type: "approval.requested", truncated: true, request: { reason: expect.stringContaining(why) } });
   });
 
+  it.each([true, false])("says that network access includes the host's SSH agent, when there is one (%s)", async (agent) => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { environment: agent ? { SSH_AUTH_SOCK: "/tmp/agent" } : {} });
+    const params = { threadId: "thr_p", turnId: "turn_1", startedAtMs: 0, environmentId: null, cwd: paths.workspace };
+    const network = { network: { enabled: true }, fileSystem: null };
+    fake.send({ id: 260, method: "item/permissions/requestApproval", params: { ...params, itemId: "p_1", reason: "To push", permissions: network } });
+    fake.send({ id: 261, method: "item/commandExecution/requestApproval", params: { ...params, itemId: "cmd_1", command: "git push", additionalPermissions: network } });
+    fake.send({ id: 262, method: "item/commandExecution/requestApproval", params: { ...params, itemId: "cmd_2", command: "git push" } });
+    await vi.waitFor(() => expect(adapter["pendingApprovals"].size).toBe(3));
+    await adapter.stop();
+    const reasons = new Map((await drain(adapter)).flatMap((event) => event.type === "approval.requested" && event.request?.kind !== "plan" ? [[event.requestId, event.request?.reason]] : []));
+    const said = agent ? expect.stringContaining("the keys in the host's SSH agent") : undefined;
+    expect(reasons.get(260)).toEqual(agent ? expect.stringMatching(/^To push\nWith network access, .*SSH agent/) : "To push");
+    expect(reasons.get(261)).toEqual(said);
+    expect(reasons.get(262)).toBeUndefined();
+  });
+
   it("doesn't mark a patch as cut for the workspace's own path", () => {
     const state = createCodexNormalizationState("/home/a b/work");
     normalizeCodexMessage({ method: "item/started", params: { threadId: "t", turnId: "u", item: { type: "fileChange", id: "fc", changes: [{ path: "/home/a b/work/x.ts", kind: { type: "add" }, diff: "+x" }] } } }, state);
