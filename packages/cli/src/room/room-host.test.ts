@@ -852,6 +852,35 @@ describe("RoomHost over the relay", () => {
     expect(room.allowNewcomers()).toEqual({ allowed: true });
   });
 
+  it("stops what the agent does between turns: on a stop, and by itself once the cap is spent", async () => {
+    let background = 1;
+    const stops = vi.fn(() => background-- > 0);
+    const { room, calls, join } = await setUp({ spendLimitUsd: 1, onStopBackground: stops });
+    const grace = await join("Grace");
+    grace.send({ type: "agent.interrupt.request" });
+    expect((await grace.next("agent.interrupt.requested")).name).toBe("Grace");
+    grace.send({ type: "agent.interrupt.request" });
+    expect((await grace.next("room.error")).message).toBe("There is no active turn to stop");
+    background = 1;
+    room.noteHostInterrupt();
+    expect((await grace.next("agent.interrupt.requested")).name).toBe("Ada");
+
+    // Within the cap it goes on, and so does a turn that spends the rest of it.
+    background = 1;
+    stops.mockClear();
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Start it" });
+    await vi.waitFor(() => expect(calls.prompts).toHaveLength(1));
+    room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "t1", tokens: 1, costUsd: 2 });
+    expect(stops).not.toHaveBeenCalled();
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" });
+    await grace.next("agent.event", (message) => message.event.type === "agent.status" && message.event.kind === "background-stopped");
+    expect(stops).toHaveBeenCalledOnce();
+    // What starts by itself later is stopped too.
+    background = 1;
+    room.publishAgentEvent({ type: "agent.message.delta", threadId: "t", turnId: "own", itemId: "m", text: "The build" });
+    await grace.next("agent.event", (message) => message.event.type === "agent.status" && message.event.kind === "background-stopped");
+  });
+
   it("lets a stop reach a prompt the host is still preparing, which then counts for nobody", async () => {
     const waiting: Array<{ text: string; go: () => void }> = [], sent: string[] = [];
     const { room, join } = await setUp({ onPrompt: async (prompt, _images, stopped) => {

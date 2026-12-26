@@ -1628,6 +1628,39 @@ describe("Claude in-loop steering (inject mode)", () => {
     return { fake, query, adapter, events, prompts, turnId, diagnostics, completions };
   }
 
+  it("stops what Claude left running between turns, and the replies about it that no prompt asked for", async () => {
+    const { query, adapter } = await injecting();
+    const tasks = (...ids: string[]) => ({ type: "system", subtype: "background_tasks_changed", session_id: "s", tasks: ids.map((task_id) => ({ task_id, task_type: "local_bash", description: "" })) });
+    query.push(tasks("b1", "b2"));
+    await flush();
+    // The turn is what `interrupt` stops.
+    expect(adapter.stopBackground()).toBe(false);
+    query.push(result());
+    query.push(tasks("b2", "b3"));
+    // A background subagent's messages are part of its task, not a run.
+    query.push({ ...reply("m1", "Looking"), parent_tool_use_id: "toolu_1" });
+    await flush();
+    expect(adapter.stopBackground()).toBe(true);
+    expect(query.stoppedTasks).toEqual(["b2", "b3"]);
+    expect(query.interrupts).toBe(0);
+    expect(adapter.stopBackground()).toBe(false);
+
+    query.push(capableInit());
+    await flush();
+    expect(adapter.stopBackground()).toBe(true);
+    query.push(reply("m2", "The build finished."));
+    await flush();
+    // Stopped once, not again for each message until it ends.
+    expect(adapter.stopBackground()).toBe(false);
+    expect(query.interrupts).toBe(1);
+    query.push(result({ subtype: "error_during_execution" }));
+    query.push(reply("m3", "Another one."));
+    await flush();
+    expect(adapter.stopBackground()).toBe(true);
+    expect(query.interrupts).toBe(2);
+    await adapter.stop();
+  });
+
   describe("a prompt sent while Claude replies about a finished background command", () => {
     const promptId = "00000000-0000-4000-8000-000000000501";
     const background = { origin: { kind: "task-notification", producer: "session-task" } };

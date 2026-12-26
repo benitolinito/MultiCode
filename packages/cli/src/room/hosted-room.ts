@@ -264,6 +264,7 @@ export class HostedRoom implements HostEngine {
         await adapter.steer({ promptId: prompt.promptId, text, ...(images?.length ? { images } : {}) });
       },
       onInterrupt: async () => adapter.interrupt(),
+      onStopBackground: () => adapter.stopBackground?.() ?? false,
       onWorkspaceAction: async (participant, action) => {
         try { await this.applyAction(action, this.room.labelOf(participant)); } catch (error) {
           reporter.error(`Workspace action from ${this.room.labelOf(participant)} failed: ${error instanceof Error ? error.message : String(error)}`);

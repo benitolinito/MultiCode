@@ -164,6 +164,35 @@ async function promptDuringBackgroundReply(binary: BinaryInfo, then?: "stop" | "
   expect(ends()).toHaveLength(3);
 }
 
+/** Nothing Claude left running between turns, and no reply about it, goes on once the room stops it; the next prompt runs as usual. */
+async function stopsBackgroundWork(binary: BinaryInfo, when: "task" | "reply"): Promise<void> {
+  const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const seconds = when === "task" ? 5 : 1;
+  const server = await fakeServer({ anthropic: [
+    { content: [{ type: "tool_use", name: "Bash", input: { command: `sleep ${seconds}; echo finished`, description: "Wait", run_in_background: true } }] },
+    { content: [{ type: "text", text: "started it" }] },
+    { content: [{ type: "text", text: "NEXT reply" }], before: () => pause(when === "reply" ? 3_000 : 0) },
+    { content: [{ type: "text", text: "LAST reply" }] },
+  ] });
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable });
+  cleanups.push(agent.cleanup);
+  await agent.adapter.start({ cwd: workspace.cwd });
+  const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text: "one" });
+  await agent.adapter.resolveApproval((await agent.events.waitFor("approval.requested")).requestId, "accept");
+  await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+  if (when === "reply") await expect.poll(() => server.anthropic.mainRequests().length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
+  await expect.poll(() => agent.adapter.stopBackground?.(), { timeout: 3_000 }).toBe(true);
+  // Being told that its task was stopped can have Claude start a reply, which is stopped in turn, as a room at its cap does.
+  for (const until = Date.now() + 6_000; Date.now() < until;) { agent.adapter.stopBackground?.(); await pause(20); }
+  expect(server.anthropic.mainRequests().length, server.describeTraffic()).toBeLessThanOrEqual(3);
+  const { turnId: next } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text: "two" });
+  const completed = await agent.events.waitFor("turn.completed", (event) => event.turnId === next);
+  expect(completed.status).toBe("completed");
+  expect(JSON.stringify(agent.events.all.filter((event) => event.type === "agent.message.completed" && event.turnId === next))).toMatch(/(NEXT|LAST) reply/);
+}
+
 /*
  * In-loop steering (claude-steering-priority). The spike drives the SDK
  * directly so it can see Claude Code's raw frames; the adapter checks then run
@@ -691,6 +720,7 @@ describe.skipIf(!floor?.available)(`Claude Code floor binary (${floor?.version ?
   it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(floor!), timeout);
   it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(floor!, "steer"), timeout);
   it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(floor!, "stop"), timeout);
+  it.each(["task", "reply"] as const)("stops background work between turns: a %s", (when) => stopsBackgroundWork(floor!, when), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(floor!), timeout);
   steeringChecks(() => floor!);
   isolationChecks(() => floor!);
@@ -705,6 +735,7 @@ describe.skipIf(!latest?.available)(`Claude Code latest binary (${latest?.versio
   it("answers a prompt sent during a background reply in its own turn", () => promptDuringBackgroundReply(latest!), timeout);
   it("answers steering sent during a background reply in the same turn", () => promptDuringBackgroundReply(latest!, "steer"), timeout);
   it("never runs a prompt stopped during a background reply", () => promptDuringBackgroundReply(latest!, "stop"), timeout);
+  it.each(["task", "reply"] as const)("stops background work between turns: a %s", (when) => stopsBackgroundWork(latest!, when), timeout);
   it("keeps planning in the same turn when the room sends the plan back with feedback", () => planSentBackWithFeedback(latest!), timeout);
   steeringChecks(() => latest!);
   isolationChecks(() => latest!);

@@ -146,6 +146,8 @@ export interface RoomHostOptions {
   onPrompt: (prompt: QueuedPrompt, images: PromptImage[] | undefined, stopped: () => boolean) => Promise<void>;
   onSteer: (prompt: QueuedPrompt, images?: PromptImage[]) => Promise<void>;
   onInterrupt: (participant: RoomParticipant) => Promise<void>;
+  /** Stops what the agent does while no prompt runs (see `AgentAdapter.stopBackground`); false when there is nothing. */
+  onStopBackground?: () => boolean;
   onWorkspaceAction: (participant: RoomParticipant, action: WorkspaceAction) => Promise<void>;
   /**
    * `scope: "session"`: an accept of a request that offered `accept-session` (checked here), to make a session grant.
@@ -555,14 +557,15 @@ export class RoomHost {
     return this.usage.history();
   }
 
-  /** Tells the room the host is stopping the turn, as a participant's stop does; there is nothing to announce between turns. */
-  noteHostInterrupt(): void {
-    if (this.activePrompt) this.stopTurn(this.host);
-  }
+  /** The host is stopping the turn, or between turns what the agent does by itself: as `noteStop`, for the host. */
+  noteHostInterrupt(): void { this.noteStop(this.host); }
 
-  private stopTurn({ id, name }: RoomParticipant): void {
+  /** Tells the room who stops the turn. Between turns, stops what the agent left running first; false when that is nothing. */
+  private noteStop({ id, name }: RoomParticipant): boolean {
+    if (!this.activePrompt && !this.options.onStopBackground?.()) return false;
     if (this.startingPrompt) this.startStopped = true;
     this.broadcast({ type: "agent.interrupt.requested", participantId: id, name });
+    return true;
   }
 
   setPromptLimit(limit: number | null): void {
@@ -586,6 +589,7 @@ export class RoomHost {
     }
     if (this.queueHold?.reason === "spend-limit" && !this.usage.overSpendLimit()) this.releaseQueue("The room is under its spending cap again, so the queue is running again.");
     else this.checkSpendLimit();
+    this.stopSpentBackground();
   }
 
   publishAgentEvent(event: AgentEvent): void {
@@ -593,6 +597,7 @@ export class RoomHost {
       this.usage.chargeTurn(event, this.activePrompt ? promptOwner(this.activePrompt) : undefined, this.host);
       this.broadcastUsage();
       this.checkSpendLimit();
+      this.stopSpentBackground();
       return;
     }
     if ("threadId" in event && typeof event.threadId === "string" && event.threadId) this.threadId = event.threadId;
@@ -629,6 +634,16 @@ export class RoomHost {
     } else if (event.type === "agent.started" && this.queueHold?.reason === "agent-exited") {
       this.releaseQueue("The agent is back, so the queue is running again.");
     }
+    this.stopSpentBackground();
+  }
+
+  /**
+   * Once the cap is spent the queue holds the prompts, but not what the agent does by itself between them, such as a
+   * background subagent or a reply about a finished command.
+   */
+  private stopSpentBackground(): void {
+    if (this.activePrompt || !this.usage.overSpendLimit() || !this.options.onStopBackground?.()) return;
+    this.notice("background-stopped", "The room has spent its cap, so what the agent still did in the background was stopped.", "warning");
   }
 
   /** Pauses the queue once the room has spent its cap; the turn running then finishes. */
@@ -1138,8 +1153,7 @@ export class RoomHost {
       }
       case "agent.interrupt.request": {
         if (!can("prompter") || !allow("interrupt", 10)) return;
-        if (!this.activePrompt) { fail("There is no active turn to stop"); return; }
-        this.stopTurn(participant);
+        if (!this.noteStop(participant)) { fail("There is no active turn to stop"); return; }
         void this.options.onInterrupt(participant).catch(failWith("Could not stop the turn: "));
         return;
       }

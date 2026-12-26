@@ -160,6 +160,8 @@ Names look alike when they differ only in:
 
 Accents count as a difference, and so do other lookalikes, such as `I` and `l` or `O` and `0`: `/participants` lists every id. A name also gets its id when nobody has one like it, if it mixes Latin, Cyrillic or Greek letters within one word, is over 200 characters, or uses MultiCode's own words: "You" or "Host" alone, or, after a bracket of any kind, "edited by", "you", "host" or an id.
 
+`/stop` between turns stops what Claude left running in the background, such as a subagent or a command, and a reply it starts about one by itself.
+
 Because names prove nothing, you give a role by id: `/participants` (or `multicode participants`) lists them, and the first eight characters are enough. A name works only to take a role away, and only when one person uses it. The list also shows people who have left but would come back able to prompt or review, marked `away`; you can take their role, or give one, the same way.
 
 After you take someone's prompter role away, people the room doesn't recognise start as viewers, since that person could rejoin as someone new. So does everyone who was away at that moment, unless you had set their roles yourself: the person may have joined under a second identity before. `/allow-newcomers` lets newcomers prompt again.
