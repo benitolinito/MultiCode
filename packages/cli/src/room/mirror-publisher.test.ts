@@ -266,6 +266,28 @@ describe("MirrorPublisher", () => {
     expect(sent.at(-1)?.descriptor.prerequisite).toBe(legacy);
   });
 
+  it("builds few thin bundles at a time, one for each person, and gives the rest the full one", async () => {
+    const { publisher, announced, sent, change, builds, setDemand } = await harness();
+    setDemand(true);
+    let sequence = 0;
+    for (let index = 0; index < 9; index += 1) sequence = await change({ "a.txt": `${index}\n` });
+    const built = builds().length;
+    // Neither what is announced nor what it was built against, whose bundle is kept.
+    const haves = announced.slice(0, -2).map(({ commit }) => commit);
+    await Promise.all([
+      ...haves.slice(0, 3).map((have) => publisher.bundleFor("p1", sequence, { have })),
+      ...haves.slice(1).map((have, index) => publisher.bundleFor(`other-${index}`, sequence, { have })),
+    ]);
+    expect(sent).toHaveLength(9);
+    const thin = builds().slice(built).filter((have) => have !== "full");
+    expect(thin.length).toBeLessThanOrEqual(4);
+    expect(builds().slice(built).filter((have) => have === "full")).toHaveLength(1);
+    expect(sent.filter(({ to, descriptor }) => to === "p1" && descriptor.prerequisite).length).toBeLessThanOrEqual(1);
+    // Once they are built, the next person can have one.
+    await publisher.bundleFor("p1", sequence, { have: haves.at(-1) as string });
+    expect(sent.at(-1)?.descriptor.prerequisite).toBe(haves.at(-1));
+  });
+
   it("falls back to the full bundle when the thin build fails", async () => {
     const { publisher, announced, sent, change, builds, setDemand } = await harness();
     setDemand(true);

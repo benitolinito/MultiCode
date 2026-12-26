@@ -26,6 +26,9 @@ interface MirrorVersion { sequence: number; commit: string; base: string; create
 
 const defaultCacheBytes = 96 * 1024 * 1024;
 const haveCheckLimit = 256;
+
+/** Bundles built at once for participants who hold an earlier version. */
+const maxThinBuilds = 4;
 const tooLargeNotice = "The shared workspace change is too large to mirror; mirrors stay at the last version";
 
 /** The parts of a raw commit object that tell a mirror commit from any other. */
@@ -66,6 +69,8 @@ export class MirrorPublisher {
   private readonly sizes = new Map<string, number>();
   /** Whether a client's `have` is a mirror commit this repository holds, by hash. */
   private readonly haves = new Map<string, Promise<boolean>>();
+  /** Who asked for a thin bundle that is still to be built; see `mayBuildThin`. */
+  private readonly thinBuilds = new Set<string>();
   private readonly ref: string;
 
   constructor(private readonly options: {
@@ -108,7 +113,8 @@ export class MirrorPublisher {
   /**
    * Send checkpoint `sequence` to a participant who asked for it: thin against
    * `have` when that is a mirror commit this repository holds (its `start`
-   * then names it as `prerequisite`), else in full, also when the thin build fails.
+   * then names it as `prerequisite`), else in full, also when the thin build fails
+   * or too many wait already.
    * A request for anything but the announced version is ignored. One made
    * while an announce is queued or running waits for it: if a newer version
    * was announced the request is dropped (the client asks for that one), and
@@ -121,11 +127,13 @@ export class MirrorPublisher {
     const target = this.announced;
     if (!target || target !== asked || sequence !== target.sequence) return;
     const { have } = transfer;
-    const keys = have !== undefined && have !== target.commit && await this.validHave(have) ? [have, "full"] : ["full"];
+    const keys = have !== undefined && have !== target.commit && await this.validHave(have) && this.mayBuildThin(participantId, have) ? [have, "full"] : ["full"];
     let sealed: SealedCheckpoint | undefined;
     for (const key of keys) {
       try {
-        sealed = await this.bundle(target, key);
+        const building = key !== "full" && !this.cache.has(key);
+        if (building) this.thinBuilds.add(participantId);
+        sealed = await this.bundle(target, key).finally(() => { if (building) this.thinBuilds.delete(participantId); });
         break;
       } catch (error) {
         if (error instanceof MirrorTooLargeError) throw new Error(`The shared workspace is too large to mirror (${Math.ceil(error.bytes / (1024 * 1024))} MiB; the limit is 32 MiB). The host can still run prompts.`);
@@ -135,6 +143,14 @@ export class MirrorPublisher {
       }
     }
     if (sealed) this.options.room.sendWorkspaceCheckpoint(participantId, sealed, transfer.windowed === undefined ? {} : { windowed: transfer.windowed });
+  }
+
+  /**
+   * Whether this participant may have a bundle built against a commit of their own. The next version, and so the end
+   * of a turn, waits for the builds before it, so there are few at a time; the others get the full bundle, built once for all.
+   */
+  private mayBuildThin(participantId: string, have: string): boolean {
+    return this.cache.has(have) || (!this.thinBuilds.has(participantId) && this.thinBuilds.size < maxThinBuilds);
   }
 
   /** The cached bundle of `target` against `key` (a commit, or 'full'), built in the queue if there is none. */
