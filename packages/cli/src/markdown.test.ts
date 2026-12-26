@@ -113,6 +113,18 @@ describe("renderPlanMarkdown", () => {
     expect(plain("## Plan\n\n1. Fix **it**\n2. Run `npm test`\n\n```sh\nnpm test\n```")).toBe("Plan\n\n1. Fix it\n2. Run npm test\n\n│ sh\n│ npm test");
   });
 
+  it("shows a plan with a huge table without drawing it many times over", () => {
+    const wide = (header: string, rows: number) => `| ${header} | b |\n|---|---|\n${"a|b\n".repeat(rows)}`;
+    // A wide cell over many rows, one with a word too long for the terminal, and one past any size worth drawing.
+    for (const plan of [wide("word ".repeat(5_000), 8_000), wide(`${"word ".repeat(3_000)}${"x".repeat(200)}`, 8_000), wide("word ".repeat(11_000), 11_000)]) {
+      const shown = plain(plan, 74);
+      expect(shown.length).toBeLessThan(2_000_000);
+      expect(shown).toContain("word");
+    }
+    expect(plain(wide("word ".repeat(5_000), 8_000)).length).toBeLessThan(10_000_000);
+    expect(stripAnsi(renderTerminalMarkdown(`| a | ${"word ".repeat(5_000)}${"x".repeat(200)} |\n|---|---|\n${"a|b\n".repeat(8_000)}`, 74)).length).toBeLessThan(2_000_000);
+  });
+
   it("leaves no word out of a table too narrow for its columns, whatever its headers repeat", () => {
     const url = `https://x.dev/${"a".repeat(96)}`;
     const plan = `| | Never delete the production database |\n|---|---|\n| ${url} | yes | delete the production database |\n| b | yes |\n| c | yes |`;
