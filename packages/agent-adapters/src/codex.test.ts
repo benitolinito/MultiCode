@@ -3973,6 +3973,24 @@ describe("Codex turns that overlap", () => {
     await adapter.stop();
   });
 
+  it.each(["ask", "sandboxed"] as const)("stops a sub-agent from Sandboxed mode that gets more work once the room is in a stricter one (%s)", async (mode) => {
+    const { fake, adapter, events, turn } = await running({ permissionMode: "sandboxed" });
+    turn("turn/completed", "thr_child", "child_1", "completed");
+    turn("turn/completed", "thr_1", "turn_1", "completed");
+    await adapter.setPermissionMode(mode);
+    const sending = adapter.sendPrompt({ promptId: "prompt_2", text: "Next" });
+    await reply(fake, "turn_2");
+    await sending;
+    turn("turn/started", "thr_1", "turn_2");
+    turn("turn/started", "thr_new", "child_2");
+    turn("turn/started", "thr_child", "child_3");
+    await fake.flush();
+    const stopped = mode === "ask" ? [{ threadId: "thr_child", turnId: "child_3" }] : [];
+    expect(written(fake, "turn/interrupt").map((message) => message.params)).toEqual(stopped);
+    expect(events.filter((event) => event.type === "agent.status" && event.text.includes("sub-agent from Sandboxed mode"))).toEqual(stopped.map(() => expect.objectContaining({ threadId: "thr_1", turnId: "turn_2", tone: "warning" })));
+    await adapter.stop();
+  });
+
   it("gives Codex a message sent while only its sub-agents work, in the same room turn", async () => {
     const { fake, adapter, events, turn } = await running();
     turn("turn/completed", "thr_1", "turn_1", "completed");

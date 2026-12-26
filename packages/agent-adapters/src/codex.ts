@@ -429,6 +429,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * approvals come over the same connection: for the room they are all part of `roomTurnId`, the turn that started them.
    */
   private readonly childTurns = new Map<string, { threadId: string; roomTurnId: string }>();
+  /** The approval policy each sub-agent's thread was started under, which it keeps when the room's changes. */
+  private readonly childApprovals = new Map<string, CodexAdapterPolicyState["approval"]>();
   /** The end of a room turn whose sub-agents are still working: the room's turn goes on until they are done, so it can be stopped. */
   private finishing: TurnCompleted | undefined;
   /** The room's current turn, or its last. */
@@ -1839,9 +1841,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (method === "turn/started") {
       if (!turnId || !this.roomTurnId) return;
       this.childTurns.set(turnId, { threadId, roomTurnId: this.roomTurnId });
-      if (this.stoppedTurnId === this.roomTurnId) this.stopSubagent(threadId, turnId);
+      if (this.stoppedTurnId === this.roomTurnId) { this.stopSubagent(threadId, turnId); return; }
+      const approval = this.childApprovals.get(threadId) ?? this.applied.approval;
+      this.childApprovals.set(threadId, approval);
+      if (approval === "on-request" && this.applied.approval !== approval) {
+        this.stopSubagent(threadId, turnId);
+        this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "warning", "Codex gave more work to a sub-agent from Sandboxed mode, which would still work without asking, so it was stopped. Codex can start a new one.", { turnId, tone: "warning" })));
+      }
       return;
     }
+    if (method === "thread/closed") this.childApprovals.delete(threadId);
     // A thread that closed ends whatever turn it had.
     const ended = method === "thread/closed" ? [...this.childTurns].flatMap(([id, child]) => child.threadId === threadId ? [id] : []) : turnId ? [turnId] : [];
     for (const id of ended) {
@@ -2245,6 +2254,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.screening.clear();
     this.approvedRuns.clear();
     this.childTurns.clear();
+    this.childApprovals.clear();
     this.withdrawApprovals(error.message);
     this.withdrawInputs(error.message);
     this.releaseHeld("process-exited");
