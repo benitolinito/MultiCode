@@ -1,12 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig, Capability, ParticipantUsage, QueuedPrompt, RoomParticipant } from "../index.js";
 import { alertContext, can, canCompact, contextView, createRoomView, participantGroups, promptAllowance, self, selfUsage, type RoomView } from "./index.js";
-import { describeUsage } from "../usage.js";
+import { describeUsage, usageByPerson } from "../usage.js";
 
 const person = (id: string, name: string, capabilities: Capability[], host = false): RoomParticipant => ({ id, name, joinedAt: "", host, synced: true, capabilities });
 const ada = person("host", "Ada", ["viewer", "prompter", "reviewer", "host"], true);
 const viewOf = (selfId: string | undefined, participants: RoomParticipant[], extra: Partial<RoomView> = {}): RoomView => ({ ...createRoomView({ localRole: "participant" }), ...(selfId ? { selfId } : {}), participants, ...extra });
 const claude: AgentConfig = { provider: "claude", displayName: "Claude", models: [], capabilities: { modelSelection: true, effortSelection: true, steering: true, interruption: true, approvals: true, structuredQuestions: true } };
+
+describe("usageByPerson", () => {
+  const usage: ParticipantUsage[] = [{ name: "Ada", prompts: 9, tokens: 90, costUsd: 0.9, participants: [{ id: "aaaaaaaa-1", prompts: 1, tokens: 10 }, { id: "host", prompts: 2, tokens: 20, costUsd: 0.2 }, { id: "p2", prompts: 3, tokens: 30, costUsd: 0.3 }] }, { name: "Аda", prompts: 1, tokens: 1, participants: [{ id: "bbbbbbbb-1", prompts: 1, tokens: 1 }] }, { name: "Grace", prompts: 4, tokens: 4 }];
+
+  it("tells apart people who share a name, and counts the host and their window as one", () => {
+    const rows = usageByPerson(usage, { participants: [ada, { ...person("p2", "Ada", ["viewer"]), hostWindow: true }] });
+    expect(rows.map(({ name, prompts, tokens }) => [name, prompts, tokens])).toEqual([["Ada", 5, 50], ["Ada (aaaaaaaa)", 1, 10], ["Ada (earlier)", 3, 30], ["Аda (bbbbbbbb)", 1, 1], ["Grace", 4, 4]]);
+    expect(rows[2]?.costUsd).toBeCloseTo(0.4);
+    // Someone here whose name a person who left also had.
+    expect(usageByPerson([{ name: "Bob", prompts: 1, tokens: 1, participants: [{ id: "cccccccc-1", prompts: 1, tokens: 1 }] }], { participants: [person("p3", "bob", ["viewer"])] })[0]?.name).toBe("Bob (cccccccc)");
+  });
+});
 
 describe("can", () => {
   it("lets the process that runs the room do anything, even before it knows who it is", () => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { agentPolicySummary } from "@multicode/agent-adapters";
 import { approvalView, describeAgentPolicy, reservedCommandNames, type AgentConfig, type AgentEvent, type QueuedPrompt, type RoomParticipant, type RoomServerMessage } from "@multicode/protocol";
 import { can, filesFromPatch, livePlan, selfUsage, unwrapShellCommand as shellCommand } from "@multicode/protocol/room-reducer";
-import { append, applyLogLine, applyUiEvent, availableCommands, discardChoices, findInTranscript, initialSession, latestThinking, liveThinking, policyNotice, rewindChoices, rewindRefusal, undoRequest, type SessionState } from "./session-model.js";
+import { append, applyLogLine, applyUiEvent, availableCommands, discardChoices, findInTranscript, initialSession, latestThinking, liveThinking, policyNotice, rewindChoices, rewindRefusal, maxTranscriptChars, maxTranscriptItems, trimTranscript, undoRequest, type SessionState } from "./session-model.js";
 
 const host: RoomParticipant = { id: "host", name: "Ada", joinedAt: "", host: true, synced: true, capabilities: ["viewer", "prompter", "reviewer", "host"] };
 const prompt = (text: string, participantId = "host", participantName = "Ada"): QueuedPrompt => ({ promptId: text, participantId, participantName, text, submittedAt: "" });
@@ -17,6 +17,21 @@ function hosting(): SessionState {
 }
 
 describe("session model", () => {
+  it("keeps a bounded transcript, dropping only what the terminal has printed", () => {
+    const line = (text: string) => ({ kind: "message" as const, text });
+    const many = append(initialSession(), ...Array.from({ length: maxTranscriptItems + 10 }, (_, index) => line(String(index))));
+    expect(trimTranscript(many, 0)).toBe(many);
+    expect(trimTranscript(many, 4)).toMatchObject({ dropped: 4 });
+    const trimmed = trimTranscript(many, many.nextId);
+    const dropped = maxTranscriptItems + 10 - trimmed.transcript.length;
+    expect(trimmed.transcript).toHaveLength(maxTranscriptItems * 2 / 3);
+    expect(trimmed).toMatchObject({ dropped, nextId: many.nextId });
+    expect(trimmed.transcript[0]).toMatchObject({ id: dropped + 1, text: String(dropped) });
+    expect(trimTranscript(trimmed, trimmed.nextId)).toBe(trimmed);
+    const long = append(initialSession(), line("a".repeat(maxTranscriptChars / 2)), line("b".repeat(maxTranscriptChars / 2)), line("c"));
+    expect(trimTranscript(long, long.nextId).transcript.map((item) => item.id)).toEqual([2, 3]);
+  });
+
   it("trusts the welcome over a replayed turn that never finished", () => {
     const welcome = { type: "room.welcome", roomId: "ABCDE-FGHIJ", selfId: "me", participants: [host], activePrompt: null, queue: [], latestDiff: null, latestCheckpoint: null, collabHistory: [], epoch: "epoch-1", history: true } as RoomServerMessage;
     let state = room(initialSession(), welcome, 100_000);

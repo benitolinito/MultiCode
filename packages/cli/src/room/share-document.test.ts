@@ -180,6 +180,26 @@ describe("buildShareDocument", () => {
     expect(by(false)).toMatchObject([{ by: "Ada", host: true }, { by: "Ada" }]);
   });
 
+  it("hides every name someone had, the host's included, under one pseudonym", () => {
+    const entries = [entry({ type: "prompt.started", prompt: prompt("one", "Grace", "aaaaaaaa-1") }), entry({ type: "prompt.started", prompt: prompt("I was Grace (aaaaaaaa), and Ada was Countess", "Hopper", "aaaaaaaa-1") }),
+      entry({ type: "prompt.started", prompt: prompt("two", "Countess", "bbbbbbbb-2") }), event({ type: "approval.requested", requestId: 1, approvalKind: "x", details: {} }), event({ type: "approval.resolved", requestId: 1, decision: "accept", actorName: "Grace" })];
+    const document = buildShareDocument({ entries, droppedThrough: 0 }, { ...options, anonymize: true, hostIds: ["bbbbbbbb-2"], names: ["Ada", "Hopper"] });
+    expect(document.rows[1]).toMatchObject({ by: "Participant 1", text: "I was Participant 1, and Host was Host" });
+    expect(document.rows[3]).toMatchObject({ by: "Participant 1" });
+    expect(document.people).toEqual(["Participant 1", "Host"]);
+  });
+
+  it("never adds an answer to an earlier request that had the same id", () => {
+    const asked = event({ type: "approval.requested", requestId: 1, approvalKind: "x", details: {} });
+    const granted = event({ type: "approval.resolved", requestId: 1, decision: "accept", scope: "session", actorName: "Grace" });
+    const rows = (...entries: TranscriptEntry[]) => buildShareDocument({ entries, droppedThrough: 0 }, options).rows.flatMap((row) => row.kind === "decision" ? [row] : []);
+    expect(rows(asked, event({ type: "approval.resolved", requestId: 1, decision: "decline", actorName: "Bob" }), granted)).toMatchObject([{ by: "Bob", text: "Asked to approve an action: declined." }, { by: "Grace", text: "Allowed by a session approval." }]);
+    // One the agent stopped before anyone answered.
+    for (const end of [event({ type: "turn.completed", ...turn, status: "failed" }), event({ type: "agent.exited", exitCode: 1, signal: null })]) {
+      expect(rows(asked, end, granted)).toMatchObject([{ text: "Asked to approve an action." }, { by: "Grace", text: "Allowed by a session approval." }]);
+    }
+  });
+
   it("lists only the people in the rows it kept", () => {
     const entries = [entry({ type: "prompt.started", prompt: prompt("x".repeat(19_000), "Early", "p9") }), ...Array.from({ length: 200 }, () => entry({ type: "prompt.started", prompt: prompt("y".repeat(19_000)) }))];
     const document = buildShareDocument({ entries, droppedThrough: 0 }, options);
@@ -260,6 +280,18 @@ describe("redactShareText", () => {
     ["longer password flag", "tool --registry-password hunter22x", "tool --registry-password [REDACTED]"],
     ["password of digits", "password: 12345678", "password: [REDACTED]"],
     ["Azure account key", "AccountName=x;AccountKey=abc123==;", "AccountName=x;AccountKey=[REDACTED];"],
+    ["JSON secret inside a string", String.raw`curl -d "{\"password\":\"two words\",\"user\":\"ada\"}" https://x`, String.raw`curl -d "{\"password\":\"[REDACTED]\",\"user\":\"ada\"}" https://x`],
+    ["JSON secret inside two strings", String.raw`{\\\"apiKey\\\": \\\"abc def\\\"}`, String.raw`{\\\"apiKey\\\": \\\"[REDACTED]\\\"}`],
+    ["quoted value with a quote in it", String.raw`PASSWORD="two \"or three\" words" next`, `PASSWORD="[REDACTED]" next`],
+    ["quoted value ending in a backslash", String.raw`PASSWORD="two words\" next`, `PASSWORD="[REDACTED]" next`],
+    ["assignment inside bash -lc", String.raw`bash -lc "PASSWORD=\"two words\" run"`, String.raw`bash -lc "PASSWORD=\"[REDACTED]\" run"`],
+    ["assignment inside single quotes", String.raw`bash -lc 'PASSWORD='\''two words'\'' run'`, String.raw`bash -lc 'PASSWORD='\''[REDACTED]'\'' run'`],
+    ["--password flag inside bash -lc", String.raw`bash -lc "psql --password \"two words\" -h db"`, `bash -lc "psql --password [REDACTED] -h db"`],
+    ["mysql -p inside bash -lc", String.raw`bash -lc "mysql -p\"two words\" db"`, `bash -lc "mysql -p[REDACTED] db"`],
+    ["sshpass -p inside bash -lc", String.raw`bash -lc "sshpass -p \"two words\" ssh h"`, `bash -lc "sshpass -p [REDACTED] ssh h"`],
+    ["curl -u inside bash -lc", String.raw`bash -lc "curl -u \"admin:two words\" https://x"`, String.raw`bash -lc "curl -u \"admin:[REDACTED]\" https://x"`],
+    ["curl -b inside bash -lc", String.raw`bash -lc "curl -b \"sid=abc; b=c\" https://x"`, `bash -lc "curl -b \\"[REDACTED]" https://x"`],
+    ["Python auth pair inside a string", String.raw`python -c "get(u, auth=(\"ada\", \"two words\"))"`, String.raw`python -c "get(u, auth=(\"ada\", \"[REDACTED]\"))"`],
     ["cut-off private key", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz", "[REDACTED]"],
   ])("redacts a %s", (_name, text, expected) => {
     expect(redactShareText(text, { environment: {} })).toBe(expected);
@@ -281,7 +313,7 @@ describe("redactShareText", () => {
   it("takes time in proportion to the text, whatever is in it", () => {
     const size = 60_000;
     // The shapes that make a pattern try the same characters again from every start.
-    const pieces = ["a.", "a.a:", "eyJ", "-eyJaaaaaaaaaa", "eyJaaaaaaaaaa.", "eyJaaaaaaaaaa.aaaaaaaaaa.", "mysql ", "mysql -", "://", "://a:", "a://a", "a@", "a.b@", "-u a", " -u \"a:", " -u 'a:b \"", " -b a=", "cookie:a=", "cookie ", "auth=(\"", "token ", "token=1;", "secret", "password=\"", "--token ", "--a-a-a-", "-----BEGIN ", "-----BEGIN PRIVATE KEY-----", "bearer ", "Bearer ", "authorization:", "authorization: basic ", "authorization:a ", "SG.aaaaaaaaaaaaaaaa.", "?sig=", " ", "\n", "\"", "a"];
+    const pieces = ["a.", "a.a:", "eyJ", "-eyJaaaaaaaaaa", "eyJaaaaaaaaaa.", "eyJaaaaaaaaaa.aaaaaaaaaa.", "mysql ", "mysql -", "://", "://a:", "a://a", "a@", "a.b@", "-u a", " -u \"a:", " -u 'a:b \"", " -b a=", "cookie:a=", "cookie ", "auth=(\"", "token ", "token=1;", "secret", "password=\"", "password=\\\"", "password=\\\\\\\"a", "password='\\''", "\\\"", "\\", "--token \\\"", " -u \\\"a:", "--token ", "--a-a-a-", "-----BEGIN ", "-----BEGIN PRIVATE KEY-----", "bearer ", "Bearer ", "authorization:", "authorization: basic ", "authorization:a ", "SG.aaaaaaaaaaaaaaaa.", "?sig=", " ", "\n", "\"", "a"];
     const slow: string[] = [];
     const time = (label: string, run: () => void): void => {
       const started = performance.now();
@@ -296,6 +328,16 @@ describe("redactShareText", () => {
       time(`${piece} anonymized`, () => buildShareDocument({ entries: [entry({ type: "workspace.diff", diff: { revision: "r", text, truncated: false, createdAt: "" } })], droppedThrough: 0 }, { ...options, patches: true, anonymize: true }));
     }
     expect(slow).toEqual([]);
+  });
+
+  it("knows a Windows folder however it is written", () => {
+    const folders = { environment: {}, workspacePath: "D:\\work\\My App", home: "C:\\Users\\Ada" };
+    for (const home of ["C:\\Users\\Ada", "c:/users/ada", "/c/Users/Ada", "/mnt/c/Users/Ada", "C:\\\\Users\\\\Ada", "/c:/Users/Ada".slice(1)]) {
+      expect(redactShareText(`see ${home}/notes.md`, folders)).toBe("see ~/notes.md");
+    }
+    expect(redactShareText("cat d:/work/my app/a.ts D:\\work\\My App\\b.ts C:\\Users\\Public", folders)).toBe("cat ./a.ts .\\b.ts C:\\Users\\Public");
+    // Elsewhere case and slashes tell folders apart.
+    expect(redactShareText("/HOME/ada", { environment: {}, home: "/home/ada" })).toBe("/HOME/ada");
   });
 
   it("shows the workspace as . and the home directory as ~", () => {

@@ -5,6 +5,7 @@ import wrapAnsi from "wrap-ansi";
 import { describeSpend, formatCost, formatTokens, usageTotals } from "@multicode/protocol";
 import { canCompact, contextView, promptAllowance, promptByline } from "@multicode/protocol/room-reducer";
 import { approvalModeLabel, effortLabel, oneLine, policyNotice, type SessionState, type SlashCommand } from "../session-model.js";
+import { sanitizeTerminalText } from "../terminal-text.js";
 import { colorFor, nextCursor, previousCursor, truncateName } from "./text.js";
 import { accent } from "./theme.js";
 
@@ -25,7 +26,8 @@ export function selection({ cursor, anchor }: Draft): [start: number, end: numbe
 /** `typed` put in at the cursor, in place of the selection if there is one. Pasting goes through this too. */
 export function insertText(draft: Draft, typed: string): Draft {
   const [start, end] = selection(draft) ?? [draft.cursor, draft.cursor];
-  const text = typed.replace(/\r\n?/g, "\n");
+  // Pasted text can hold escape sequences, which drawing it would send to the terminal.
+  const text = sanitizeTerminalText(typed);
   return { text: draft.text.slice(0, start) + text + draft.text.slice(end), cursor: start + text.length };
 }
 

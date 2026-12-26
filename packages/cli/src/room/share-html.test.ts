@@ -57,6 +57,15 @@ describe("renderShareHtml", () => {
     expect(html).toContain("const a = 1 &lt; 2;");
   });
 
+  it("links only to the web and to mail addresses", () => {
+    const html = render({ rows: [{ at, kind: "reply", text: [
+      "[web](https://example.com/a) [mail](mailto:ada@example.com) http://example.com/b",
+      "[file](file:///etc/hosts) [app](vscode://x) [js](javascript:1) [near](src/app.ts) [up](../notes.md) [drive](C:/a.ts) //example.com/c",
+      "[unc](//attacker.example/share/a.ts) [bs](%5C%5Cattacker%5Cshare%5Cb.ts) [raw](\\\\\\\\attacker\\\\share\\\\c.ts) [mix](/%5Cattacker/share/d.ts)",
+    ].join("\n\n") }] });
+    expect([...html.matchAll(/href="([^"]*)"/g)].map((match) => match[1])).toEqual(["https://example.com/a", "mailto:ada@example.com", "http://example.com/b"]);
+  });
+
   it("shows prompts as typed text, not Markdown", () => {
     const html = render({ rows: [{ at, kind: "prompt", by: "Ada", text: "**not bold**\n# not a heading" }] });
     expect(html).toContain(`<p class="text">**not bold**\n# not a heading</p>`);

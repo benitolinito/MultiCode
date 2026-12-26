@@ -81,6 +81,15 @@ describe("approvalView with a typed request", () => {
     expect(approvalView(request_("item/commandExecution/requestApproval", { command: "python", kind: "writeStdin" })).heading).toBe("Send input to a running command");
   });
 
+  it("says that the input a running command would get isn't shown", () => {
+    for (const event of [
+      typed({ kind: "command", title: "Send input to a running command", command: "python" }, { kind: "writeStdin" }),
+      typed({ kind: "command", title: "Send input to a running command" }, { kind: "writeStdin" }),
+      typed({ kind: "network", title: "Send input to a running command, letting it reach x.dev", command: "python" }, { kind: "writeStdin", networkApprovalContext: { host: "x.dev" } }),
+      request_("item/commandExecution/requestApproval", { command: "python", kind: "writeStdin" }),
+    ]) expect(approvalView(event)).toMatchObject({ incomplete: true, cautions: ["The input that this sends to the running command can't be shown. You haven't seen all of it."] });
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ["a change it doesn't know", { kind: "file-change", files: [{ path: "a", change: "teleport" }] }],
     ["a change without its content", { kind: "file-change", files: [{ path: "a", change: "create" }] }],

@@ -38,6 +38,8 @@ export async function receiveHandoff(options: {
   input: Readable;
   output: (line: HandoffReceiveOutput) => void;
   cwd: string;
+  /** The room's invite names its host's key (see HandoffTarget). */
+  signed?: boolean;
   /** For tests: where the room is saved and its session kept (~/.multicode), and the Claude transcript install. */
   store?: RoomStateStore;
   dataDirectory?: string;
@@ -56,7 +58,7 @@ export async function receiveHandoff(options: {
     const read = readTransferOffer(line.offer);
     if (!read.ok) { output({ kind: "end", outcome: "failed", reason: read.reason }); finish(); return; }
     const identity = identityFrom(line.identity);
-    const target = new HandoffTarget({ code: line.code, identity, cwd: options.cwd, name: line.name, ...(line.relay ? { relay: line.relay } : {}), store: options.store ?? new RoomStateStore(), ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}), ...(options.install ? { install: options.install } : {}) });
+    const target = new HandoffTarget({ code: line.code, identity, cwd: options.cwd, name: line.name, ...(line.secret !== undefined ? { secret: line.secret } : {}), ...(options.signed ? { signed: true } : {}), ...(line.relay ? { relay: line.relay } : {}), store: options.store ?? new RoomStateStore(), ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}), ...(options.install ? { install: options.install } : {}) });
     const created: TransferReceiver = receiver = new TransferReceiver({
       code: line.code,
       identity,

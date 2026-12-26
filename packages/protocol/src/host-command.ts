@@ -83,9 +83,9 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
    * plan back with changes (planFeedbackSchema); hosts before it strip it and do a plain decline, so clients send it only
    * to a host whose welcome lists `hostFeature.planFeedback`. `digest`: the `decisionDigest` of the request the person
    * was shown, which the host checks against the one that is open; programs from before it send none, and hosts from
-   * before it strip it.
+   * before it strip it. `acknowledgeTruncated` accepts a request that can't plainly be seen, for an answer with no digest.
    */
-  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema, scope: approvalScopeSchema.exactOptional(), feedback: planFeedbackSchema.exactOptional(), digest: decisionDigestSchema.exactOptional() }),
+  z.object({ type: z.literal("approval.resolve"), requestId: approvalRequestIdSchema, decision: approvalDecisionSchema, scope: approvalScopeSchema.exactOptional(), feedback: planFeedbackSchema.exactOptional(), digest: decisionDigestSchema.exactOptional(), acknowledgeTruncated: z.literal(true).exactOptional() }),
   z.object({ type: z.literal("input.resolve"), requestId: z.string(), answers: agentInputAnswersSchema.nullable().exactOptional(), digest: decisionDigestSchema.exactOptional() }),
   /** The whole capability set. The host drops `host` itself, so this stays as loose as it always was. */
   z.object({ type: z.literal("capabilities"), participantId: z.string().min(1), capabilities: z.array(z.string()) }),

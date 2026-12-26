@@ -1,4 +1,4 @@
-import { approvalOutcome, approvalText, decisionDigest, type DecisionRequest, sessionGrantText, describeSpend, describeUsage, formatCost, formatTokens, hostFeature, projectCommandsOf, promptCount, reasoningHeadline, roomAlert, usageTotals } from "@multicode/protocol";
+import { approvalOutcome, approvalText, decisionDigest, type DecisionRequest, sessionGrantText, describeSpend, describeUsage, formatCost, formatTokens, hostFeature, projectCommandsOf, promptCount, reasoningHeadline, roomAlert, usageByPerson, usageTotals } from "@multicode/protocol";
 import type { AgentConfig, QueuedPrompt, RoomAlert, RoomServerMessage, UsageReport, WorkspaceDiff, WorkspaceDiffFile } from "@multicode/protocol";
 import { activeTurnIds, alertContext, can, canCompact, canRewindConversation, contextView, createRoomView, decisionExpiryNotice, diffTurnId, filesFromPatch, historyTruncatedNotice, joinedUnderSameName, newestText, participantGroups, participantLabel, planView, promptAllowance, promptAuthorText, promptLimitNotice, reduceRoom, shortParticipantId, undoAuthor, undoableTurnId, welcomeLimitNotice, workspaceActionText, type RoomFact, type RoomView } from "@multicode/protocol/room-reducer";
 import type { AgentStatusView, ChatSnapshot, ConnectionState, TimelineItem, TimelineKind } from "./chat-snapshot.js";
@@ -302,8 +302,8 @@ export class ChatModel {
   }
 
   /** The room's usage and prompt limit as the welcome and `room.usage` last reported them. */
-  usageReport(): UsageReport {
-    return { usage: this.room.usage, promptLimit: this.room.promptLimit, ...(this.room.spendLimitUsd ? { spendLimitUsd: this.room.spendLimitUsd } : {}) };
+  usageReport(report: UsageReport = { usage: this.room.usage, promptLimit: this.room.promptLimit, ...(this.room.spendLimitUsd ? { spendLimitUsd: this.room.spendLimitUsd } : {}) }): UsageReport {
+    return { ...report, usage: usageByPerson(report.usage, this.room) };
   }
 
   /** Whether this message needs the person using this window: see `roomAlert`. Call before `handle`. */

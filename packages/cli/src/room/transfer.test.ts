@@ -278,6 +278,16 @@ describe("room handoff, sender and receiver", () => {
     return { receiver, sent, unusable, full, offered: () => offered as TransferOffer };
   }
 
+  it("marks an offer in a room whose invite names no host key", () => {
+    for (const signed of [true, false]) {
+      let offered: TransferOffer | undefined;
+      const receiver = new TransferReceiver({ code, signed, identity: newRejoinIdentity(), send: () => true, onOffer: (value) => { offered = value; }, applyPackage: async () => undefined, applyCommit: async () => undefined, onEnd: () => undefined });
+      receiver.receive({ type: "room.transfer.offer", offer: { ...offer, transferId: "a".repeat(22), hostDh: "h".repeat(43), expiresAt: Date.now() + 60_000, bytes: 10 } });
+      expect(offered?.unproven).toBe(signed ? undefined : true);
+      receiver.decline();
+    }
+  });
+
   it("accepts only the offer it is given, not one that took its place", () => {
     const { receiver, sent, full, offered } = lone();
     receiver.receive({ type: "room.transfer.offer", offer: full("a") });

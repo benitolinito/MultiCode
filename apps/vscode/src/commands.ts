@@ -280,8 +280,9 @@ export async function setSpendLimit(c: MultiCodeController): Promise<void> {
 
 /** The host asks its own process; a participant reads what the welcome and `room.usage` reported. */
 export async function showUsage(c: MultiCodeController): Promise<void> {
-  const usageReport = c.state.mode === "join" ? c.chat.usageReport() : report(await c.actions.usage());
-  if (!usageReport) return;
+  const hosted = c.state.mode === "join" ? undefined : report(await c.actions.usage());
+  if (!hosted && c.state.mode !== "join") return;
+  const usageReport = c.chat.usageReport(hosted);
   const { usage, promptLimit, spendLimitUsd } = usageReport;
   if (!usage.length) { void notify.info("No prompts have run in this room yet."); return; }
   const totals = usageTotals(usage);

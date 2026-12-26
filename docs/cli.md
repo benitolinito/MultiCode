@@ -56,7 +56,7 @@ Markdown, and each command or tool call collapses to a short result. Approvals a
 agent questions appear as prompts you answer with a key. A key only decides once the
 prompt has been on screen and you've stopped typing for a moment, so keys meant for
 your next prompt never answer one. Typing puts an approval back on Deny, and Enter
-alone denies an approval. When a plan, command or file change is too long for the screen, press v to print all of it
+alone denies an approval. When any part of a request is too long for the screen, press v to print all of it
 above the prompt; allowing it before that, or allowing a request that says part of it can't be shown, takes a second press.
 A plan also offers **Request changes…** (3): write what to change
 and press Enter, and the agent revises the plan in the same turn; Esc goes back to the choices.
@@ -150,7 +150,7 @@ A program that starts `multicode join` for someone, as the VS Code extension and
 
 Host-terminal controls include `/participants`, `/viewer-invite [patches|stop]`, `/grant <id-or-name> <viewer|prompter|reviewer>`, `/revoke ...`, `/allow-newcomers`, `/reviewer-invite [new]`, `/mode <mode>`, `/end`, `/interrupt` (or `/stop`), `/undo`, `/approve <request> accept|accept-session|decline|cancel`, `/approve <request> decline "what to change"` to send a plan back with changes, `/answer <request> <JSON answers|cancel>`, `/revoke-grants`, `/usage`, `/limit <count|off>`, `/spend <dollars|off>`, `/share [patches] [anonymous]`, and `/pr [--preview] [--no-credit] [title]`; the interactive terminal UI also has `/thinking` to print the agent's latest thought in full, and `/find <text>` to list the prompts, replies and commands that mention some text.
 
-`/approve <request> accept` allows a request the terminal showed whole. When MultiCode says part of it can't be shown, or that it holds hidden characters, add `--partial` to allow it anyway.
+`/approve <request> accept` allows a request the terminal showed whole. When MultiCode says part of it can't be shown, or that it holds hidden characters, add `--partial` to allow it anyway. `multicode approve` takes `--partial` too.
 
 Anyone with an invite can use any name. When two people in the room have names that look alike, MultiCode shows the start of each one's id after the name, everywhere but on the host's own, and says so when the second one arrives.
 

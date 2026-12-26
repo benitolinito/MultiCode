@@ -36,7 +36,7 @@ import type { UiEvent } from "./ui-events.js";
 
 type Distribute<T> = T extends unknown ? T & { id: number } : never;
 
-/** One finished entry in the scrollback. Entries are only ever appended. */
+/** One finished entry in the scrollback. Entries are only ever appended, and dropped from the start once printed. */
 export type TranscriptItem = Distribute<
   /** `mode` picks the welcome box's tips. */
   | { kind: "banner"; title: string; cwd?: string; mode?: "host" | "join" }
@@ -85,6 +85,8 @@ export function effortLabel(effort: string): string {
 
 export interface SessionState {
   transcript: TranscriptItem[];
+  /** How many older items `trimTranscript` dropped from its start. */
+  dropped: number;
   nextId: number;
   /** Who this is, who else is here, usage and the limit, the agent's config and context, the queue, what is running, the open approvals and questions, the plan, the undo target, streamed text and running tools: the shared room reducer's view. */
   room: RoomView;
@@ -267,7 +269,7 @@ export function availableCommands({ room, handoffOffer }: Pick<SessionState, "ro
 }
 
 export function initialSession(banner?: { title: string; cwd?: string; mode?: "host" | "join" }): SessionState {
-  const state: SessionState = { transcript: [], nextId: 1, room: createRoomView(), outputs: {}, connection: "starting", changedTurns: [], decisionDigests: {} };
+  const state: SessionState = { transcript: [], dropped: 0, nextId: 1, room: createRoomView(), outputs: {}, connection: "starting", changedTurns: [], decisionDigests: {} };
   return banner ? append(state, { kind: "banner", ...banner }) : state;
 }
 
@@ -278,6 +280,32 @@ export function append(state: SessionState, ...items: NewItem[]): SessionState {
   let nextId = state.nextId;
   const added = items.map((item) => ({ ...item, id: nextId++ }) as TranscriptItem);
   return { ...state, transcript: [...state.transcript, ...added], nextId };
+}
+
+/** The most the transcript keeps: the terminal has the rest in its own scrollback. */
+export const maxTranscriptItems = 3_000;
+export const maxTranscriptChars = 8_000_000;
+const itemChars = new WeakMap<TranscriptItem, number>();
+function charsOf(item: TranscriptItem): number {
+  let chars = itemChars.get(item);
+  if (chars === undefined) itemChars.set(item, chars = JSON.stringify(item).length);
+  return chars;
+}
+
+/**
+ * Once the transcript is past what it keeps, drops its oldest third, of the items the terminal has printed: up to the one
+ * with ID `printed`. A third at once, so a busy room doesn't do this at every line.
+ */
+export function trimTranscript(state: SessionState, printed: number): SessionState {
+  const { transcript } = state;
+  let chars = transcript.reduce((total, item) => total + charsOf(item), 0), drop = 0;
+  if (transcript.length <= maxTranscriptItems && chars <= maxTranscriptChars) return state;
+  for (const item of transcript) {
+    if (item.id > printed || (transcript.length - drop <= maxTranscriptItems * 2 / 3 && chars <= maxTranscriptChars * 2 / 3)) break;
+    chars -= charsOf(item);
+    drop += 1;
+  }
+  return drop ? { ...state, transcript: transcript.slice(drop), dropped: state.dropped + drop } : state;
 }
 
 const maxToolOutput = 8_000;

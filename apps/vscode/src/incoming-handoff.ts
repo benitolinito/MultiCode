@@ -38,6 +38,8 @@ export class IncomingHandoff {
   constructor(private readonly options: {
     /** Sends on this window's room connection; false when it can't. */
     send: (message: RoomClientMessage) => boolean;
+    /** Whether the room's invite names its host's key, so that an offer is known to come from the host. */
+    signed: () => boolean;
     /** Starts `multicode receive-handoff` in `checkout`; throws when the CLI can't be started. */
     spawn: (checkout: string, args: readonly string[]) => ReceiveProcess;
     /** The child's stderr, for the output channel. */
@@ -64,7 +66,7 @@ export class IncomingHandoff {
 
   receive(message: TransferServerMessage): void {
     if (message.type === "room.transfer.offer") {
-      const read = readTransferOffer(message.offer);
+      const read = readTransferOffer(message.offer, this.options.signed());
       if (!read.ok) {
         if (read.transferId) this.options.send({ type: "room.transfer.answer", transferId: read.transferId, accept: false, reason: `This room can't be taken over: ${read.reason}` });
         this.options.onUnusable?.(read.from, read.reason);
@@ -97,12 +99,12 @@ export class IncomingHandoff {
   }
 
   /**
-   * Take the pending offer in `checkout`: start the child there and hand it the offer, the room code, the new host's
+   * Take the pending offer in `checkout`: start the child there and hand it the offer, the room code and secret, the new host's
    * name, the connection's key and the relay the connection goes through, which is the only one the room may stay on. It
    * checks the checkout first and answers only if it can take the room. `signed`: the room's invites name its host's key,
    * so a CLI that can't sign as its host (an older one that multicode.executable names) must not take it.
    */
-  accept(checkout: string, connection: { code: string; name: string; identity: RejoinIdentity; relay: string; signed: boolean }): boolean {
+  accept(checkout: string, connection: { code: string; secret: string; name: string; identity: RejoinIdentity; relay: string; signed: boolean }): boolean {
     const offer = this.pending;
     if (!offer || this.child) return false;
     let process: ReceiveProcess;
@@ -125,7 +127,7 @@ export class IncomingHandoff {
     };
     process.once("error", (error) => exited(`MultiCode could not start its CLI: ${error.message}`));
     process.once("close", (code) => exited(`the MultiCode CLI stopped (code ${code ?? "unknown"})`));
-    this.write({ kind: "start", code: connection.code, name: connection.name, identity: connection.identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), relay: connection.relay, offer });
+    this.write({ kind: "start", code: connection.code, secret: connection.secret, name: connection.name, identity: connection.identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), relay: connection.relay, offer });
     return true;
   }
 

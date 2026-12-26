@@ -85,6 +85,8 @@ describe("editDraft", () => {
     expect(editDraft(word, "w", { ctrl: true })).toEqual(at("hello  world", 6));
     expect(editDraft(word, "new", {})).toEqual(at("hello new world", 9));
     expect(insertText(word, "pasted\r\ntext")).toEqual(at("hello pasted\ntext world", 17));
+    // A paste's escape sequences would act on the terminal once drawn.
+    expect(insertText(word, "\u001b]0;title\u0007new\u001b[2J\u009b\ttext")).toEqual(at("hello new\ttext world", 14));
     expect(editDraft(at("abc", 1), "", { end: true, shift: true })).toEqual({ text: "abc", cursor: 3, anchor: 1 });
   });
 

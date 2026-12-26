@@ -7,7 +7,8 @@
  * its holder take the host's place, so it gets keys of its own:
  *
  * - The host offers with an ephemeral X25519 key (`hostDh`). The offer, like every frame, carries the host's signature,
- *   so the target knows who made it (`host-identity.ts`; not in a room from before host keys).
+ *   so the target knows who made it (`host-identity.ts`). In a room from before host keys nothing proves that, and the
+ *   offer says so (`unproven`).
  * - The target accepts with an ephemeral X25519 key of its own (`targetDh`), signed with the Ed25519 rejoin key it was
  *   admitted under (`transferProof`). The host checks that signature against the key it verified at admission, so
  *   nobody else can put their key in the target's place.
@@ -55,6 +56,8 @@ export interface TransferOffer {
   /** The room's limits, which the new host pays under: prompts a person, and dollars for the room. Older hosts don't say. */
   limits?: { prompts: number | null; spendUsd: number | null };
   bytes: number;
+  /** Set by the client that received it (`readTransferOffer`): the room is from before host keys, so nothing proves who made the offer. */
+  unproven?: true;
 }
 
 /** What binds a transfer's keys and proof: the transfer, the room, and both ephemeral public keys. */

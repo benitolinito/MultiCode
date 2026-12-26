@@ -240,7 +240,7 @@ describe("CollaborationBridge", () => {
     await waitFor(() => expect(messages.filter((message) => message.type === "room.welcome")).toHaveLength(2));
     expect(host.hellos[1]?.client?.features).toContain("host-transfer-v1");
     const identity = bridge.transferIdentity;
-    expect(identity?.code).toBe(code);
+    expect(identity).toMatchObject({ code, secret, signed: false });
     expect(verifiedRejoinKey(host.hellos[1]!)).toBe(rejoinPublicKey(identity!.identity));
     host.sendToLatest(cancelled);
     await waitFor(() => expect(transfers).toEqual([cancelled]));

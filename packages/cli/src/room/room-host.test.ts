@@ -873,6 +873,13 @@ describe("RoomHost over the relay", () => {
     expect(() => room.requireShown({ ...own, digest: decisionDigest(request) })).not.toThrow();
     expect(() => room.requireShown({ type: "input.resolve", requestId: "q1", digest: decisionDigest(question) })).not.toThrow();
     expect(() => room.requireShown(own)).not.toThrow();
+    // Except to allow what nobody can plainly see, which has to say so.
+    room.publishAgentEvent({ ...request, requestId: 9, details: { command: "npm test\u202e" } });
+    const unseen = { type: "approval.resolve" as const, requestId: 9, decision: "accept" as const };
+    expect(() => room.requireShown(unseen)).toThrow(/add --partial/);
+    expect(() => room.requireShown({ ...unseen, decision: "decline" })).not.toThrow();
+    expect(() => room.requireShown({ ...unseen, acknowledgeTruncated: true })).not.toThrow();
+    expect(() => room.requireShown({ ...own, decision: "accept" })).not.toThrow();
     grace.send({ type: "approval.resolve", requestId: 7, decision: "accept", digest: decisionDigest(request) });
     grace.send({ type: "input.resolve", requestId: "q1", answers: { color: "blue" }, digest: decisionDigest(question) });
     await vi.waitFor(() => expect(calls.inputs).toEqual([{ requestId: "q1", answers: { color: "blue" } }]));
@@ -1218,7 +1225,7 @@ describe("RoomHost over the relay", () => {
     const linShown = (await lin.next("agent.event", (message) => message.event.type === "approval.requested")).event as ReturnType<typeof write>;
     expect(shown).toMatchObject({ requestId: 1, truncated: true });
     expect(decisionDigest(linShown)).toBe(decisionDigest(shown));
-    expect(hostDigest(1)).toEqual({ digest: decisionDigest(shown), truncated: true });
+    expect(hostDigest(1)).toEqual({ digest: decisionDigest(shown), cautions: true, truncated: true });
 
     // Through the reviewer invite's channel and through a granted role alike: no accept without the acknowledgement.
     for (const [client, requestId] of [[grace, 1], [lin, 1]] as const) {

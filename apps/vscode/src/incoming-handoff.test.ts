@@ -17,7 +17,7 @@ const offer = (overrides: Partial<TransferOffer> = {}): TransferOffer => ({
   ...overrides,
 });
 const identity = newRejoinIdentity();
-const connection = { code: "ABCDE-FGHJK", name: "Grace", identity, relay: "wss://relay.example", signed: false };
+const connection = { code: "ABCDE-FGHJK", secret: "s".repeat(43), name: "Grace", identity, relay: "wss://relay.example", signed: false };
 
 /** A `multicode receive-handoff` child: what the window writes to it, and a way to answer as it would. */
 function fakeChild() {
@@ -40,13 +40,14 @@ function fakeChild() {
   };
 }
 
-function incoming(options: { send?: (message: RoomClientMessage) => boolean; spawn?: (checkout: string, args: readonly string[]) => ReceiveProcess; now?: () => number } = {}) {
+function incoming(options: { signed?: boolean; send?: (message: RoomClientMessage) => boolean; spawn?: (checkout: string, args: readonly string[]) => ReceiveProcess; now?: () => number } = {}) {
   const sent: RoomClientMessage[] = [];
   const events: Array<[string, unknown]> = [];
   const spawned: string[] = [];
   const child = fakeChild();
   const handoff = new IncomingHandoff({
     send: options.send ?? ((message) => { sent.push(message); return true; }),
+    signed: () => options.signed ?? true,
     spawn: options.spawn ?? ((checkout) => { spawned.push(checkout); return child.child; }),
     log: (text) => events.push(["log", text]),
     onOffer: (value) => events.push(["offer", value.transferId]),
@@ -115,7 +116,7 @@ describe("IncomingHandoff", () => {
     expect(spawned).toEqual(["/work/app"]);
     expect(handoff.receiving).toBe(true);
     await flush();
-    expect(child.written).toEqual([{ kind: "start", code: "ABCDE-FGHJK", name: "Grace", identity: identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), relay: "wss://relay.example", offer: offer() }]);
+    expect(child.written).toEqual([{ kind: "start", code: "ABCDE-FGHJK", secret: "s".repeat(43), name: "Grace", identity: identity.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url"), relay: "wss://relay.example", offer: offer() }]);
 
     const answer: RoomClientMessage = { type: "room.transfer.answer", transferId: "t".repeat(22), accept: true, targetDh: "k".repeat(43), proof: "p".repeat(86) };
     child.say({ kind: "send", message: answer });
@@ -178,6 +179,14 @@ describe("IncomingHandoff", () => {
     await flush();
     expect(crashed.sent.at(-1)).toEqual({ type: "room.transfer.failed", transferId: "t".repeat(22), reason: "The new host's MultiCode stopped partway" });
     expect(crashed.events.at(-1)).toEqual(["end", expect.objectContaining({ outcome: "failed" })]);
+  });
+
+  it("marks an offer that nothing proves the host made", () => {
+    for (const signed of [true, false]) {
+      const { handoff } = incoming({ signed });
+      handoff.receive({ type: "room.transfer.offer", offer: offer({ unproven: true }) });
+      expect(handoff.offer?.unproven).toBe(signed ? undefined : true);
+    }
   });
 
   it("asks for a CLI that can prove itself as the host when the room's invites name its host's key", () => {

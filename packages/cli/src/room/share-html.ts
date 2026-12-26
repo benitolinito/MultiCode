@@ -16,6 +16,8 @@ export function renderShareHtml(document: ShareDocument, options: { timeZone?: s
   const time = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", ...(options.timeZone ? { timeZone: options.timeZone } : {}) });
   const day = new Intl.DateTimeFormat("en", { dateStyle: "long", ...(options.timeZone ? { timeZone: options.timeZone } : {}) });
   const markdown = new MarkdownIt({ html: false, linkify: true, typographer: false }).disable("image");
+  // Only links to the web and to a mail address. In a file opened from disk, any other address is one on this computer or its network.
+  markdown.validateLink = (url) => /^(?:https?:\/\/|mailto:)/i.test(url.trim());
   // Links leave without telling the site where they came from.
   const renderLink = markdown.renderer.rules.link_open ?? ((tokens, index, settings, _env, self) => self.renderToken(tokens, index, settings));
   markdown.renderer.rules.link_open = (tokens, index, settings, env, self) => {

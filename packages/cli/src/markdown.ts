@@ -13,6 +13,10 @@ interface Block { kind: "text" | "code" | "table" | "list" | "quote"; lines: str
 const parser = new MarkdownIt({ html: false, linkify: true, typographer: false });
 /** For a plan someone approves: a link reference stays the text it was written as, instead of leaving no trace. */
 const planParser = new MarkdownIt({ html: false, linkify: true, typographer: false }).disable("reference");
+/** The longest plan drawn as Markdown, in characters; a longer one is shown as it was written. */
+const maxPlanMarkdown = 60_000;
+/** The widest a table is drawn, and the longest column name a row's list repeats: a cell's length and the number of rows must not multiply. */
+const maxTableWidth = 500, maxRepeatedHeader = 60;
 const railed = (line: string): string => `${chalk.dim("│")} ${line}`;
 
 /**
@@ -30,15 +34,19 @@ export function renderTerminalMarkdown(source: string, columns = Number.POSITIVE
  * first header and repeats the others).
  */
 export function renderPlanMarkdown(plan: string, columns = Number.POSITIVE_INFINITY): string {
+  if (plan.length > maxPlanMarkdown) return safe(plan);
   const tokens = planParser.parse(plan, {});
   const render = (at: Cursor, width: number): string => join(renderBlocks(tokens, at, width), () => true).join("\n").trimEnd();
   const at: Cursor = { index: 0, fences: true }, rendered = render(at, columns);
-  // The words are compared as they are without `columns`, where a table's cells are each whole and in their order.
-  return !at.listed && showsEveryWord(plan, stripAnsi(render({ index: 0, fences: true }, Number.POSITIVE_INFINITY))) ? rendered : safe(plan);
+  return !at.listed && showsEveryWord(plan, stripAnsi(render({ index: 0, fences: true, words: true }, columns))) ? rendered : safe(plan);
 }
 
-/** Where the rendering is in the tokens; `fences`: a code block shows what its fence says after the marks. `listed`: a table was too narrow, and is a list. */
-interface Cursor { index: number; fences?: true; listed?: true }
+/**
+ * Where the rendering is in the tokens. For a plan, `fences`: a code block shows what its fence says after the marks, and
+ * `words`: only the words count, so a table's cells are each whole and in their order, not laid out. `listed`: a table was
+ * too narrow, and is a list.
+ */
+interface Cursor { index: number; fences?: true; words?: true; listed?: true }
 
 /** The blocks from `at.index` to the end of the container they are in; leaves `at.index` after its closing token. */
 function renderBlocks(tokens: Token[], at: Cursor, columns: number): Block[] {
@@ -105,15 +113,19 @@ function renderTable(tokens: Token[], at: Cursor, columns: number): string[] {
   }
   at.index += 1;
   const [header = [], ...body] = rows;
+  if (at.words) return rows.map((row) => header.map((_, column) => row[column] ?? "").join(" "));
   const widest = (measure: (cell: string) => number) => header.map((_, column) => Math.max(1, ...rows.map((row) => measure(row[column] ?? ""))));
   const natural = widest(stringWidth);
   const words = widest((cell) => Math.max(...stripAnsi(cell).split(" ").map((word) => stringWidth(word))));
   const sum = (widths: number[]) => widths.reduce((total, width) => total + width, 0);
-  const room = columns - 3 * (header.length - 1);
+  const room = Math.min(columns, maxTableWidth) - 3 * (header.length - 1);
   // Too narrow for whole words side by side: each row as a list of its own.
   if (sum(words) > room) {
     at.listed = true;
-    return body.flatMap(([first = "", ...rest]) => [`${chalk.cyan("•")} ${first}`, ...rest.flatMap((cell, index) => (cell ? [`  ${header[index + 1] || "–"}: ${cell}`] : []))]);
+    // The plan is shown as it was written instead.
+    if (at.fences) return [];
+    const names = header.map((name) => name && stringWidth(name) > maxRepeatedHeader ? `${Array.from(stripAnsi(name)).slice(0, maxRepeatedHeader).join("")}…` : name);
+    return body.flatMap(([first = "", ...rest]) => [`${chalk.cyan("•")} ${first}`, ...rest.flatMap((cell, index) => (cell ? [`  ${names[index + 1] || "–"}: ${cell}`] : []))]);
   }
   // The widest columns give way first, none below its longest word.
   const limited = (cap: number) => words.map((width, column) => Math.max(width, Math.min(natural[column] ?? 0, cap)));

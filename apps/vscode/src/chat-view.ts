@@ -152,7 +152,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
     if (event.conversation?.turnIds.includes(pending.turnId)) { this.pendingRefill = undefined; this.fillComposer(pending.text); }
     else if (event.turnId === pending.turnId && event.conversationKept !== undefined) this.pendingRefill = undefined;
   }
-  usageReport(): UsageReport { return this.model.usageReport(); }
+  usageReport(report?: UsageReport): UsageReport { return this.model.usageReport(report); }
   handoffCandidates(): ReturnType<ChatModel["handoffCandidates"]> { return this.model.handoffCandidates(); }
 
   /** True while the MultiCode sidebar is on screen. */

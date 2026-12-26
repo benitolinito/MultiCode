@@ -246,7 +246,12 @@ export class HostedRoom implements HostEngine {
       holdDispatch: true,
       ...(saved ? { restore: saved.room } : {}),
       // Through the field, not this closure's saver: whatever saver the room has when it changes saves it.
-      onChange: (message) => { this.saver?.saveSoon(message); this.tellNewcomers(); },
+      onChange: (message) => {
+        this.saver?.saveSoon(message);
+        this.tellNewcomers();
+        // Once this change is out, so what the room is told about it comes after.
+        if (!message || message.type.startsWith("participant.")) queueMicrotask(() => grants.rolesChanged());
+      },
       onPrompt: async (prompt, images) => {
         await this.publishUnlessPaused();
         const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withArrivalNote(this.withWorkspaceNote(composed)));

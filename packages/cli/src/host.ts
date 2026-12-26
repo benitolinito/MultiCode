@@ -6,7 +6,7 @@ import { foldersLeftOut } from "@multicode/protocol/search-path";
 import { HostControlClient, sanitizeSessionId } from "@multicode/session-core";
 import { closeDirectHostedWorkspace, gitProcessesExited, listForMessage, runningGitProcesses } from "@multicode/workspace";
 import { type AgentLaunchOptions, adapterFor, agentProvider, chooseHostAgent, preflightAgentAuthentication, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
-import { err, out, partialRefusal, printAgentEvent } from "./output.js";
+import { err, out, printAgentEvent } from "./output.js";
 import { type HostRoomOptions, ignoreBrokenPipes, installStopHandlers, prepareHostedWorkspace, prepareRoom, promptInput } from "./room-common.js";
 import { hostReporter } from "./room/host-reporter.js";
 import { HostedRoom, startAgent, type HostedRoomOptions } from "./room/hosted-room.js";
@@ -160,10 +160,8 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
       const slash = parseSlashCommand(text);
       if ("prompt" in slash) { room.room.submitHostPrompt(slash.prompt, {}, images); return; }
       if ("error" in slash) { reportError(slash.error); return; }
-      const refusal = slash.command.type === "approval.resolve" && slash.command.decision === "accept" && !slash.partial ? partialRefusal(slash.command.requestId) : undefined;
-      if (refusal) { console.error(err.warning(refusal)); return; }
       if (slash.command.type === "pr") console.error(err.info("◆", "Opening a pull request…"));
-      void room.execute(slash.command).then((result) => { for (const line of renderForTerminal(slash.command, result, slash.view)) console.error(line); }).catch(reportError);
+      void room.execute(slash.command).then((result) => { for (const line of renderForTerminal(slash.command, result, slash.view, room.room.participants())) console.error(line); }).catch(reportError);
     });
     // Ctrl+C ends the room and returns; SIGTERM or SIGHUP pauses it, then exits.
     cleanupSignals = installStopHandlers(async () => {

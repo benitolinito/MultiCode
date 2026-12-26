@@ -60,6 +60,8 @@ describe("readTransferOffer", () => {
     expect(agent({ sandboxed: "yes" })).toMatch(/malformed/);
     expect(agent({ sandboxDomains: ["a b"] })).toMatch(/domains/);
     expect(refused({ limits: { prompts: -1, spendUsd: null } })).toMatch(/limits/);
+    // The room would take it for no cap.
+    expect(refused({ limits: { prompts: null, spendUsd: 0.006 } })).toMatch(/limits/);
     expect(refused({ workspace: { ...offer().workspace, baseCommit: "--upload-pack=x" } })).toMatch(/malformed/);
     expect(refused({ expiresAt: Infinity })).toMatch(/malformed/);
     expect(readTransferOffer({ transferId: "bad id", from: { name: "Ada" } })).toEqual({ ok: false, from: "Ada", reason: "the offer is malformed" });
@@ -71,15 +73,37 @@ describe("handoffOfferText", () => {
   it("says how the agent runs before anything the host wrote but their name", () => {
     expect(handoffOfferText(offer(), "terminal")).toEqual([
       "Ada offers to hand you this room. You'd host it from this checkout, and its Claude agent would run on your account and bill to you, starting with any prompts already waiting.",
-      "The agent runs in ask mode, inside Claude's sandbox, whose commands may reach registry.npmjs.org. It gets the full conversation.",
+      "The agent runs in ask mode, inside Claude's sandbox, whose commands may reach the domain below. It gets the full conversation.",
       "Limits: 20 prompts a person, no spending cap.",
       "Nobody else keeps the reviewer role: you choose who may approve what the agent does on your machine.",
+      "Allowed domains: registry.npmjs.org",
       "Model: claude-opus-4-1[1m]",
       "3 changed files arrive as uncommitted changes on a new branch from aaaaaaaaaaaa (2.0 MiB).",
       "Kept as they are here (settings, hooks and CI never come from another machine): .vscode/settings.json",
       "Staying on Ada's machine: .env",
       "/accept-handoff to take it, /decline-handoff to say no.",
     ]);
+  });
+
+  it("shows the limits before long lists, and cuts the lists", () => {
+    const domains = Array.from({ length: 100 }, (_, index) => `${"d".repeat(200)}${index}.example`);
+    const paths = Array.from({ length: 50 }, () => "p".repeat(200));
+    const lines = handoffOfferText(offer({ agent: { provider: "claude", sandboxed: true, sandboxDomains: domains }, workspace: { ...offer().workspace, held: paths, withheld: paths } }), "terminal");
+    const listed = lines.findIndex((line) => line.startsWith("Allowed domains:"));
+    expect(lines.findIndex((line) => line.startsWith("Limits:"))).toBeLessThan(listed);
+    expect(lines[1]).toContain("may reach the 100 domains below");
+    expect(lines[listed]).toMatch(/… \(100\)$/);
+    for (const line of lines) expect(line.length).toBeLessThan(500);
+    const few = Array.from({ length: 10 }, (_, index) => `d${index}.example`);
+    expect(handoffOfferText(offer({ agent: { provider: "claude", sandboxed: true, sandboxDomains: few } }), "window")).toContain(`Allowed domains: ${few.join(", ")}`);
+  });
+
+  it("says when nothing proves that the host made the offer", () => {
+    const result = readTransferOffer(offer(), false);
+    if (!result.ok) throw new Error(result.reason);
+    expect(handoffOfferText(result.offer, "window")[1]).toMatch(/^This room is from an older MultiCode, so nothing proves that Ada made this offer/);
+    // Only this client can say so, or not.
+    expect(read({ ...offer(), unproven: true })).toEqual(offer());
   });
 
   it("says what an older host leaves out", () => {

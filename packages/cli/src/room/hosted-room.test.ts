@@ -7,7 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
-import { clientFeature, closeCode, decodeTransferPackage, delegatedHostIdentity, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent, type TransferOffer } from "@multicode/protocol";
+import { clientFeature, closeCode, decisionDigest, decodeTransferPackage, delegatedHostIdentity, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent, type TransferOffer } from "@multicode/protocol";
 import { CodexAppServerAdapter, type CodexSpawn, createAgentAdapter, readProjectCommands } from "@multicode/agent-adapters";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
@@ -233,6 +233,32 @@ describe("HostedRoom", () => {
     await expect(control.request({ type: "share.export", path: chosen, anonymize: true })).resolves.toMatchObject({ path: chosen, entries: 2 });
     expect(await readFile(chosen, "utf8")).not.toMatch(/\bAda\b/i);
     await expect(control.request({ type: "share.export", path: "relative.html" })).rejects.toThrow(/absolute/);
+  });
+
+  it("drops what a reviewer allowed for the session as soon as the host takes the role away", async () => {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const messages: RoomServerMessage[] = [];
+    const grace = new RoomClient({ invite: parseInvite(readies[0]?.token as string, relayUrl), hello: { name: "Grace", rejoin: newRejoinIdentity(), history: {} }, onMessage: (message) => { messages.push(message); } });
+    clients.push(grace);
+    grace.start();
+    await vi.waitFor(() => expect(room.room.participants()).toHaveLength(1), { timeout: 5_000 });
+    const participantId = room.room.participants()[0]!.id;
+    room.room.setParticipantCapabilities(participantId, ["viewer", "prompter", "reviewer"]);
+    const asked = (requestId: number) => messages.flatMap((message) => message.type === "agent.event" && message.event.type === "approval.requested" && message.event.requestId === requestId ? [message.event] : [])[0];
+    const ask = (requestId: number) => agent.emit({ type: "approval.requested", requestId, approvalKind: "item/commandExecution/requestApproval", details: { kind: "command" }, request: { kind: "command", title: "Allow Codex to run a command?", command: "ls", cwd: repo } });
+    ask(1);
+    await vi.waitFor(() => expect(asked(1)).toBeDefined(), { timeout: 5_000 });
+    grace.send({ type: "approval.resolve", requestId: 1, decision: "accept", scope: "session", digest: decisionDigest(asked(1)!) });
+    await vi.waitFor(() => expect(room.status().sessionGrants).toHaveLength(1), { timeout: 5_000 });
+    room.room.setParticipantCapabilities(participantId, ["viewer", "prompter"]);
+    await vi.waitFor(() => expect(JSON.stringify(messages)).toContain("Grace is no longer a reviewer"), { timeout: 5_000 });
+    room.room.setParticipantCapabilities(participantId, ["viewer", "prompter", "reviewer"]);
+    expect(room.status().sessionGrants).toEqual([]);
+    ask(2);
+    await vi.waitFor(() => expect(asked(2)).toBeDefined(), { timeout: 5_000 });
   });
 
   it("(a) holds a prompt sent over IPC during start until the agent has started", async () => {

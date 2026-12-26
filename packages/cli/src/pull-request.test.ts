@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveExecutable } from "./agent.js";
 import type { PromptRecord } from "./room/room-host.js";
-import { coAuthors, compareUrl, openPullRequest, previewPullRequest, pullRequestBody, pullRequestTitle, slugify } from "./pull-request.js";
+import { coAuthors, compareUrl, openPullRequest, previewPullRequest, pullRequestBody, pullRequestTitle, slugify, withoutReferences } from "./pull-request.js";
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await run("git", args, { cwd })).stdout.trim();
@@ -92,6 +92,10 @@ describe("pull requests from a room", () => {
     // The host's own title is theirs to write.
     expect(pullRequestTitle([prompt], "Fixes #12")).toBe("Fixes #12");
     expect(slugify(pullRequestTitle([prompt]))).toMatch(/^fixes-12-acme-app-3-and-gh-4/);
+    // Nor does a character right before a link keep it whole.
+    for (const before of ["_", "1", "x"]) {
+      expect(withoutReferences(`${before}https://github.com/acme/app/issues/5 ${before}www.github.com/acme/app/pull/6`)).toBe(`${before}https:/\u200b/github.com/acme/app/issues/5 ${before}www.\u200bgithub.com/acme/app/pull/6`);
+    }
   });
 
   it("names and credits whoever changed someone else's prompt", () => {

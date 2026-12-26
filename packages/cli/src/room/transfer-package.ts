@@ -14,7 +14,7 @@
 import { readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { exportClaudeTranscript, installClaudeTranscript, parseSandboxDomains, type ClaudeTranscript, type ClaudeTranscriptInstall } from "@multicode/agent-adapters";
-import { canonicalRoomCode, decodeTransferPackage, delegatedHostIdentity, encodeTransferPackage, hostDelegationsSchema, promptAuthorText, type RejoinIdentity, type TranscriptEntry, type TransferOffer } from "@multicode/protocol";
+import { canonicalRoomCode, decodeTransferPackage, delegatedHostIdentity, encodeTransferPackage, hostDelegationsSchema, invitedHostKey, promptAuthorText, type RejoinIdentity, type TranscriptEntry, type TransferOffer } from "@multicode/protocol";
 import { adoptDirectHostedWorkspace, inspectAdoptableCheckout, receiveHandoffBundle } from "@multicode/workspace";
 import { z } from "zod";
 import type { RoomHostSnapshot } from "./room-host.js";
@@ -183,13 +183,16 @@ export function installedAgent(offer: TransferOffer["agent"]): Omit<SavedRoom["a
   };
 }
 
+/** A participant ID as a room makes them (a UUID), and never the host's own. */
+const participantId = /^(?!host$|previous-host$)[A-Za-z0-9_-]{1,64}$/;
+
 /** The room's state as it moves to another host: people keep their prompting role, and nobody is a reviewer or host there. */
 export function stateToHandOver(state: RoomHostSnapshot, limits: TransferOffer["limits"]): RoomHostSnapshot {
   // "host" is whoever hosts: a prompt the old host queued or changed is one more participant's now, not the new host's own.
   const past = <T extends { participantId: string }>(entry: T): T => entry.participantId === "host" ? { ...entry, participantId: "previous-host" } : entry;
   return {
     ...state,
-    returning: state.returning.filter(([, remembered]) => remembered.id !== "host").map(([key, { id, capabilities, byHost }]) => [key, { id, capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host"), ...(byHost ? { byHost } : {}) }]),
+    returning: state.returning.filter(([, remembered]) => participantId.test(remembered.id)).map(([key, { id, capabilities, byHost }]) => [key, { id, capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host"), ...(byHost ? { byHost } : {}) }]),
     queue: state.queue.map((prompt) => ({ ...past(prompt), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map(past) } : {}) })),
     promptRecords: state.promptRecords.map(({ byHost: _oldHost, ...record }) => record),
     // What the old host used stays under their name alone: a room may have had several, and an ID can stand for one of them.
@@ -224,6 +227,10 @@ export class HandoffTarget {
   constructor(private readonly options: {
     /** The room's code, from the invite this client joined with. */
     code: string;
+    /** The room's secret, from the same invite; an older VS Code extension with this CLI doesn't say. */
+    secret?: string;
+    /** The invite names the room's host key, so the room must come with the old host's signature for this machine's. */
+    signed?: boolean;
     /** The key pair the host admitted this client under, which becomes its key as the room's host. */
     identity: RejoinIdentity;
     cwd: string;
@@ -293,7 +300,10 @@ export class HandoffTarget {
     const roomId = this.roomId;
     if (canonicalRoomCode(header.room.code)?.replace("-", "") !== roomId) throw new Error("The room's state is for another room");
     const relay = this.relayFor(header.room.relay.url);
+    // Another secret would leave out the people who hold this room's invites, and could drop its host key.
+    if (this.options.secret !== undefined && header.room.secret !== this.options.secret) throw new Error("The room's state doesn't fit the invite you joined with");
     // Without the old host's signature for this machine's key, the people in the room would refuse it as their host.
+    if (!header.room.hostDelegations && (this.options.signed || invitedHostKey(header.room.secret))) throw new Error("The room came without its old host's signature for this machine, so the people in it would refuse it as their host");
     const hostIdentity = header.room.hostDelegations ? delegatedHostIdentity(header.room.code, header.room.secret, header.room.hostDelegations, this.options.identity) : undefined;
     // The person accepted the agent the offer described; one that runs differently is refused, not adopted.
     const mismatch = agentMismatch(offer.agent, header.agent);

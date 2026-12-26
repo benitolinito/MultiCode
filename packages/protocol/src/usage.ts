@@ -1,4 +1,5 @@
 import type { ParticipantUsage } from "./index.js";
+import { participantLabel, type People } from "./names.js";
 
 /** What a host's `usage` and `limit` commands reply, and what `room.usage` carries. */
 export interface UsageReport {
@@ -31,6 +32,30 @@ export function formatCost(costUsd: number): string {
 export function describeUsage(entry: Pick<ParticipantUsage, "prompts" | "tokens" | "costUsd" | "participants">, promptLimit?: number | null): string {
   const prompts = promptLimit && (entry.participants?.length ?? 0) <= 1 ? `${entry.prompts}/${promptLimit} prompts` : promptCount(entry.prompts);
   return [prompts, entry.tokens ? `${formatTokens(entry.tokens)} tokens` : undefined, entry.costUsd !== undefined ? formatCost(entry.costUsd) : undefined].filter(Boolean).join(" · ");
+}
+
+/**
+ * `usage` with one entry per person instead of per name, each named as `participantLabel` does, among the people here and
+ * everyone else who used the agent: anyone can take anyone's name. The host and the window they host from are one person,
+ * and what was used before the room kept ids stays by name, marked as earlier.
+ */
+export function usageByPerson(usage: readonly ParticipantUsage[], { participants = [], selfId }: Partial<People> = {}): ParticipantUsage[] {
+  const hosts = new Set(["host", ...participants.filter((person) => person.host || person.hostWindow).map((person) => person.id)]);
+  const rows = usage.flatMap((entry): Array<{ id?: string; entry: ParticipantUsage }> => {
+    const people = entry.participants ?? [];
+    if (!people.length) return [{ entry }];
+    const byHost = people.filter((person) => hosts.has(person.id));
+    const own = [...(byHost.length ? [byHost] : []), ...people.filter((person) => !hosts.has(person.id)).map((person) => [person])]
+      .map((used) => ({ id: used[0]!.id, entry: { name: entry.name, ...usageTotals(used), participants: used } }));
+    const known = usageTotals(people), cost = (entry.costUsd ?? 0) - (known.costUsd ?? 0);
+    const rest = { ...entry, name: `${entry.name} (earlier)`, prompts: entry.prompts - known.prompts, tokens: entry.tokens - known.tokens };
+    if (rest.prompts <= 0 && rest.tokens <= 0) return own;
+    if (cost > 0) rest.costUsd = cost; else delete rest.costUsd;
+    return [...own, { entry: rest }];
+  });
+  const everyone = [...participants];
+  for (const { id, entry } of rows) if (id !== undefined && !everyone.some((person) => person.id === id)) everyone.push({ id, name: entry.name, host: id === "host" });
+  return rows.map(({ id, entry }) => id === undefined ? entry : { ...entry, name: participantLabel({ participants: everyone, selfId }, { id, name: entry.name }) });
 }
 
 export function usageTotals(usage: ReadonlyArray<Omit<ParticipantUsage, "name"> & { name?: string }>): { prompts: number; tokens: number; costUsd?: number } {

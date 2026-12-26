@@ -111,10 +111,10 @@ program
 
 program
   .command("receive-handoff", { hidden: true })
-  // Says nothing to this CLI, which always can; one that can't refuses the flag, and so ends before anything is answered.
+  // A CLI that can't refuses the flag, and so ends before anything is answered.
   .option("--host-identity", "the room's host proves itself to the people in it, so this CLI must too")
   .description("Take over a room offered to a client that holds the room connection itself (the VS Code extension), in the current checkout; JSON lines on stdin and stdout")
-  .action(() => receiveHandoff({ input: process.stdin, output: (line) => process.stdout.write(`${JSON.stringify(line)}\n`), cwd: process.cwd() }));
+  .action((options: { hostIdentity?: boolean }) => receiveHandoff({ input: process.stdin, output: (line) => process.stdout.write(`${JSON.stringify(line)}\n`), cwd: process.cwd(), signed: options.hostIdentity === true }));
 
 program
   .command("cleanup")
@@ -149,9 +149,9 @@ program.command("status").description("Show a live room's daemon status").argume
 program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await control(options).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
 program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, plan, or (Codex) sandboxed", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await control(options).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
 program.command("usage").description("Show what each person's prompts have used in a live room").option("--session <room-id>").option("--json", "print JSON").action(async (options: { session?: string; json?: boolean }) => {
-  const report = await control(options).request({ type: "usage" });
+  const client = control(options), report = await client.request({ type: "usage" });
   if (options.json) { console.log(JSON.stringify(report)); return; }
-  for (const line of usageLines(report)) console.log(line);
+  for (const line of usageLines(report, (await client.request({ type: "status" })).participants)) console.log(line);
 });
 program.command("limit").description("Limit how many prompts each participant may run (the host and reviewers are exempt)").argument("<count>", "a whole number, or off").option("--session <room-id>").action(async (count: string, options: { session?: string }) => {
   const report = await control(options).request({ type: "limit", limit: count });
@@ -217,11 +217,11 @@ program.command("interrupt").description("Interrupt the active agent turn").opti
 program.command("undo").description("Undo the agent's most recent turn, restoring the files it changed").option("--turn <turn-id>", "Turn to undo (defaults to the most recent)").option("--session <room-id>").action(async (options: { turn?: string; session?: string }) => workspaceAction(options, { action: "undo-turn", ...(options.turn ? { turnId: options.turn } : {}) }));
 program.command("revert").description("Discard all uncommitted changes to one file in the room workspace").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => workspaceAction(options, { action: "revert-file", path: file }));
 program.command("accept").description("Accept one changed file by staging it in the host's Git index").argument("<path>", "Repository-relative file path").option("--session <room-id>").action(async (file: string, options: { session?: string }) => workspaceAction(options, { action: "accept-file", path: file }));
-program.command("approve").description("Resolve a pending agent approval on the host").argument("<request-id>").argument("<decision>", "accept, accept-session (allow this exact command for the session), decline, or cancel").option("--session <room-id>").action(async (requestId: string, decision: string, options: { session?: string }) => {
+program.command("approve").description("Resolve a pending agent approval on the host").argument("<request-id>").argument("<decision>", "accept, accept-session (allow this exact command for the session), decline, or cancel").option("--partial", "allow a request even though part of it can't be shown, or it holds hidden characters").option("--session <room-id>").action(async (requestId: string, decision: string, options: { partial?: true; session?: string }) => {
   const session = decision === "accept-session";
   const resolved = session ? "accept" : decision;
   if (!isApprovalDecision(resolved)) throw new Error("Approval decision must be accept, accept-session, decline, or cancel");
-  await control(options).request({ type: "approval.resolve", requestId: parseApprovalRequestId(requestId), decision: resolved, ...(session ? { scope: "session" as const } : {}) });
+  await control(options).request({ type: "approval.resolve", requestId: parseApprovalRequestId(requestId), decision: resolved, ...(session ? { scope: "session" as const } : {}), ...(options.partial && resolved === "accept" ? { acknowledgeTruncated: true as const } : {}) });
   console.log(out.success(`${out.label("Approval resolved")} ${out.muted(`request ${requestId}: ${decision}`)}`));
 });
 program.command("revoke-grants").description("Drop every command allowed for the session").option("--session <room-id>").action(async (options: { session?: string }) => {

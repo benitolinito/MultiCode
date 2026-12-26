@@ -6,6 +6,7 @@ import stringWidth from "string-width";
 import { describe, expect, it, vi } from "vitest";
 import { decisionDigest, type AgentLogin, type RoomAlert } from "@multicode/protocol";
 import { shownRequest } from "../host-commands.js";
+import { maxTranscriptItems } from "../session-model.js";
 import type { UiEvent } from "../ui-events.js";
 import { InteractiveCli } from "./app.js";
 import { lineReader } from "./session-process.js";
@@ -51,6 +52,8 @@ function launch(login: AgentLogin, consented = false, extra: Partial<React.Compo
   const alerts: RoomAlert[] = [];
   const clock = fakeClock();
   const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert), now: clock.now, ...extra }));
+  // Tall enough for whole requests, whatever terminal runs the tests.
+  resize(instance, 100, 60);
   return { child, spawnSession, acceptPlan, alerts, instance, clock };
 }
 
@@ -660,6 +663,36 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("counts what a short terminal has no room for as not seen", async () => {
+    const { child, instance, lines, clock } = await startHost();
+    resize(instance, 100, 24);
+    const command = Array.from({ length: 16 }, (_, index) => `echo ${index + 1}`).join("\n");
+    const ask = (requestId: number, request: object) => child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId, approvalKind: "item/commandExecution/requestApproval", details: {}, request: { kind: "command", title: "Run?", cwd: "/w", ...request } } } });
+    ask(1, { command: "npm test", reason: "To check the change." });
+    await waitFor(() => expect(instance.lastFrame()).toContain("npm test"));
+    expect(instance.lastFrame()).not.toContain("without seeing all");
+    clock.advance();
+    instance.stdin.write("1");
+    await waitFor(() => expect(lines).toEqual(["/approve 1 accept"]));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept" } } });
+
+    ask(2, { command, reason: "Harmless.\n".repeat(40) });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Allow without seeing all"));
+    // All of the box is on screen, from its top border to the status line.
+    const drawn = (instance.lastFrame() ?? "").split("\n"), top = drawn.map((row) => row.includes("╭")).lastIndexOf(true);
+    expect(drawn.length - top).toBeLessThan(24);
+    expect(drawn.slice(top).join("\n")).toMatch(/Run this command\?[^]*│ {3}echo 1\s/);
+    clock.advance();
+    instance.stdin.write("1");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Press enter again"));
+    expect(lines).toEqual(["/approve 1 accept"]);
+    clock.advance();
+    instance.stdin.write("v");
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("without seeing all"));
+    expect(instance.frames.join("")).toContain("echo 16");
+    instance.cleanup();
+  });
+
   it("shows a typed request's files, and asks twice when some of a file is hidden", async () => {
     const { child, instance, lines, clock } = await startHost();
     const content = Array.from({ length: 20 }, (_, index) => `row ${index + 1}`).join("\n");
@@ -816,6 +849,21 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("prints each line once after the oldest ones are dropped", async () => {
+    const { child, instance } = await startHost();
+    const say = (from: number, to: number) => { for (let index = from; index < to; index += 1) child.emitUi({ kind: "room", message: { type: "room.error", message: `line-${index}.` } }); };
+    say(0, maxTranscriptItems);
+    await waitFor(() => expect(instance.lastFrame()).toContain(`line-${maxTranscriptItems - 1}.`));
+    // One at a time, so that some come while the oldest are being dropped.
+    for (let index = 0; index < 40; index += 1) {
+      say(maxTranscriptItems + index, maxTranscriptItems + index + 1);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await waitFor(() => expect(instance.lastFrame()).toContain(`line-${maxTranscriptItems + 39}.`));
+    expect([...(instance.lastFrame() ?? "").matchAll(/line-(\d+)\./g)].map((match) => Number(match[1]))).toEqual(Array.from({ length: maxTranscriptItems + 40 }, (_, index) => index));
+    instance.cleanup();
+  });
+
   it("rings for an approval and shows what the room has used", async () => {
     const { child, instance, alerts, lines, clock } = await startHost();
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 9, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm test" } } } } });
@@ -836,6 +884,14 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("Open a draft pull request"));
     instance.stdin.write("\r");
     await waitFor(() => expect(lines).toContain("/pr"));
+
+    // Someone else took the host's name: their use is on a line of its own.
+    child.emitUi({ kind: "room", message: { type: "room.usage", usage: [{ name: "Ben", prompts: 5, tokens: 10_000, participants: [{ id: "host", prompts: 1, tokens: 2_000 }, { id: "aaaaaaaa-1", prompts: 4, tokens: 8_000 }] }], promptLimit: 7 } });
+    instance.stdin.write("/usage");
+    await waitFor(() => expect(instance.lastFrame()).toContain("/usage"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/Ben {2,}1\/7 prompts · 2k tokens/));
+    expect(instance.lastFrame()).toMatch(/Ben \(aaaaaaaa\) +4\/7 prompts · 8k tokens/);
     instance.cleanup();
   });
 
