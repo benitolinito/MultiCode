@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
-import { agentModesOf, canRun, decisionKey, extractInvite, hostFeature, joinInviteEnv, maxPlanFeedbackChars, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
+import { agentModesOf, canRun, decisionKey, extractInvite, hostFeature, joinInviteEnv, maxPlanFeedbackChars, maxPromptImages, usageByPerson, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
-import { append, approvalModeLabel, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, policyNotice, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
+import { append, approvalModeLabel, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, policyNotice, rewindChoices, rewindRefusal, trimTranscript, undoRequest, type SessionState, type SlashCommand, type TranscriptItem } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, ConversationPicker, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindAgents, defaultFindPausedRoom, defaultListConversations, initialChoice, launcherChoices, type AcceptPlan, type CheckLogin, type FindAgents, type FindPausedRoom, type ListConversations, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
@@ -99,6 +99,17 @@ export function InteractiveCli({
   const [launcherNotice, setLauncherNotice] = useState<string | undefined>(undefined);
   const room = useRoomSession({ spawnSession, onAlert, onExit, exit });
   const { session, setSession, send } = room;
+  /** The transcript with each item at the place it always had, by which Static knows what it printed. */
+  const scrollback = useMemo(() => {
+    const items: TranscriptItem[] = [];
+    session.transcript.forEach((item, index) => { items[session.dropped + index] = item; });
+    return items;
+  }, [session.transcript, session.dropped]);
+  // Static has printed all of this render's items by now.
+  useEffect(() => {
+    const printed = session.transcript.at(-1)?.id;
+    if (printed !== undefined && trimTranscript(session, printed) !== session) setSession((current) => trimTranscript(current, printed));
+  }, [session, setSession]);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number | undefined>(undefined);
@@ -390,7 +401,7 @@ export function InteractiveCli({
         local({ kind: "found", query, ...found });
         return;
       }
-      case "/usage": local({ kind: "usage", usage: session.room.usage, promptLimit: session.room.promptLimit, spendLimitUsd: session.room.spendLimitUsd }); return;
+      case "/usage": local({ kind: "usage", usage: usageByPerson(session.room.usage, session.room), promptLimit: session.room.promptLimit, spendLimitUsd: session.room.spendLimitUsd }); return;
       case "/invite": if (session.invite) local({ kind: "invite", ...session.invite, expanded: true }); return;
       case "/quit": quit(); return;
       case "/compact":
@@ -813,10 +824,10 @@ export function InteractiveCli({
   const showComposer = writingChanges || (!decisionOpen && !picker);
   return (
     <>
-      <Static items={session.transcript}>
+      <Static items={scrollback}>
         {(item, index) => (
           <Box key={item.id} paddingX={1} width={width} flexDirection="column">
-            <TranscriptEntry item={item} width={width - 2} afterTool={session.transcript[index - 1]?.kind === "tool"} />
+            <TranscriptEntry item={item} width={width - 2} afterTool={scrollback[index - 1]?.kind === "tool"} />
           </Box>
         )}
       </Static>

@@ -6,6 +6,7 @@ import stringWidth from "string-width";
 import { describe, expect, it, vi } from "vitest";
 import { decisionDigest, type AgentLogin, type RoomAlert } from "@multicode/protocol";
 import { shownRequest } from "../host-commands.js";
+import { maxTranscriptItems } from "../session-model.js";
 import type { UiEvent } from "../ui-events.js";
 import { InteractiveCli } from "./app.js";
 import { lineReader } from "./session-process.js";
@@ -848,6 +849,21 @@ describe("InteractiveCli", () => {
     instance.cleanup();
   });
 
+  it("prints each line once after the oldest ones are dropped", async () => {
+    const { child, instance } = await startHost();
+    const say = (from: number, to: number) => { for (let index = from; index < to; index += 1) child.emitUi({ kind: "room", message: { type: "room.error", message: `line-${index}.` } }); };
+    say(0, maxTranscriptItems);
+    await waitFor(() => expect(instance.lastFrame()).toContain(`line-${maxTranscriptItems - 1}.`));
+    // One at a time, so that some come while the oldest are being dropped.
+    for (let index = 0; index < 40; index += 1) {
+      say(maxTranscriptItems + index, maxTranscriptItems + index + 1);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await waitFor(() => expect(instance.lastFrame()).toContain(`line-${maxTranscriptItems + 39}.`));
+    expect([...(instance.lastFrame() ?? "").matchAll(/line-(\d+)\./g)].map((match) => Number(match[1]))).toEqual(Array.from({ length: maxTranscriptItems + 40 }, (_, index) => index));
+    instance.cleanup();
+  });
+
   it("rings for an approval and shows what the room has used", async () => {
     const { child, instance, alerts, lines, clock } = await startHost();
     child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId: 9, approvalKind: "claude.tool.Bash", details: { toolName: "Bash", input: { command: "npm test" } } } } });
@@ -868,6 +884,14 @@ describe("InteractiveCli", () => {
     await waitFor(() => expect(instance.lastFrame()).toContain("Open a draft pull request"));
     instance.stdin.write("\r");
     await waitFor(() => expect(lines).toContain("/pr"));
+
+    // Someone else took the host's name: their use is on a line of its own.
+    child.emitUi({ kind: "room", message: { type: "room.usage", usage: [{ name: "Ben", prompts: 5, tokens: 10_000, participants: [{ id: "host", prompts: 1, tokens: 2_000 }, { id: "aaaaaaaa-1", prompts: 4, tokens: 8_000 }] }], promptLimit: 7 } });
+    instance.stdin.write("/usage");
+    await waitFor(() => expect(instance.lastFrame()).toContain("/usage"));
+    instance.stdin.write("\r");
+    await waitFor(() => expect(instance.lastFrame()).toMatch(/Ben {2,}1\/7 prompts · 2k tokens/));
+    expect(instance.lastFrame()).toMatch(/Ben \(aaaaaaaa\) +4\/7 prompts · 8k tokens/);
     instance.cleanup();
   });
 
