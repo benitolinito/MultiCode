@@ -51,7 +51,7 @@ import { type WindowsFileAccess, npmShimTarget, resolveWindowsCommand } from "./
 import { cappedSummary, claudeApprovalRequest, claudeModels, claudeToolArguments, createClaudeNormalizationState, legacyApprovalInput, normalizeClaudeMessage, toolDisplayName, toolSummary } from "./claude-normalize.js";
 import { commandInvocation, expandProjectCommand, projectCommandSummaries, type ProjectCommandDefinition } from "./project-commands.js";
 import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince, modeChangeNotices, multicodePermissionModes, promptCommandRefusal, reportedModeNotices, sdkPermissionModes, skillShellApprovalTimeoutMs, skillShellDecision, skillShellHookTimeoutSeconds, unsafeModeRefusal, unsafeModeSkillShellRefusal } from "./claude-permissions.js";
-import { actsBeyondRoom, beyondRoomRefusal, beyondRoomTools, grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict, unknownTool } from "./claude-tool-access.js";
+import { actsBeyondRoom, beyondRoomRefusal, beyondRoomTools, claudeToolAccesses, grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict, unknownTool } from "./claude-tool-access.js";
 import { claudeConfigDirectory, claudeSessionPlanSlug } from "./claude-transcript.js";
 import { type JsonObject, object, string as text } from "./json.js";
 import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
@@ -292,6 +292,9 @@ const outsideSandboxWhy = "Claude asks to run this command outside the sandbox, 
  * (`git remote -v`, `grep -r TOKEN .`, `git show HEAD:.env`).
  */
 const shellCommandWhy = "MultiCode asks the room before every shell command, including read-only ones.";
+
+/** Why the room is asked about a change that Claude Code would make without asking in the mode it has for the call. */
+const otherModeWhy = "This change comes from an agent that runs in a mode of its own, and the room approves file edits.";
 
 /** Why the room is asked about a Monitor that opens a WebSocket rather than running a command. */
 const monitorWhy = "MultiCode asks the room before every Monitor, including one that only watches a WebSocket.";
@@ -574,10 +577,15 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // the room, even one Claude Code counts as read-only or an MCP server marks so.
       const mcpServer = mcpToolServer(hookInput.tool_name);
       const unknown = mcpServer === undefined && unknownTool(hookInput.tool_name);
-      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name) || mcpServer !== undefined || unknown) {
+      // Claude Code goes by its own mode to ask about edits, and a subagent can have another than the room's: one
+      // that the project defines with `permissionMode: acceptEdits` would edit unasked in any room.
+      const otherMode = verdict === undefined && this.permissionMode !== "auto-edit" && hookInput.permission_mode !== sdkPermissionModes[this.permissionMode]
+        && claudeToolAccesses(hookInput.tool_name, input).some((access) => access.operation === "write");
+      if (verdict?.decision === "ask" || shellTools.has(hookInput.tool_name) || mcpServer !== undefined || unknown || otherMode) {
         const why = verdict?.decision === "ask" ? verdict.why ?? "MultiCode's agent policy asks the room first."
           : mcpServer !== undefined ? mcpWhy(mcpServer)
           : unknown ? unknownToolWhy
+          : otherMode ? otherModeWhy
           : this.outsideSandbox(hookInput.tool_name, input) ? outsideSandboxWhy
           : shellCommand(hookInput.tool_name, input) === undefined ? monitorWhy : shellCommandWhy;
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: why } };
@@ -1657,7 +1665,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       if (!this.policy) throw new Error("the Claude adapter is not started");
       const verdict = await strictestVerdict(this.policy, toolName, input, cwd);
       // Only "outside the workspace" gives way: MultiCode's data and credential paths stay refused.
-      if (verdict?.decision === "deny" && verdict.rule === "outside-workspace" && await this.ownPlanFile(toolName, input)) return undefined;
+      if (verdict?.decision === "deny" && verdict.rule === "outside-workspace" && await this.ownPlanFile(toolName, input)) return { decision: "allow", sessionGrantable: false };
       return verdict;
     } catch (error) {
       return { decision: "deny", message: `could not be checked: ${error instanceof Error ? error.message : String(error)}`, sessionGrantable: false };

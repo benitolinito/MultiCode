@@ -1061,10 +1061,11 @@ describe("Claude permission mode answers", () => {
       }
       return "never asked";
     };
+    const sdkModes = { ask: "default", "auto-edit": "acceptEdits", plan: "plan" } as const;
     /** The PreToolUse hook's and canUseTool's rulings on an edit inside the workspace. */
     const rulings = async () => {
       const requestId = `edit-${edits += 1}`;
-      const hook = await guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: requestId, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, requestId, { signal });
+      const hook = await guard?.({ session_id: threadId, transcript_path: "", cwd, permission_mode: sdkModes[adapter.configuration().permissionMode as ClaudePermissionMode], hook_event_name: "PreToolUse", tool_use_id: requestId, tool_name: "Write", tool_input: { file_path: "inside.txt" } }, requestId, { signal });
       const settled = { done: false };
       const canUseTool = await Promise.race([fake.options().canUseTool?.("Write", { file_path: "inside.txt", content: "x" }, { signal, toolUseID: requestId, requestId }), roomAsked(requestId, settled)]);
       settled.done = true;
@@ -2160,8 +2161,8 @@ describe("Claude agent policy enforcement", () => {
     const canUseTool = fake.options().canUseTool;
     if (!guard || !canUseTool) throw new Error("the hook and canUseTool were not passed to the SDK");
     const signal = new AbortController().signal;
-    const hook = (toolName: string, toolInput: Record<string, unknown>, from = cwd) =>
-      guard({ session_id: threadId, transcript_path: "", cwd: from, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
+    const hook = (toolName: string, toolInput: Record<string, unknown>, from = cwd, mode?: string) =>
+      guard({ session_id: threadId, transcript_path: "", cwd: from, ...(mode ? { permission_mode: mode } : {}), hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: toolName, tool_input: toolInput }, "tool-1", { signal });
     let requests = 0;
     const permission = (toolName: string, input: Record<string, unknown>, suggestions?: PermissionUpdate[]) => {
       requests += 1;
@@ -2200,6 +2201,34 @@ describe("Claude agent policy enforcement", () => {
       await adapter.stop();
     });
   }
+
+  for (const [mode, own] of [["ask", "default"], ["plan", "plan"]] as const) {
+    it(`puts an edit to the room that Claude Code would make in a mode wider than ${mode}`, async () => {
+      const { adapter, events, hook, permission } = await enforced(`own-mode-${mode}`, mode);
+      const write = { file_path: "src/new.ts", content: "x" };
+      const ask = { hookSpecificOutput: { permissionDecision: "ask", permissionDecisionReason: expect.stringMatching(/the room approves file edits/) } };
+      // A subagent that runs in a mode of its own, and one whose mode Claude Code doesn't name.
+      for (const other of ["acceptEdits", "auto", undefined]) {
+        for (const [tool, input] of [["Write", write], ["Edit", { file_path: "src/a.ts", old_string: "a", new_string: "b" }], ["NotebookEdit", { notebook_path: "n.ipynb", new_source: "" }]] as const) {
+          await expect(hook(tool, input, undefined, other), `${other} ${tool}`).resolves.toMatchObject(ask);
+        }
+        expect(await hook("Read", { file_path: "src/a.ts" }, undefined, other)).toEqual({});
+      }
+      // In the room's own mode Claude Code asks by itself.
+      expect(await hook("Write", write, undefined, own)).toEqual({});
+      const { requestId, result } = permission("Write", write);
+      expect((await events.next()).value).toMatchObject({ type: "approval.requested", requestId, request: { kind: "file-change" } });
+      await adapter.resolveApproval(requestId, "decline");
+      await expect(result).resolves.toMatchObject({ behavior: "deny" });
+      await adapter.stop();
+    });
+  }
+
+  it("leaves an auto-edit room's subagents their edits", async () => {
+    const { adapter, hook } = await enforced("own-mode-auto-edit", "auto-edit");
+    for (const other of ["default", "acceptEdits"]) expect(await hook("Write", { file_path: "src/new.ts", content: "x" }, undefined, other)).toEqual({});
+    await adapter.stop();
+  });
 
   it("protects where a protected link in a subfolder leads", async () => {
     const { adapter, cwd } = await enforced("nested-link", "auto-edit");
