@@ -1,5 +1,6 @@
 import { lstatSync, readlinkSync } from "node:fs";
 import path from "node:path";
+import { TextDecoder } from "node:util";
 import { isNetworkPath } from "@multicode/agent-adapters";
 import { approvalView, sessionGrantOptionId, type AgentEvent, type ApprovalDecision, type ApprovalOption, type ApprovalScope, type ResolveDecisionOptions, type SessionGrant } from "@multicode/protocol";
 
@@ -105,6 +106,8 @@ export function runsRepositoryCode(command: string): boolean {
     // A recursive search or listing that follows links reads whatever a link made after the grant leads to.
     if (followsLinks[first.text] && values.some((value) => followsLinks[first.text]?.test(value))) return true;
     if (first.text === "rg" && values.some((value) => value.startsWith("--pre") || value.startsWith("--hostname-bin"))) return true;
+    // GNU wc reads the files that a list names (--files0-from, which may be shortened), and the list can change.
+    if (first.text === "wc" && values.some((value) => value.startsWith("--f"))) return true;
   }
   return false;
 }
@@ -114,6 +117,10 @@ const followsLinks: Readonly<Record<string, RegExp>> = { grep: /^-[^-]*[RS]|^--d
 
 /** The parts of a path below its root; `.` and empty ones left out, and `..` kept. */
 const pathParts = (target: string): string[] => target.slice(path.parse(target).root.length).split(process.platform === "win32" ? /[\\/]/ : "/").filter((part) => part && part !== ".");
+
+const exactText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** What a link holds. Throws when it isn't text: read as text anyway, it would name another file, which could stay as it is while the real one changes. */
+const readLink = (link: string): string => exactText.decode(readlinkSync(link, { encoding: "buffer" }));
 
 /**
  * Where `target`, a path from the folder `base`, leads once every link on the way is followed; the part that doesn't exist
@@ -137,7 +144,7 @@ function linkTarget(target: string, base: string): string {
     if (part === "..") { done = path.dirname(done); continue; }
     const next = path.join(done, part);
     let link: string | undefined;
-    try { link = lstatSync(next).isSymbolicLink() ? readlinkSync(next) : undefined; }
+    try { link = lstatSync(next).isSymbolicLink() ? readLink(next) : undefined; }
     catch (error) {
       if (["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "")) return [next, ...left].join(path.sep);
       throw error;
@@ -179,7 +186,8 @@ function commandTargets(command: string, cwd: string): string[] | undefined {
  * What a session grant for this request would cover, or undefined when it can't have one: only a plain command (Claude's
  * Bash, Codex's commandExecution of kind "command") with a typed request, never one that widens access (writeStdin,
  * additionalPermissions, network), one AgentPolicy flagged (`details.policy`: protected or sensitive paths), one that
- * runs repository-defined code, or one whose directory, or what its names lead to, isn't known.
+ * runs repository-defined code, one whose text or directory isn't exactly what the view shows, or one whose directory,
+ * or what its names lead to, isn't known.
  */
 export function sessionGrantSubject(event: Requested): Subject | undefined {
   const details: Record<string, unknown> = event.details && typeof event.details === "object" ? event.details : {};
@@ -193,6 +201,8 @@ export function sessionGrantSubject(event: Requested): Subject | undefined {
   if (runsRepositoryCode(command)) return undefined;
   const input = details.input && typeof details.input === "object" ? details.input as Record<string, unknown> : {};
   const cwd = view.cwd;
+  // The view leaves out any space at either end. The shell skips only these at a command's; a no-break space, say, is part of the last name.
+  if (event.request.command?.replace(/^[ \t\n]+|[ \t\n]+$/g, "") !== command || (event.request.cwd ?? details.cwd) !== cwd) return undefined;
   const targets = cwd && path.isAbsolute(cwd) ? commandTargets(command, cwd) : undefined;
   if (!cwd || !targets) return undefined;
   return { command, cwd, targets, ...(input.dangerouslyDisableSandbox === true ? { outside: true as const } : {}) };
@@ -234,13 +244,17 @@ export class SessionGrants {
   /** Whether whoever made the grant could still make it. */
   private stands(grant: Grant): boolean { return grant.participantId === undefined || this.host.isReviewer(grant.participantId); }
 
-  /** The grant that covers `subject`. One whose maker is no longer a reviewer is dropped, with their others. */
+  /** Someone's roles may have changed: drops the grants of whoever is no longer a reviewer, so a role given back doesn't bring them back. */
+  rolesChanged(): void {
+    const lost = new Map<string | undefined, string>();
+    for (const [key, grant] of this.grants) if (!this.stands(grant)) { this.grants.delete(key); lost.set(grant.participantId, grant.actorName); }
+    for (const name of lost.values()) this.host.announce(`${name} is no longer a reviewer: the commands they allowed for this session ask for approval again.`);
+  }
+
+  /** The grant that covers `subject`, once those of former reviewers are gone. */
   private grantFor(subject: Subject): Grant | undefined {
-    const grant = this.grants.get(grantKey(subject));
-    if (!grant || this.stands(grant)) return grant;
-    for (const [key, other] of this.grants) if (other.participantId === grant.participantId) this.grants.delete(key);
-    this.host.announce(`${grant.actorName} is no longer a reviewer: the commands they allowed for this session ask for approval again.`);
-    return undefined;
+    this.rolesChanged();
+    return this.grants.get(grantKey(subject));
   }
 
   /** The agent's configuration was published: a mode other than the last one revokes every grant. */
@@ -299,7 +313,8 @@ export class SessionGrants {
     this.grants.set(key, grant);
     this.stamps.set(id, { command: subject.command, actorName });
     const undo = () => {
-      if (previous) this.grants.set(key, previous); else this.grants.delete(key);
+      // Revoked meanwhile: what was there before is revoked too.
+      if (this.grants.get(key) === grant) { if (previous) this.grants.set(key, previous); else this.grants.delete(key); }
       this.stamps.delete(id);
     };
     let given: ApprovalDecision | void;

@@ -65,6 +65,7 @@ describe("runsRepositoryCode", () => {
     "git status", "git diff --no-index a.txt b.txt", "git log --oneline -5", "git show HEAD:package.json", "git --no-pager log -3", "git rev-parse HEAD",
     // Options that follow links found on the way, which may be made after the grant.
     "grep -R foo src", "grep -nR foo src", "grep --dereference-recursive foo src", "rg -L foo", "rg -nL foo src", "rg --follow foo", "ls -LR src",
+    "wc --files0-from=list.txt", "wc -l --files0=list.txt", "wc --f list.txt", "wc -c '--files0-from=list.txt'",
     "git ls-files", "git blame a.ts", "ls && git diff", "git status 2>&1 | head -5",
   ])("refuses %s", (command) => expect(runsRepositoryCode(command)).toBe(true));
 
@@ -103,6 +104,30 @@ describe("sessionGrantSubject", () => {
       { type: "approval.requested", requestId: 1, approvalKind: "claude.tool.Write", details: { toolName: "Write" }, request: { kind: "file-change", title: "Write", files: [] } },
     ];
     for (const event of never) expect(sessionGrantSubject(event), JSON.stringify(event)).toBeUndefined();
+  });
+
+  it("is never offered for a command or directory that the view shows without some of its text", async () => {
+    // Spaces, tabs and newlines around a command are nothing to the shell; any other space is part of a name.
+    expect(sessionGrantSubject(claudeBash(1, "  cat notes.txt \n"))).toMatchObject({ command: "cat notes.txt" });
+    for (const space of ["\u00a0", "\u3000", "\u2003", "\r\n"]) expect(sessionGrantSubject(claudeBash(1, `cat notes.txt${space}`)), JSON.stringify(space)).toBeUndefined();
+    for (const cwd of ["/w/src ", "/w/src\u00a0"]) expect(sessionGrantSubject(codex(1, "ls", cwd)), JSON.stringify(cwd)).toBeUndefined();
+    const { grants, ask, calls } = harness();
+    ask(claudeBash(1, "cat notes.txt"));
+    await grants.resolve("1", "accept", { name: "Ana" }, "session");
+    expect(ask(claudeBash(2, "cat notes.txt\u00a0"))).toMatchObject({ requestId: "2" });
+    expect(calls).toHaveLength(1);
+  });
+
+  // Only Linux keeps names that aren't UTF-8.
+  it.runIf(process.platform === "linux")("is never offered when a link leads through a name that isn't text", () => {
+    const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), "multicode-grants-")));
+    const folder = Buffer.concat([Buffer.from(`${cwd}/`), Buffer.from([0xff])]);
+    mkdirSync(folder);
+    writeFileSync(Buffer.concat([folder, Buffer.from("/x")]), "x\n");
+    symlinkSync(Buffer.from([0xff, 0x2f, 0x78]), path.join(cwd, "notes"));
+    expect(sessionGrantSubject(claudeBash(1, "cat notes", {}, cwd))).toBeUndefined();
+    expect(sessionGrantSubject(claudeBash(1, "cat other", {}, cwd))).toBeDefined();
+    rmSync(cwd, { recursive: true, force: true });
   });
 
   it("is never offered for a command or directory with hidden characters, whose shown text names more than one request", async () => {
@@ -339,6 +364,25 @@ describe("SessionGrants", () => {
     // Given the role back, they don't get the grant back.
     reviewers.add("p1");
     expect(ask(codex(7, "ls"))).toMatchObject({ requestId: 7 });
+  });
+
+  it("drops a former reviewer's grants when the role goes, so having it back doesn't bring them back", async () => {
+    const reviewers = new Set(["p1", "p2"]);
+    const { grants, ask, announced } = harness((participantId) => reviewers.has(participantId));
+    for (const [id, command, participantId] of [[1, "ls", "p1"], [2, "wc -l a", "p1"], [3, "pwd", "p2"]] as const) {
+      ask(codex(id, command));
+      await grants.resolve(id, "accept", { name: participantId === "p1" ? "Ana" : "Ben", participantId }, "session");
+    }
+    announced.length = 0;
+    grants.rolesChanged();
+    expect(announced).toEqual([]);
+    reviewers.delete("p1");
+    grants.rolesChanged();
+    reviewers.add("p1");
+    expect(announced).toEqual(["Ana is no longer a reviewer: the commands they allowed for this session ask for approval again."]);
+    expect(grants.list().map((grant) => grant.command)).toEqual(["pwd"]);
+    expect(ask(codex(4, "ls"))).toMatchObject({ requestId: 4 });
+    expect(ask(codex(5, "pwd"))).toBeUndefined();
   });
 
   it("closes offers when the turn ends", async () => {
