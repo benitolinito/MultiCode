@@ -21,7 +21,7 @@ import type {
 import { agentStatus, normalizePolicySegment, parseAgentPermissionMode, productVersion, PromptNotSentError, readLines } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactRequestSecrets, terminalDiagnostics } from "./diagnostics.js";
-import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexApprovalRequest, codexTokenUsage, createCodexNormalizationState, fileChangeApprovalDetails, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
+import { type ItemOf, type JsonRpcMessage, type Loose, approvalNotShown, codexModels, codexQuestions, codexContextUsage, codexApprovalRequest, codexTokenUsage, createCodexNormalizationState, fileChangeApprovalDetails, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexProjectInstructions, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, loadedProjectLayer, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, letsRenameHolders } from "./codex-profile.js";
@@ -1994,13 +1994,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const root = string(params.grantRoot);
       if (root) refused = await screen([{ path: path.resolve(cwd, root), operation: "write" }], true);
       const files = [...new Set((changes ?? []).flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]))];
-      const judged = await Promise.all(files.map((file) => policy.evaluate({ path: file, operation: "write", cwd })));
-      patchAllowed = files.length > 0 && !root && judged.every((entry) => entry.decision === "allow");
       for (const file of files) {
         const followed = await follow(path.resolve(cwd, file), false);
         if (typeof followed === "string") refused ??= followed;
         else if (real.has(path.resolve(cwd, file))) real.set(file, real.get(path.resolve(cwd, file)) as string);
       }
+      const judged = await Promise.all(files.map((file) => policy.evaluate({ path: file, operation: "write", cwd })));
+      patchAllowed = files.length > 0 && !root && judged.every((entry) => entry.decision === "allow");
       // Outside the workspace the room decides, as when Codex names such a file itself.
       verdicts.push(...judged.filter((entry) => entry.rule !== "outside-workspace"));
       changes = changes?.map((change) => ({ ...change, path: real.get(change.path) ?? change.path, ...(change.movePath ? { movePath: real.get(change.movePath) ?? change.movePath } : {}) }));
@@ -2011,7 +2011,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (real.size) {
       const shown = { ...params, ...(params.cwd ? { cwd: real.get(String(params.cwd)) ?? params.cwd } : {}), permissions: shownPermissions(object(params.permissions), real), additionalPermissions: shownPermissions(object(params.additionalPermissions), real), ...(params.grantRoot ? { grantRoot: real.get(path.resolve(cwd, String(params.grantRoot))) ?? params.grantRoot } : {}) };
       const request = codexApprovalRequest(kind, shown, new Map(changes ? [[string(params.itemId) ?? "", changes]] : []), this.cwd);
-      checked = { ...approval, details: { ...params, ...(changes ? fileChangeApprovalDetails(changes, this.cwd) : {}) }, ...(request ? { request } : {}) };
+      checked = { ...approval, details: { ...params, ...(changes ? fileChangeApprovalDetails(changes, this.cwd) : {}) }, ...(request ? { request } : {}), ...(approvalNotShown(kind, shown, changes, this.cwd) ? { truncated: true as const } : {}) };
       const flagged = string(object(params.policy)?.why);
       checked = withReason(checked, [...flagged ? [flagged] : [], ...new Set(notes)]);
     }

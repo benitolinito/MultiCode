@@ -2602,6 +2602,12 @@ describe("CodexAppServerAdapter permission profile", () => {
       const target = path.join(room.elsewhere, "notes.txt");
       await room.patch(230, path.join(room.workspace, "docs", "notes.txt"));
       expect(room.asked(230)).toMatchObject({ details: { paths: [target], summary: `Write file: ${target}` }, request: { files: [{ path: target, diff: "+x" }], reason: `Codex named docs/notes.txt, which leads to ${target} through a link.` } });
+      // Whether the content can be shown goes by the name it lands under.
+      expect(room.asked(230)).not.toHaveProperty("truncated");
+      await mkdir(path.join(room.elsewhere, "x b"));
+      await symlink(path.join(room.elsewhere, "x b"), path.join(room.workspace, "drafts"));
+      await room.patch(229, path.join(room.workspace, "drafts", "notes.txt"));
+      expect(room.asked(229)).toMatchObject({ truncated: true });
       for (const [id, mode] of [[231, "ask"], [232, "auto-edit"], [233, "sandboxed"]] as const) {
         await room.adapter.setPermissionMode(mode);
         await room.patch(id, path.join(room.workspace, "keys", "authorized_keys"));
@@ -2665,7 +2671,26 @@ describe("CodexAppServerAdapter permission profile", () => {
       [[change('/work/x"')], "a quotation mark or a control character"],
       [[change("/work/a\nb.ts")], "a quotation mark or a control character"],
       [[change("/work/a.ts", { diff: "", kind: { type: "update", move_path: '/work/"b"' } })], "a quotation mark or a control character"],
+      [[change("/work/x b/auth.ts")], 'has " b/" in it'],
     ] as const) expect(approval(changes as unknown[] | undefined)).toMatchObject({ type: "approval.requested", truncated: true, request: { reason: expect.stringContaining(why) } });
+  });
+
+  it("doesn't mark a patch as cut for the workspace's own path", () => {
+    const state = createCodexNormalizationState("/home/a b/work");
+    normalizeCodexMessage({ method: "item/started", params: { threadId: "t", turnId: "u", item: { type: "fileChange", id: "fc", changes: [{ path: "/home/a b/work/x.ts", kind: { type: "add" }, diff: "+x" }] } } }, state);
+    expect(normalizeCodexMessage({ id: 1, method: "item/fileChange/requestApproval", params: { threadId: "t", turnId: "u", itemId: "fc" } }, state)[0]).not.toHaveProperty("truncated");
+  });
+
+  it("marks an approval as cut when Codex doesn't say what input it would send, and one of a kind it doesn't know", () => {
+    const approval = (method: string, params: Record<string, unknown>) => normalizeCodexMessage({ id: 1, method, params: { threadId: "t", turnId: "u", itemId: "i", ...params } }, createCodexNormalizationState("/work"))[0];
+    const input = (command?: string) => approval("item/commandExecution/requestApproval", { kind: "writeStdin", ...(command ? { command } : {}), reason: "Outside the sandbox." });
+    expect(input("write_stdin --session-id 12 'print(1)\n'")).not.toHaveProperty("truncated");
+    for (const command of [undefined, "python", "write_stdin --session-id 12"]) {
+      expect(input(command)).toMatchObject({ truncated: true, request: { title: "Send input to a running command", reason: "Outside the sandbox.\nCodex didn't say what input it would send, so this can't show it." } });
+    }
+    expect(approval("item/commandExecution/requestApproval", { command: "ls" })).not.toHaveProperty("truncated");
+    expect(approval("item/permissions/requestApproval", { permissions: {} })).not.toHaveProperty("truncated");
+    expect(approval("item/future/requestApproval", {})).toMatchObject({ approvalKind: "item/future/requestApproval", truncated: true });
   });
 
   it("screens a file-change approval by the patch's files", async () => {
