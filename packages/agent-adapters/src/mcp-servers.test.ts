@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { claudeConfigPath, mcpToolServer, parseMcpServerNames, readClaudeMcpServers } from "./mcp-servers.js";
+import { claudeConfigPath, mcpToolServer, parseMcpServerNames, readClaudeMcpServers, startedBy } from "./mcp-servers.js";
 
 describe("parseMcpServerNames", () => {
   it("keeps plain names once and refuses others", () => {
@@ -49,5 +49,16 @@ describe("mcpToolServer", () => {
     expect(mcpToolServer("mcp__docs__search")).toBe("docs");
     expect(mcpToolServer("ListMcpResourcesTool")).toBe("");
     expect(mcpToolServer("Bash")).toBeUndefined();
+  });
+});
+
+describe("startedBy", () => {
+  it("puts the starter before the command of each server Claude Code runs, and leaves the ones it connects to", () => {
+    const web = { type: "http" as const, url: "https://mcp.example.com" };
+    expect(startedBy({ command: "node", args: ["cli.mjs", "mcp-start", "--"] }, { docs: { command: "npx", args: ["-y", "docs"], env: { KEY: "x" } }, bare: { command: "bare" }, web })).toEqual({
+      docs: { command: "node", args: ["cli.mjs", "mcp-start", "--", "npx", "-y", "docs"], env: { KEY: "x" } },
+      bare: { command: "node", args: ["cli.mjs", "mcp-start", "--", "bare"] },
+      web,
+    });
   });
 });

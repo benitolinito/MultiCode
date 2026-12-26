@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -36,6 +36,21 @@ describe("public join command", () => {
     const host = await execFileAsync(process.execPath, [cli, "host", "--help"]);
     expect(host.stdout).not.toContain("--bootstrap-only");
     expect(host.stdout).not.toContain("--viewer");
+  });
+
+  it("mcp-start runs a Claude room's MCP server in the home folder, on its own stdio, and exits with its code", async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), "multicode-mcp-start-"));
+    try {
+      const script = "process.stdin.on('data', (data) => { console.log(JSON.stringify([process.cwd(), process.argv.slice(1), String(data)])); process.exit(3); })";
+      const child = execFile(process.execPath, [cli, "mcp-start", "--", process.execPath, "-e", script, "--", "--stdio", "-x"], { cwd: workspace });
+      let output = "";
+      child.stdout?.on("data", (chunk) => { output += String(chunk); });
+      child.stdin?.write("hello");
+      expect(await new Promise((resolve) => { child.on("close", resolve); })).toBe(3);
+      const [cwd, args, input] = JSON.parse(output) as [string, string[], string];
+      expect(await realpath(cwd)).toBe(await realpath(homedir()));
+      expect([args, input]).toEqual([["--stdio", "-x"], "hello"]);
+    } finally { await rm(workspace, { recursive: true, force: true }); }
   });
 
   it("runs an MCP server behind the resource filter for a Codex room (mcp-filter)", async () => {

@@ -1,4 +1,4 @@
-import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseMcpServerNames, parseProjectCommandNames, readProjectCommands, parseSandboxDomains, readClaudeMcpServers, resolveWindowsCommand, sandboxDomainWarnings } from "@multicode/agent-adapters";
+import { type AgentPolicyOptions, type AgentVersionCheck, checkAgentVersion, createAgentAdapter, parseMcpServerNames, parseProjectCommandNames, readProjectCommands, startedBy, parseSandboxDomains, readClaudeMcpServers, resolveWindowsCommand, sandboxDomainWarnings } from "@multicode/agent-adapters";
 import {
   type AgentAdapter,
   type AgentEvent,
@@ -228,20 +228,20 @@ export function resolveAgentMode(options: Pick<AgentLaunchOptions, "agent" | "ag
 }
 
 /**
- * How Codex starts a shared MCP server behind MultiCode's resource filter: this CLI's hidden `mcp-filter` command, as
- * built JavaScript run by the same Node.js, followed by the server's own command. None of this process's Node flags
- * are passed on: Codex starts the filter in the room's workspace, where a loader named by a flag (`--import tsx` when
- * the CLI runs from source) would resolve from a `node_modules` the agent can write. Run from source, the filter is
+ * How an agent starts a shared MCP server: this CLI's hidden `mcp-filter` command for Codex (behind MultiCode's resource
+ * filter) or `mcp-start` for Claude, as built JavaScript run by the same Node.js, followed by the server's own command. None of this process's Node flags
+ * are passed on: Claude Code starts it in the room's workspace, where a loader named by a flag (`--import tsx` when
+ * the CLI runs from source) would resolve from a `node_modules` the agent can write. Run from source, it is
  * the package's build next to it, which must exist.
  */
-export function mcpFilterCommand(execPath = process.execPath, entry = process.argv[1], exists: (file: string) => boolean = existsSync): { command: string; args: string[] } {
-  if (!entry || !path.isAbsolute(entry)) throw new Error("MultiCode can't share MCP servers with a Codex room: it can't tell where its own CLI is");
+export function mcpServerCommand(run: "mcp-filter" | "mcp-start", execPath = process.execPath, entry = process.argv[1], exists: (file: string) => boolean = existsSync): { command: string; args: string[] } {
+  if (!entry || !path.isAbsolute(entry)) throw new Error("MultiCode can't share MCP servers with a room: it can't tell where its own CLI is");
   let cli = entry;
   if (/\.[cm]?tsx?$/.test(entry)) {
     cli = path.resolve(path.dirname(entry), "..", "dist", "index.js");
-    if (!exists(cli)) throw new Error(`MultiCode can't share MCP servers with a Codex room from its source: build the CLI first (npm run build), so the room's MCP servers start behind ${cli}`);
+    if (!exists(cli)) throw new Error(`MultiCode can't share MCP servers with a room from its source: build the CLI first (npm run build), so the room's MCP servers start behind ${cli}`);
   }
-  return { command: execPath, args: [cli, "mcp-filter", "--"] };
+  return { command: execPath, args: [cli, run, "--"] };
 }
 
 /** Where the launch reports a Claude sandbox it carried on or dropped: the host's terminal (stderr) by default. */
@@ -334,7 +334,7 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
     if (mcpServers.length) console.log(out.muted(`MCP servers shared with the room: ${mcpServers.join(", ")}. Every call to one asks the room unless a PermissionRequest hook you trusted in Codex allows it, it acts with your access to that service, and the room can't read its resources.`));
     const codexOptions = {
       ...(resumeSessionId ? { resumeThreadId: resumeSessionId } : {}),
-      ...(mcpServers.length ? { mcpServers, mcpFilter: mcpFilterCommand() } : {}),
+      ...(mcpServers.length ? { mcpServers, mcpFilter: mcpServerCommand("mcp-filter") } : {}),
     };
     const codex = hostAgent = createAgentAdapter({ provider, executablePath: executable, environment: { ...process.env }, onDiagnostic, policy, ...(permissionMode ? { permissionMode } : {}), ...(Object.keys(codexOptions).length ? { codex: codexOptions } : {}) });
     adapterSandboxes.set(codex, null);
@@ -366,7 +366,7 @@ export async function adapterFor(options: AgentLaunchOptions, diagnostics: { roo
       ...(resumeSessionId ? { resumeSessionId } : {}),
       // Only with the conversation they were saved with, never one --resume found.
       ...(resumeSessionId && resumeSessionId === options.resumeSessionId && options.conversationTurns?.length ? { conversationTurns: options.conversationTurns } : {}),
-      ...(shared.length ? { mcpServers } : {}),
+      ...(shared.length ? { mcpServers: startedBy(mcpServerCommand("mcp-start"), mcpServers) } : {}),
       ...(projectCommands.length ? { projectCommands } : {}),
       steering,
     },

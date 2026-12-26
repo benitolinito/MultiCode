@@ -18,7 +18,7 @@ export interface ApprovalView {
    * control or direction-changing characters, each shown as `<U+202E>`, or a file's text or the plan holds a bidi control
    * or invisible characters ordinary text doesn't use (shown as written), or control characters (spelled out). */
   hiddenCharacters?: true;
-  /** Part of what allowing it does is not in this view: the host cut it, or didn't say what a file change writes or what input a command gets. */
+  /** Part of what allowing it does is not in this view: the host cut it, or didn't say what a file change writes or what input a running command gets. */
   incomplete?: true;
   /** Why the reviewer can't plainly see what they would allow, a sentence each: `incomplete`, then `hiddenCharacters`.
    * With any, every client shows them above its choices and takes a second step to allow the request. */
@@ -156,7 +156,10 @@ const runHeading = "Run this command?";
 /** The request beside its command, when it asks for more than running it: "Allow Codex to reach x.dev?". */
 export const besideCommand = (view: Pick<ApprovalView, "command" | "heading">): string | undefined => view.command && view.heading !== runHeading ? view.heading : undefined;
 
-/** Codex's params for input to a command that already runs: they name that command, and never hold the input. */
+/** Codex's own words for input to a running command: `write_stdin --session-id 12 'the input'`. */
+export const showsCodexInput = (command: string | undefined): boolean => /^write_stdin --session-id \S+ \S/.test(command ?? "");
+
+/** Codex's params for input to a command that already runs. */
 const stdin = (details: Record<string, unknown>): boolean => details.kind === "writeStdin";
 /** What Codex's own params ask for beside a command, from a host that predates titles for it. */
 function askedFor(details: Record<string, unknown>, prose: (value: unknown) => string | undefined): string | undefined {
@@ -204,7 +207,7 @@ export function approvalView(event: Extract<AgentEvent, { type: "approval.reques
   const omittedBytes = truncated && typeof event.omittedBytes === "number" && event.omittedBytes > 0 ? event.omittedBytes : undefined;
   const size = omittedBytes ? ` (≈${Math.max(1, Math.round(omittedBytes / 1024))} KB) was too large to show` : " can't be shown";
   const incomplete = truncated ? `Part of this request${size}. You haven't seen all of it.`
-    : stdin(details) ? "The input that this sends to the running command can't be shown. You haven't seen all of it."
+    : stdin(details) && !showsCodexInput(command) ? "The input that this sends to the running command can't be shown. You haven't seen all of it."
     : missing ? isPlan ? "The agent didn't send its plan, so it can't be shown." : `What this changes can't be shown${files.length ? " in full" : ""}. You haven't seen all of it.` : undefined;
   const cautions = [...(incomplete ? [incomplete] : []), ...(hidden ? [hiddenCharactersWarning] : [])];
   return {

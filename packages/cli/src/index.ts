@@ -50,12 +50,19 @@ program.command("agent-login", { hidden: true }).description("Report how the age
   .option("--claude-project-settings", "the room will load the repository's .claude/settings.json, so ask with it")
   .action(agentLoginCommand);
 
-// What Codex runs for an MCP server a Codex room shares (mcpFilterCommand): the server, with its resources hidden.
+// What Codex runs for an MCP server a Codex room shares (mcpServerCommand): the server, with its resources hidden.
 program.command("mcp-filter", { hidden: true }).description("Run an MCP server for a Codex room, hiding its resources")
   .argument("<command>").argument("[args...]").helpOption(false)
   .action(async (command: string, args: string[]) => {
     const { runMcpResourceFilter } = await import("@multicode/agent-adapters");
     runMcpResourceFilter(command, args);
+  });
+// And what Claude Code runs for one a Claude room shares: the server, outside the workspace.
+program.command("mcp-start", { hidden: true }).description("Run an MCP server for a Claude room in the home folder")
+  .argument("<command>").argument("[args...]").helpOption(false)
+  .action(async (command: string, args: string[]) => {
+    const { runMcpServer } = await import("@multicode/agent-adapters");
+    runMcpServer(command, args);
   });
 
 const room = program.command("room", { hidden: true }).description("Internal room commands");

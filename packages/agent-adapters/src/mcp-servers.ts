@@ -73,6 +73,11 @@ export async function readClaudeMcpServers(names: readonly string[], cwd: string
   return Object.fromEntries(names.map((name) => [name, serverConfig(name, available[name])]));
 }
 
+/** `servers` with each one Claude Code runs itself started by `starter`, a command line that ends where the server's begins (see runMcpServer). */
+export function startedBy(starter: { command: string; args: readonly string[] }, servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
+  return Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, "command" in server ? { ...server, command: starter.command, args: [...starter.args, server.command, ...(server.args ?? [])] } : server]));
+}
+
 /**
  * The server a tool belongs to, for Claude's `mcp__<server>__<tool>` names; "" for its MCP resource tools, which reach
  * any server; undefined for every other tool.

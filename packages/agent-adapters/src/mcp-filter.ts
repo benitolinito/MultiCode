@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { readLines } from "@multicode/protocol";
 import { type JsonObject, object, string } from "./json.js";
@@ -132,4 +133,20 @@ export function runMcpResourceFilter(command: string, args: readonly string[], i
   });
   // After the server's output has all been read, and written on before exiting: a pipe's writes can still be queued.
   child.on("close", (code, signal) => { io.stdout.write("", () => io.exit(code ?? (signal ? 1 : 0))); });
+}
+
+/**
+ * Runs `command args` as an MCP server a Claude room shares, in the host's home folder and on this process's own stdio,
+ * and exits with its code. Claude Code would start it in the workspace, where `npx` and `python -m` run a package the
+ * agent can write, and has no setting for another folder.
+ */
+export function runMcpServer(command: string, args: readonly string[]): void {
+  const launch = process.platform === "win32" ? windowsLaunch(command, args, process.env) : { file: command, args: [...args], windowsVerbatimArguments: false };
+  const child = spawn(launch.file, launch.args, { stdio: "inherit", cwd: homedir(), windowsHide: true, ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) });
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => { child.kill(signal); });
+  child.on("error", (error) => {
+    process.stderr.write(`MultiCode couldn't start the MCP server ${command}: ${error.message}\n`);
+    process.exit(127);
+  });
+  child.on("close", (code, signal) => { process.exit(code ?? (signal ? 1 : 0)); });
 }

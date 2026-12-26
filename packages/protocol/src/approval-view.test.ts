@@ -88,6 +88,9 @@ describe("approvalView with a typed request", () => {
       typed({ kind: "network", title: "Send input to a running command, letting it reach x.dev", command: "python" }, { kind: "writeStdin", networkApprovalContext: { host: "x.dev" } }),
       request_("item/commandExecution/requestApproval", { command: "python", kind: "writeStdin" }),
     ]) expect(approvalView(event)).toMatchObject({ incomplete: true, cautions: ["The input that this sends to the running command can't be shown. You haven't seen all of it."] });
+    const shown = approvalView(typed({ kind: "command", title: "Send input to a running command", command: "write_stdin --session-id 12 'y\\n'" }, { kind: "writeStdin" }));
+    expect(shown.command).toBe("write_stdin --session-id 12 'y\\n'");
+    expect(shown.cautions).toBeUndefined();
   });
 
   it.each<[string, Record<string, unknown>]>([

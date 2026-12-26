@@ -30,7 +30,7 @@ All notable changes to the MultiCode VS Code extension are documented here.
 - Claude rooms: a subagent's file edits ask the room even when the project gives that subagent a more permissive mode.
 - Claude rooms with `--claude-sandbox`: sandboxed commands no longer see variables that hold secrets, such as `GITHUB_TOKEN`.
 - Codex rooms no longer load the project's `.codex` folder (MCP servers, hooks, command rules). MultiCode passes on the repository's `AGENTS.md` itself.
-- Codex rooms: shared MCP servers start in your home folder instead of the workspace. One that has to run elsewhere needs a `cwd` in your `config.toml`.
+- Shared MCP servers start in your home folder instead of the workspace, so give them full paths. In a Codex room, one that has to run elsewhere needs a `cwd` in your `config.toml`.
 - Codex rooms: folders with a credential-like name are hidden from commands, input to a running command that can't be shown takes a second step to allow, and an approval of network access says that commands can then use your SSH agent's keys.
 - Codex rooms on Linux with Codex older than 0.178: a command can rename a folder above a protected path. MultiCode warns about it and stops Codex when it happens. Update Codex to prevent it.
 - Claude's cost no longer counts the earlier conversation again after a resume, and counts correctly after a rewind.

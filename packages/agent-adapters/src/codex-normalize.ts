@@ -1,5 +1,5 @@
 import type { AgentEvent, AgentModel, AgentQuestion, ApprovalRequest } from "@multicode/protocol";
-import { agentStatus, planItemStatus, shellCommand } from "@multicode/protocol";
+import { agentStatus, planItemStatus, shellCommand, showsCodexInput } from "@multicode/protocol";
 import { type JsonObject, object, string } from "./json.js";
 import { compactPreview, mcpDisplayName, roomPath, safePreview } from "./tools.js";
 // The Codex app-server schema, vendored by scripts/codex-types.mjs. Types only:
@@ -328,15 +328,12 @@ function patchNotShown(changes: readonly CodexFileChange[] | undefined, cwd: str
   return undefined;
 }
 
-/** Codex's own words for input to a running command: `write_stdin --session-id 12 'the input'`. */
-const stdinCommand = /^write_stdin --session-id \S+ \S/;
-
 /** Why an approval doesn't show all that allowing it does, or undefined: it is then marked as cut, which takes a second step to allow. */
 export function approvalNotShown(method: string, params: JsonObject, changes: readonly CodexFileChange[] | undefined, cwd: string | undefined): string | undefined {
   switch (method) {
     case "item/fileChange/requestApproval" satisfies ServerRequest["method"]: return patchNotShown(changes, cwd);
     case "item/commandExecution/requestApproval" satisfies ServerRequest["method"]:
-      return params.kind === "writeStdin" && !stdinCommand.test(string(params.command) ?? "") ? "Codex didn't say what input it would send, so this can't show it." : undefined;
+      return params.kind === "writeStdin" && !showsCodexInput(string(params.command)) ? "Codex didn't say what input it would send, so this can't show it." : undefined;
     case "item/permissions/requestApproval" satisfies ServerRequest["method"]: return undefined;
     default: return "This version of MultiCode doesn't know this kind of request.";
   }
