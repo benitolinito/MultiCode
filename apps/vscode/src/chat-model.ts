@@ -47,8 +47,11 @@ function charsOf(payload: object | undefined): number {
   payloadChars.set(payload, chars);
   return chars;
 }
-/** Room messages are cast, not validated, so a text may be missing. */
-const itemChars = (item: TimelineItem): number => ((item.text as string | undefined)?.length ?? 0) + (item.command?.length ?? 0) + charsOf(item.approval) + charsOf(item.input) + charsOf(item.changes);
+/** Every text an entry holds counts, its ids and title too: the room's host writes them all. */
+const itemChars = (item: TimelineItem): number => Object.values(item).reduce<number>((total, value) => total + (typeof value === "string" ? value.length : typeof value === "object" ? charsOf(value) : 0), 0);
+
+/** In the id of an entry whose id another one took over (see `reclaim`). */
+const earlierMark = ":earlier:";
 
 export class ChatModel {
   private connection: ConnectionState = "idle";
@@ -215,12 +218,16 @@ export class ChatModel {
       }
       case "agentStarted": this.add("system", `${agentName} connected`, undefined, at); break;
       case "agentError": this.add("error", fact.message, agentName, at); break;
-      case "approvalRequested": this.upsert(at, `approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view, this.requestShown(`approval:${fact.approval.requestId}`, fact.approval.event)); break;
+      case "approvalRequested": this.reclaimRequest(`approval:${fact.approval.requestId}`, fact.approval.event); this.upsert(at, `approval:${fact.approval.requestId}`, "approval", approvalText(fact.approval.view), "Approval required", "pending", fact.approval.view, this.requestShown(`approval:${fact.approval.requestId}`, fact.approval.event)); break;
       case "approvalResolved": {
         // A late one (afterExpiry) corrects the 'expired' guess. The settled card reads "Allowed by Ana"; older hosts name nobody.
         const id = `approval:${fact.requestId}`, current = this.find(id), resolved = approvalOutcome(fact.event), { outcome, reason, actorName } = resolved;
-        // A session grant answered a request this window never saw: one line saying whose grant allowed what.
-        if (resolved.session && !current) { this.add("system", sessionGrantText(resolved), undefined, at); break; }
+        if (!fact.approval && current?.status !== "pending" && current?.status !== "resolving") {
+          // A session grant answered a request this window never saw, whatever old card has its id: one line saying whose grant allowed what.
+          if (resolved.session) { this.add("system", sessionGrantText(resolved), undefined, at); break; }
+          // Decided already: that stands. Only a guess that nobody decided is corrected.
+          if (current && current.status !== "expired") break;
+        }
         const approval = current?.approval && (actorName || resolved.session || resolved.feedback) ? { ...current.approval, ...(actorName ? { actorName } : {}), ...(resolved.session ? { session: true as const } : {}), ...(resolved.feedback ? { feedback: resolved.feedback } : {}) } : current?.approval;
         this.upsert(at, id, "approval", current?.text ?? `Request ${fact.requestId}`, "Approval", ({ approved: "approved", denied: "declined", stopped: "cancelled", expired: "expired" } as const)[outcome], approval);
         if (outcome === "expired") expire(this.find(id), reason ?? "Withdrawn");
@@ -228,6 +235,7 @@ export class ChatModel {
       }
       case "questionAsked": {
         const { requestId, questions, turnId } = fact.question;
+        this.reclaimRequest(`input:${requestId}`, fact.question.event);
         this.upsert(at, `input:${requestId}`, "input", questions.map((question) => question.question).join("\n"), "Input required", "pending", undefined, { ...this.requestShown(`input:${requestId}`, fact.question.event), ...(turnId ? { turnId } : {}), input: { requestId, questions } });
         break;
       }
@@ -449,6 +457,26 @@ export class ChatModel {
     this.timeline.splice(insertionIndex, 0, item);
   }
 
+  /**
+   * Leaves `id` to the entry that `same` accepts, if there is one, and returns it. Ids come back: a restarted agent counts
+   * its requests from the start again, and a prompt may run under an id that already ran. The entry that had the id
+   * keeps its place and what it says, under an id of its own.
+   */
+  private reclaim(id: string, same: (item: TimelineItem) => boolean): TimelineItem | undefined {
+    const current = this.find(id);
+    if (current && same(current)) return current;
+    const earlier = this.timeline.find((item) => item.id.startsWith(id + earlierMark) && same(item));
+    if (current) current.id = `${id}${earlierMark}${Math.random()}`;
+    if (earlier) earlier.id = id;
+    return earlier;
+  }
+
+  /** The same for a request: a card still waiting for its answer is taken over instead, and says so (see `requestShown`). */
+  private reclaimRequest(id: string, event: DecisionRequest): void {
+    const digest = decisionDigest(event);
+    this.reclaim(id, (item) => item.digest === digest || item.status === "pending" || item.status === "resolving");
+  }
+
   /** Which request a card shows from now on. One that takes over a card still waiting for an answer says so on it. */
   private requestShown(id: string, event: DecisionRequest): Pick<TimelineItem, "digest" | "replaced"> {
     const digest = decisionDigest(event), current = this.find(id);
@@ -472,7 +500,9 @@ export class ChatModel {
 
   private addPrompt(prompt: QueuedPrompt, at: number, steered = false): void {
     const id = `prompt:${prompt.promptId}`, author = authorText(this.room, prompt);
-    if (!this.find(id)) this.upsert(at, id, "user", prompt.text, author, steered ? "steered" : undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId, ...(author !== prompt.participantName ? { authorName: prompt.participantName } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
+    // The history says it again after a reconnect. The same id with another text, author or time is another prompt, which must show.
+    const shown = this.reclaim(id, (item) => item.text === prompt.text && item.authorId === prompt.participantId && item.timestamp === prompt.submittedAt);
+    if (!shown) this.upsert(at, id, "user", prompt.text, author, steered ? "steered" : undefined, undefined, { timestamp: prompt.submittedAt, authorId: prompt.participantId, ...(author !== prompt.participantName ? { authorName: prompt.participantName } : {}), ...(prompt.attachments?.length ? { images: prompt.attachments.length } : {}) });
   }
 
   /** When the turn started, while the room (as the message being applied found it) has it running. */
@@ -491,11 +521,12 @@ export class ChatModel {
       ...(completed ? { finishedAt: current?.finishedAt ?? at } : {}),
     });
     // The oldest are forgotten: a Thinking entry already written keeps its text.
-    let chars = [...this.reasoningItems.values()].reduce((total, item) => total + item.text.length, 0);
+    const charsOfThought = (id: string | undefined, item: { turnId: string | undefined; text: string }): number => (id?.length ?? 0) + (item.turnId?.length ?? 0) + item.text.length;
+    let chars = [...this.reasoningItems].reduce((total, [id, item]) => total + charsOfThought(id, item), 0);
     for (const [id, item] of this.reasoningItems) {
       if (this.reasoningItems.size <= maxThoughts && chars <= maxThoughtChars) break;
       this.reasoningItems.delete(id);
-      chars -= item.text.length;
+      chars -= charsOfThought(id, item);
     }
     this.renderReasoning(at, turnId);
   }

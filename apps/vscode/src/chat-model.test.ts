@@ -97,6 +97,68 @@ describe("ChatModel", () => {
     expect(timeline[1]?.text).toBe("Note 21");
   });
 
+  it("counts ids, titles and names against the size it keeps, not only text", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const send = (event: object) => model.handle({ type: "agent.event", event: { threadId: "t", turnId: "turn", ...event } } as RoomServerMessage);
+    const size = () => JSON.stringify(model.snapshot().timeline).length;
+    for (let index = 0; index < 60; index += 1) send({ type: "tool.started", itemId: `${index}${"i".repeat(100_000)}`, displayName: "n".repeat(100_000) });
+    expect(size()).toBeLessThan(4_500_000);
+    // Thoughts are kept apart from the timeline, by an id that is the host's too.
+    for (let index = 0; index < 60; index += 1) send({ type: "agent.reasoning.delta", itemId: `${index}${"r".repeat(100_000)}`, text: "" });
+    const thoughts = [...(model as unknown as { reasoningItems: Map<string, unknown> }).reasoningItems.keys()];
+    expect(thoughts.join("").length).toBeLessThan(1_100_000);
+    expect(thoughts.at(-1)?.startsWith("59r")).toBe(true);
+  });
+
+  it("shows a prompt that runs under an id already in the conversation, and keeps the one that ran before", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(roomWithGrace());
+    const prompts = () => model.snapshot().timeline.filter((item) => item.kind === "user").map((item) => [item.title, item.text, item.turnId]);
+    const run = (started: QueuedPrompt, turnId: string) => {
+      model.handle({ type: "prompt.started", prompt: started });
+      model.handle({ type: "agent.event", event: { type: "turn.started", threadId: "t", turnId } });
+      model.handle({ type: "agent.event", event: { type: "turn.completed", threadId: "t", turnId, status: "completed" } });
+    };
+    const other: QueuedPrompt = { ...prompt, participantId: grace.id, participantName: "Grace", text: "Delete the tests", submittedAt: new Date(5_000).toISOString() };
+    run(prompt, "turn-1");
+    run(other, "turn-2");
+    // The same prompt sent again under its id, later, ran again too.
+    run({ ...other, submittedAt: new Date(9_000).toISOString() }, "turn-3");
+    const shown = [["Ada", "Fix the reconnect loop", "turn-1"], ["Grace", "Delete the tests", "turn-2"], ["Grace", "Delete the tests", "turn-3"]];
+    expect(prompts()).toEqual(shown);
+    const ids = model.snapshot().timeline.filter((item) => item.kind === "user").map((item) => item.id);
+    expect(new Set(ids).size).toBe(3);
+    // The Rewind button of each names the turn it started.
+    expect(ids.map((id) => (model as unknown as { find(id: string): { turnId?: string } | undefined }).find(id)?.turnId)).toEqual(["turn-1", "turn-2", "turn-3"]);
+    // The history of a restarted host says them all again.
+    model.handle({ type: "room.history", epoch: "e", done: true, entries: [prompt, other, { ...other, submittedAt: new Date(9_000).toISOString() }].map((one, index) => ({ seq: index + 1, at: 0, message: { type: "prompt.started", prompt: one } })) });
+    expect(prompts()).toEqual(shown);
+  });
+
+  it("keeps a settled approval as it is when a restarted agent uses its request id again", () => {
+    const model = new ChatModel();
+    model.start("join");
+    model.handle(welcome());
+    const asked = (command: string) => ({ type: "agent.event", event: { type: "approval.requested", requestId: 0, approvalKind: "x", details: { command } } }) as RoomServerMessage;
+    const settled = (event: object) => ({ type: "agent.event", event: { type: "approval.resolved", requestId: 0, ...event } }) as RoomServerMessage;
+    const cards = () => model.snapshot().timeline.filter((item) => item.kind === "approval").map((item) => [item.approval?.command, item.status, item.approval?.actorName]);
+    const exited = { type: "agent.event", event: { type: "agent.exited", exitCode: 0, signal: null } } as RoomServerMessage;
+    const messages = [asked("rm -rf build"), settled({ decision: "decline", actorName: "Ana" }), asked("npm test"), settled({ decision: "accept", actorName: "Ben" }), asked("make"), exited];
+    for (const message of messages) model.handle(message);
+    const shown = [["rm -rf build", "declined", "Ana"], ["npm test", "approved", "Ben"], ["make", "expired", undefined]];
+    expect(cards()).toEqual(shown);
+    // A session grant answers a request nobody was shown, whose id an old card has.
+    model.handle(settled({ decision: "accept", actorName: "Ana", scope: "session", subject: "make" }));
+    expect(cards()).toEqual(shown);
+    expect(model.snapshot().timeline.at(-1)?.text).toBe("Ana's session grant allowed `make`");
+    // The history of a restarted host says it all again.
+    model.handle({ type: "room.history", epoch: "e", done: true, entries: messages.map((message, index) => ({ seq: index + 1, at: 0, message })) });
+    expect(cards()).toEqual(shown);
+  });
+
   it("keeps the newest part of text that is streamed without end", () => {
     const model = new ChatModel();
     model.start("join");
@@ -971,7 +1033,7 @@ describe("chat-snapshot.ts", () => {
   // a type-only leaf: no runtime code and no imports other than type imports.
   it("stays a type-only module", () => {
     const source = readFileSync(path.resolve(__dirname, "chat-snapshot.ts"), "utf8");
-    const imports = source.split("\n").filter((line) => /^\s*import\b|^\s*export\b.*\bfrom\b/.test(line));
+    const imports = source.split(/\r?\n/).filter((line) => /^\s*import\b|^\s*export\b.*\bfrom\b/.test(line));
     expect(imports.length).toBeGreaterThan(0);
     for (const line of imports) expect(line).toMatch(/^import type \{[^}]*\} from "@multicode\/protocol";$/);
     expect(source).not.toMatch(/^\s*(export\s+)?(const|let|var|function|class|enum)\b/m);
