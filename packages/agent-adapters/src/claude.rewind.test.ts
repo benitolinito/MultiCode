@@ -128,6 +128,56 @@ describe("ClaudeAgentAdapter.rewindConversation", () => {
     await adapter.stop();
   });
 
+  /** Runs a turn whose result names `total` as the session's cost so far, and returns what the room is charged. */
+  async function charged(adapter: ClaudeAgentAdapter, query: FakeQuery, events: AsyncIterator<AgentEvent>, prompt: number, total: number): Promise<number | undefined> {
+    await adapter.sendPrompt({ promptId: uuid(prompt), text: "go" });
+    query.push({ type: "assistant", uuid: uuid(100 + prompt), parent_tool_use_id: null, message: { id: `m-${prompt}`, content: [{ type: "text", text: "done" }] } });
+    query.push({ type: "result", subtype: "success", is_error: false, session_id: "s", usage: { input_tokens: 1 }, total_cost_usd: total });
+    let cost: number | undefined;
+    for (;;) {
+      const { value } = await events.next();
+      if (value?.type === "turn.usage") cost = value.costUsd;
+      if (value?.type === "turn.completed") return cost;
+    }
+  }
+
+  it("charges the first turn after a rewind to a new session in full", async () => {
+    const run = launches();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: run.factory });
+    const events = await started(adapter);
+    expect(await charged(adapter, run.latest().query, events, 1, 0.5)).toBeCloseTo(0.5);
+    expect(await adapter.rewindConversation(adapter.conversationTurns()[0]!.turnId)).toMatchObject({ rewound: true });
+    // The new session's total starts at zero, here above what the last one had reached.
+    expect(await charged(adapter, run.latest().query, events, 2, 0.6)).toBeCloseTo(0.6);
+    expect(await charged(adapter, run.latest().query, events, 3, 0.7)).toBeCloseTo(0.1);
+    await adapter.stop();
+  });
+
+  it("keeps the running total when the conversation goes on, and when a rewind fails", async () => {
+    const run = launches((query, index) => {
+      if (index === 2) query.supportedModels = async () => { throw new Error("no"); };
+    });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: run.factory });
+    const events = await started(adapter);
+    await charged(adapter, run.latest().query, events, 1, 0.5);
+    await charged(adapter, run.latest().query, events, 2, 0.8);
+    expect(await adapter.rewindConversation(adapter.conversationTurns()[1]!.turnId)).toMatchObject({ rewound: true });
+    expect(await charged(adapter, run.latest().query, events, 3, 0.9)).toBeCloseTo(0.1);
+    expect(await adapter.rewindConversation(adapter.conversationTurns()[0]!.turnId)).toMatchObject({ rewound: false });
+    expect(await charged(adapter, run.latest().query, events, 4, 1)).toBeCloseTo(0.1);
+    await adapter.stop();
+  });
+
+  it("doesn't charge a resumed session's earlier turns again", async () => {
+    const run = launches((query) => {
+      query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({ session: { total_cost_usd: 2 } });
+    });
+    const adapter = new ClaudeAgentAdapter({ queryFactory: run.factory, resumeSessionId: uuid(9) });
+    const events = await started(adapter);
+    expect(await charged(adapter, run.latest().query, events, 1, 2.25)).toBeCloseTo(0.25);
+    await adapter.stop();
+  });
+
   it("keeps a mode the host sets while Claude Code is launched again", async () => {
     let answer: (() => void) | undefined;
     const run = launches((query, index) => {

@@ -86,6 +86,8 @@ export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
   close(): void;
   /** Absent from older SDKs; the context meter then stays hidden. */
   getContextUsage?(): Promise<Pick<SDKControlGetContextUsageResponse, "totalTokens" | "maxTokens" | "rawMaxTokens">>;
+  /** What the session has cost so far. The SDK may rename or drop it; without it, a resumed room's first turn is charged as if the session were new. */
+  usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?(options?: { skipBehaviors?: boolean }): Promise<{ session: { total_cost_usd: number } }>;
   /**
    * Claude Code's answer to the SDK's initialize request. Optional so fakes
    * and recordings can leave it out; without it, or without a version in it,
@@ -429,6 +431,9 @@ interface PendingInput {
   promise: Promise<PermissionResult>;
   cleanup: () => void;
 }
+
+/** How long a resumed session may take to say what it has cost so far, on which nothing else waits. */
+const sessionCostTimeoutMs = 5_000;
 
 /** How long ownPlanFile waits for the transcript to name the plan file: up to 2 s. */
 const planSlugAttempts = 21;
@@ -779,6 +784,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // Before start returns, so no prompt can load a skill while this is decided.
     await this.enableSkillShell(query, initialization, deadline);
     this.checkComposedPrompts(initialization);
+    if (this.query !== query) throw new Error("Claude exited during startup");
+    // Claude Code reports a session's running total, which a new session starts at zero and a resumed one goes on from.
+    if (session.resume) this.normalizer.costUsd = await this.sessionCost(query, deadline) ?? this.normalizer.costUsd;
+    else this.normalizer.costUsd = undefined;
     if (this.query !== query) throw new Error("Claude exited during startup");
     const models = claudeModels(discoveredModels);
     const selectedModel = selection.model ?? models.find((model) => model.isDefault)?.model;
@@ -1526,6 +1535,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     await this.consumeTask?.catch(() => undefined);
     this.query = undefined;
     const rewoundThreadId = session.sessionId ?? threadId;
+    const costUsd = this.normalizer.costUsd;
     this.threadId = this.normalizer.threadId = rewoundThreadId;
     try {
       await this.launch(session, selection, true);
@@ -1537,6 +1547,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       const message = this.redact(error instanceof Error ? error.message : String(error));
       this.diagnose({ level: "notice", text: `Claude Code could not resume the shortened conversation: ${message}` });
       this.threadId = this.normalizer.threadId = threadId;
+      this.normalizer.costUsd = costUsd;
       try {
         await this.launch({ resume: threadId }, selection, true);
       } catch (resumeError) {
@@ -1722,6 +1733,13 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       this.planSlug = await claudeSessionPlanSlug(this.threadId, this.cwd, environment);
     }
     return this.planSlug !== undefined && path.basename(target) === `${this.planSlug}.md`;
+  }
+
+  /** What Claude Code says the session has cost so far; undefined when it can't say, or not in time. */
+  private async sessionCost(query: ClaudeQuery, deadline: number): Promise<number | undefined> {
+    const asked = query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({ skipBehaviors: true }).then((usage) => usage.session.total_cost_usd).catch(() => undefined);
+    const cost = asked && await this.withinDeadline(asked, Math.min(deadline, Date.now() + sessionCostTimeoutMs));
+    return typeof cost === "number" && Number.isFinite(cost) ? cost : undefined;
   }
 
   /**

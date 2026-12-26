@@ -45,6 +45,7 @@ export class FakeQuery implements ClaudeQuery {
   interrupts = 0;
   closed = false;
   getContextUsage?: NonNullable<ClaudeQuery["getContextUsage"]>;
+  usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: NonNullable<ClaudeQuery["usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET"]>;
 
   supportedModels: () => Promise<ModelInfo[]> = async () => this.models;
   /** The permission mode the adapter passed when it started this query (fakeQueryFactory sets it). */

@@ -135,7 +135,7 @@ export interface ClaudeNormalizationState {
   streamBlocks?: Array<{ index: number; type: string; claimed?: boolean }>;
   tools: Map<string, ToolState>;
   /** The session's running total_cost_usd, so each turn reports only its own share. */
-  costUsd?: number;
+  costUsd?: number | undefined;
   /** From system/init, which Claude Code re-sends each run: what the running binary is and can do. */
   claudeCodeVersion?: string;
   capabilities?: string[];
@@ -388,7 +388,8 @@ function normalizeClaudeFrame(message: SDKMessage | unknown, state: ClaudeNormal
     const totalCost = number(frame.total_cost_usd);
     let costUsd: number | undefined;
     if (totalCost !== undefined) {
-      costUsd = Math.max(0, totalCost - (state.costUsd ?? 0));
+      // A total below the last one started again at zero.
+      costUsd = totalCost >= (state.costUsd ?? 0) ? totalCost - (state.costUsd ?? 0) : totalCost;
       state.costUsd = totalCost;
     }
     if (tokens > 0 || costUsd) events.push({ type: "turn.usage", threadId, turnId, tokens, ...(costUsd !== undefined ? { costUsd } : {}) });
