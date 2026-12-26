@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, realpath, rename } from "node:fs/promises";
 import path from "node:path";
+import { normalizePolicySegment } from "@multicode/protocol";
 import type { CodexSandboxCause } from "./policy.js";
 
 /**
@@ -94,6 +95,12 @@ const shownPaths = (files: readonly string[]) => files.slice(0, 5).map(noticePat
 export const nestedArrivedWarning = (files: readonly string[]) =>
   `New protected names such as .git, or folders git takes for a repository, appeared in the workspace during the room (Codex's sandbox can't always stop that, such as for a folder a command moves in), and MultiCode could not rename them. Check them before you open those folders or run git there: ${shownPaths(files)}`;
 
+export const linkedRepositoryWarning = (links: readonly string[]) =>
+  `New links to a git repository outside the workspace appeared during the room. MultiCode doesn't check what they lead to. Look before you open them in VS Code or run git there: ${shownPaths(links)}`;
+
+export const unreadableFoldersWarning = (folders: readonly string[]) =>
+  `MultiCode can't look inside some folders in the workspace, so credential-like files and protected names there may not be protected from Codex's commands: ${shownPaths(folders)}`;
+
 export const nestedQuarantinedWarning = (moves: ReadonlyArray<readonly [from: string, to: string]>) =>
   `New protected names such as .git, or folders git takes for a repository, appeared in the workspace during the room (Codex's sandbox can't always stop that, such as for a folder a command moves in). MultiCode renamed them so that git and VS Code don't use them; check what one holds before you rename it back: ${shownPaths(moves.map(([from, to]) => `${from} (now ${path.basename(to)})`))}`;
 
@@ -149,8 +156,8 @@ async function renameIn(folder: string, name: string, to: string): Promise<boole
  */
 export async function quarantineHead(workspace: string, folder: string): Promise<Array<[from: string, to: string]> | undefined> {
   if (await realpath(folder).catch(() => undefined) !== folder) return undefined;
-  // A case-insensitive volume opens `head` as `HEAD`.
-  const heads = (await readdir(folder).catch(() => undefined))?.filter((entry) => entry.toLowerCase() === "head");
+  // A case-insensitive volume opens `head` as `HEAD`; the walk reads names the same way.
+  const heads = (await readdir(folder).catch(() => undefined))?.filter((entry) => normalizePolicySegment(entry) === "head");
   if (!heads) return undefined;
   const moves: Array<[from: string, to: string]> = [];
   for (const head of heads) {

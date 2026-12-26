@@ -151,6 +151,10 @@ If MultiCode can't rename one, it only warns. It looks once more when the room s
 
 It looks inside `node_modules` and `dist` folders, and folders with credential-like names such as `.env.backup`, only one level deep, so a folder moved to `dist/site` is not renamed or reported, and neither is a repository a command makes there with `git init --bare dist/site`.
 
+A link to a repository outside the workspace is not renamed, since what it leads to isn't the room's: when a new one appears, the room and the host are told, naming it.
+
+A folder MultiCode can't look inside when the room starts, because its permissions don't let it, is named in a warning. A new one that appears later counts as an error, as below.
+
 It doesn't check if it can't finish looking through the workspace at the start (more than 50,000 files, 512 credential-like files and protected names, more than 2 seconds, or an error), and stops checking if that happens later in the room; either way the room and the host are told. A command, or a file change in auto-edit mode, could make that happen on purpose, by making 50,000 files before it brings a repository in, so when checking stops in sandboxed or auto-edit mode MultiCode also stops Codex's turn and switches the room to ask mode, where Codex asks the room before it runs a command or changes a file. A build or install that adds many files outside `node_modules` and `dist` can make it happen too. Switch back once you've checked the new folders. Check such a folder before you open it in VS Code, run git in it or rename a `.git` back: a moved-in `.git` brings its own git config and hooks.
 
 ### More than the sandbox profile can hold

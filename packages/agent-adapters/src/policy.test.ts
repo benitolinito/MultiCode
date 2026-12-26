@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -1286,6 +1286,18 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(profile.filesystem.some(([target]) => target === path.join(workspace, ".env.d", ".git"))).toBe(false);
   });
 
+  it("keeps a protected name read-only in a credential-like folder that the profile doesn't hide whole", async () => {
+    const { workspace, home } = await fixture();
+    // A virtual environment, which commands need.
+    await mkdir(path.join(workspace, "py", ".env", ".git"), { recursive: true });
+    await writeFile(path.join(workspace, "py", ".env", "pyvenv.cfg"), "");
+    await mkdir(path.join(workspace, ".env.d", ".git"), { recursive: true });
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const profile = await codexRoomProfile({ policy: await AgentPolicy.create({ workspace, home }), ...scan });
+    expect(profile.filesystem).toContainEqual([path.join(workspace, "py", ".env", ".git"), "read"]);
+    expect(profile.filesystem.some(([target]) => target === path.join(workspace, ".env.d", ".git"))).toBe(false);
+  });
+
   it("finds folders git takes for a repository though they are not named .git", async () => {
     const { workspace } = await fixture();
     // What `git init --bare bare` makes; with core.worktree set, git and VS Code use it as a nested repository.
@@ -1302,6 +1314,56 @@ describe("scanWorkspaceSensitivePaths", () => {
     const scan = await scanWorkspaceSensitivePaths(workspace);
     expect(scan.gitDirectories.map((folder) => path.relative(workspace, folder).split(path.sep).join("/")).sort()).toEqual(["bare", "deep/wt"]);
     expect(scan.nestedProtected).toEqual([]);
+  });
+
+  it("reads a repository folder's names as a volume that ignores case would", async () => {
+    const { workspace } = await fixture();
+    for (const folder of ["object\u017f", "ref\u017f"]) await mkdir(path.join(workspace, "sub", folder), { recursive: true });
+    await writeFile(path.join(workspace, "sub", "HEAD"), "ref: refs/heads/main\n");
+    expect((await scanWorkspaceSensitivePaths(workspace)).gitDirectories).toEqual([path.join(workspace, "sub")]);
+  });
+
+  it("looks in a .GIT that is not the repository's own", async (context) => {
+    const { workspace } = await fixture();
+    if (await caseInsensitive(workspace)) { context.skip(); return; }
+    await mkdir(path.join(workspace, ".GIT", ".git"), { recursive: true });
+    for (const folder of ["objects", "refs"]) await mkdir(path.join(workspace, ".GIT", folder));
+    await writeFile(path.join(workspace, ".GIT", "HEAD"), "");
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    expect(scan.nestedProtected).toEqual([path.join(workspace, ".GIT", ".git")]);
+    expect(scan.gitDirectories).toEqual([path.join(workspace, ".GIT")]);
+  });
+
+  // Root lists any folder, and Windows has no such mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("says which folders it could not list", async () => {
+    const { workspace } = await fixture();
+    const locked = path.join(workspace, "sub");
+    await mkdir(path.join(locked, ".git"), { recursive: true });
+    expect((await scanWorkspaceSensitivePaths(workspace)).unreadable).toEqual([]);
+    await chmod(locked, 0o311);
+    try { expect((await scanWorkspaceSensitivePaths(workspace)).unreadable).toEqual([locked]); } finally { await chmod(locked, 0o755); }
+  });
+
+  it("reports links that are protected names, and links to a repository outside the workspace", async () => {
+    const { base, workspace } = await fixture();
+    const repository = path.join(base, "elsewhere");
+    const bare = path.join(base, "bare");
+    await mkdir(path.join(repository, ".git"), { recursive: true });
+    for (const folder of ["objects", "refs"]) await mkdir(path.join(bare, folder), { recursive: true });
+    await writeFile(path.join(bare, "HEAD"), "");
+    await mkdir(path.join(workspace, "pkg", ".claude"), { recursive: true });
+    await mkdir(path.join(workspace, "settings", ".git"), { recursive: true });
+    const link = (target: string, name: string) => symlink(target, path.join(workspace, ...name.split("/")), "junction");
+    await link(repository, "sub");
+    await link(bare, "pkg/linked");
+    await link(path.join(workspace, "settings"), "pkg/.vscode");
+    await link(path.join(workspace, "settings"), "pkg/.claude/skills");
+    await link(path.join(workspace, "settings"), "plain");
+    await link(base, "outside");
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const relative = (files: string[]) => files.map((file) => path.relative(workspace, file).split(path.sep).join("/")).sort();
+    expect(relative(scan.outsideRepositories)).toEqual(["pkg/linked", "sub"]);
+    expect(relative(scan.protectedLinks)).toEqual(["pkg/.claude/skills", "pkg/.vscode"]);
   });
 
   it("says when it stopped at a cap", async () => {

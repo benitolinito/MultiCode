@@ -176,6 +176,8 @@ interface CodexRoomProfileInput {
   sensitiveFiles?: readonly string[];
   /** Absolute nested protected directories and files found in the workspace. */
   nestedProtected?: readonly string[];
+  /** The ones directly inside a credential-like folder: only for a folder the profile doesn't hide whole. */
+  nestedInSensitive?: readonly string[];
   /** Absolute folders in the workspace git takes for a repository's own directory, which `policy` has among its git directories. */
   repositories?: readonly string[];
   /** The temporary folders commands can write in, besides `/tmp`. */
@@ -505,7 +507,9 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   warnings.push(...sensitive.warnings);
   for (const file of sensitive.listed) add(file, "none", found);
 
-  const nested = (await Promise.all([...input.repositories ?? [], ...input.nestedProtected ?? []].map((file) => readPaths(path.resolve(workspace, file), true)))).flat();
+  // A `read` in a hidden folder would open that part of it to commands.
+  const exposed = (input.nestedInSensitive ?? []).filter((file) => found.get(path.dirname(path.resolve(workspace, file))) !== "none");
+  const nested = (await Promise.all([...input.repositories ?? [], ...input.nestedProtected ?? [], ...exposed].map((file) => readPaths(path.resolve(workspace, file), true)))).flat();
   const { unnamed } = codexTable([...[...fixed].filter(([, access]) => access === "read"), ...nested.map((target) => [target, "read"] as const)], [], policy);
   // A path Codex can't be given goes by the nearest folder it can.
   const nameable = (target: string): string => globCharacters.test(path.relative(workspace, target)) ? nameable(path.dirname(target)) : target;
