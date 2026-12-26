@@ -2201,6 +2201,21 @@ describe("Claude agent policy enforcement", () => {
     });
   }
 
+  it("protects where a protected link in a subfolder leads", async () => {
+    const { adapter, cwd } = await enforced("nested-link", "auto-edit");
+    await adapter.stop();
+    await mkdir(path.join(cwd, "settings"));
+    await mkdir(path.join(cwd, "pkg"));
+    await symlink(path.join(cwd, "settings"), path.join(cwd, "pkg", ".vscode"), "junction");
+    const fake = fakeQueryFactory();
+    const again = new ClaudeAgentAdapter({ queryFactory: fake.factory, permissionMode: "auto-edit", policy: { home: path.dirname(cwd) } });
+    const { threadId } = await again.start({ cwd });
+    const guard = (fake.options().hooks?.PreToolUse as HookCallbackMatcher[])[0]?.hooks[0];
+    await expect(guard?.({ session_id: threadId, transcript_path: "", cwd, hook_event_name: "PreToolUse", tool_use_id: "tool-1", tool_name: "Write", tool_input: { file_path: "settings/tasks.json", content: "" } }, "tool-1", { signal: new AbortController().signal }))
+      .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    await again.stop();
+  });
+
   for (const mode of ["ask", "auto-edit", "plan"] as const) {
     it(`puts every shell command the policy lets through to the room, even read-only ones, in ${mode} mode`, async () => {
       const { adapter, events, hook, permission } = await enforced(`shell-${mode}`, mode);

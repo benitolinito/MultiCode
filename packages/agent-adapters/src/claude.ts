@@ -54,6 +54,7 @@ import { type ClaudePermissionMode, type ModeNotices, type ReportedModeNotices, 
 import { actsBeyondRoom, beyondRoomRefusal, beyondRoomTools, grepWithoutSensitiveFiles, planFileTarget, refusal, shellCommand, shellTools, strictestVerdict, unknownTool } from "./claude-tool-access.js";
 import { claudeConfigDirectory, claudeSessionPlanSlug } from "./claude-transcript.js";
 import { type JsonObject, object, string as text } from "./json.js";
+import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
 
 export { claudeApprovalRequest, claudeModels, claudeToolArguments, type ClaudeNormalizationState, createClaudeNormalizationState, normalizeClaudeMessage } from "./claude-normalize.js";
 export { claudeClientComposedSince, claudeModeAnswer, claudePermissionMode, type ClaudePermissionMode, claudeSkillShellApprovalRequest, claudeSkillShellHookSince } from "./claude-permissions.js";
@@ -596,6 +597,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         return skillShellDecision("deny", `MultiCode could not check this command: ${error instanceof Error ? error.message : String(error)}`);
       }
     };
+    // Beside the launch, which takes longer. Best effort: a workspace too large to walk whole has the root's links only.
+    const linksProtected = scanWorkspaceSensitivePaths(this.cwd, { maxResults: Infinity }).then((scan) => policy.protectLinks(scan.protectedLinks)).catch(() => undefined);
     const loadProjectSettings = this.options.loadProjectSettings === true;
     const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd, policy);
     // MultiCode owns its stable thread identity just as it owns turn IDs, and
@@ -679,6 +682,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     this.normalizer.threadId = threadId;
     this.sessionFresh = !resumeSessionId;
     await this.launch(resumeSessionId ? { resume: resumeSessionId } : { sessionId: threadId }, { model: options.model, effort: options.effort });
+    await linksProtected;
     // Claude starts, and can read and edit files, but every shell command will fail: the room should know why.
     if (shellBlocked) this.eventQueue.push(agentStatus(threadId, "sandbox-unavailable", linuxSandboxRoomWarning("claude"), { tone: "warning" }));
     return { threadId };
