@@ -342,6 +342,14 @@ describe("AgentPolicy.evaluateCommand", () => {
     ["cp ci.yml .github/workflow\u017f/ci.yml", "ask"],
     ["cat id_r\u017fa", "ask"],
     ["cat keys/id_ecd\u017fa", "ask"],
+    ["git show HEAD:.env", "ask"],
+    ["cat deploy/prod.env", "ask"],
+    ["cat ~/.claude.json", "deny"],
+    ["cat ~/.claude/settings.json", "deny"],
+    ["cat $HOME/.codex/config.toml", "deny"],
+    // The program's own variables, not a file.
+    ["grep -rn process.env src", "default"],
+    ["node -e 'console.log(Object.keys(process.env))'", "default"],
   ])("%s gives %s", async (command, decision) => {
     const paths = await fixture();
     await mkdir(path.join(paths.base, "home", ".aws"), { recursive: true });
@@ -432,7 +440,7 @@ describe("agentPolicySummary", () => {
           "alwaysAsks": [
             "File edits",
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, *.code-workspace, .devcontainer, .devcontainer.json, .husky, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.*, .multicode, .envrc, .yarnrc.yml, .yarnrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows, .github/actions, .gitlab-ci.yml, .circleci, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile",
             "Reading credential-like files, and searching a git directory",
           ],
           "enforcement": "full",
@@ -449,7 +457,7 @@ describe("agentPolicySummary", () => {
         "claude auto-edit": {
           "alwaysAsks": [
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, *.code-workspace, .devcontainer, .devcontainer.json, .husky, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.*, .multicode, .envrc, .yarnrc.yml, .yarnrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows, .github/actions, .gitlab-ci.yml, .circleci, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile",
             "Reading credential-like files, and searching a git directory",
           ],
           "enforcement": "full",
@@ -469,7 +477,7 @@ describe("agentPolicySummary", () => {
             "Leaving plan mode",
             "File edits",
             "Shell commands (approved ones run as the host user without a sandbox)",
-            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows",
+            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, .vscode, .idea, .cursor, .windsurf, *.code-workspace, .devcontainer, .devcontainer.json, .husky, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.*, .multicode, .envrc, .yarnrc.yml, .yarnrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows, .github/actions, .gitlab-ci.yml, .circleci, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile",
             "Reading credential-like files, and searching a git directory",
           ],
           "enforcement": "full",
@@ -487,7 +495,7 @@ describe("agentPolicySummary", () => {
         "codex full": {
           "alwaysAsks": [
             "Commands that need network or files outside the sandbox (approved ones get that access)",
-            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, AGENTS.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows and an existing CLAUDE.local.md or AGENTS.override.md",
+            "Edits to .git, .claude, .codex, .agents, CLAUDE.md, AGENTS.md, .vscode, .idea, .cursor, .windsurf, .devcontainer, .devcontainer.json, .husky, .multicode, .envrc, .mcp.json, .gitattributes, .lfsconfig, .github/workflows and an existing CLAUDE.local.md, AGENTS.override.md, *.code-workspace, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.*, .yarnrc.yml, .yarnrc, .github/actions, .gitlab-ci.yml, .circleci, azure-pipelines.yml, bitbucket-pipelines.yml or Jenkinsfile",
           ],
           "enforcement": "full",
           "neverAllowed": [
@@ -565,7 +573,7 @@ describe("agentPolicySummary", () => {
     for (const rule of protectedWorkspaceRules) expect(rule.pattern.split(" (")[0]!.split(", ").map((name) => name.replace(/\/$/, ""))).toEqual(rule.names);
     for (const summary of [agentPolicySummary("claude", "ask"), agentPolicySummary("codex", undefined, "full")]) {
       const listed = summary.alwaysAsks.find((item) => item.startsWith("Edits to "));
-      for (const name of names) expect(listed?.slice("Edits to ".length).split(/, | and an existing | or /)).toContain(name);
+      for (const name of names) expect(listed?.slice("Edits to ".length).split(/, | and an existing | or (?=Jenkinsfile)/)).toContain(name);
     }
   });
 });
@@ -581,7 +589,7 @@ describe("codexRoomProfile", () => {
   it("denies host paths and credentials and protects workspace paths, all absolute", async () => {
     const paths = await fixture();
     await mkdir(path.join(paths.workspace, "pkg", ".vscode"), { recursive: true });
-    await writeFile(path.join(paths.workspace, "AGENTS.override.md"), "");
+    for (const file of ["AGENTS.override.md", ".gitlab-ci.yml", "lefthook.yml", "app.code-workspace"]) await writeFile(path.join(paths.workspace, file), "");
     // Not macOS, where an existing copy is excepted from its name's glob instead (nestedExceptGlobs).
     const policy = await policyFor(paths, { extraProtected: [".githooks"], platform: "linux" });
     const profile = await codexRoomProfile({
@@ -628,6 +636,7 @@ describe("codexRoomProfile", () => {
       ["workspace/.cursor", "read"],
       ["workspace/.windsurf", "read"],
       ["workspace/.devcontainer", "read"],
+      ["workspace/.devcontainer.json", "read"],
       ["workspace/.husky", "read"],
       ["workspace/.multicode", "read"],
       ["workspace/.envrc", "read"],
@@ -637,7 +646,10 @@ describe("codexRoomProfile", () => {
       // The fixture has no .github: on Linux the missing folder itself (see the next test).
       ["workspace/.github", "read"],
       // Only because it exists: an empty placeholder would hide AGENTS.md from Codex, so CLAUDE.local.md isn't here either.
+      ["workspace/.gitlab-ci.yml", "read"],
       ["workspace/AGENTS.override.md", "read"],
+      ["workspace/app.code-workspace", "read"],
+      ["workspace/lefthook.yml", "read"],
       ["workspace/.githooks", "read"],
       // A glob already covers config/.env.production; these two differ in case.
       ["workspace/creds/service.json.ENV", "none"],
@@ -651,7 +663,7 @@ describe("codexRoomProfile", () => {
     // New protected names cannot appear in subfolders; pkg/.vscode already exists, and a plain glob would make it unreadable.
     expect(profile.globs.filter((glob) => glob.startsWith("*/**/"))).toEqual(["*/**/.git", "*/**/.claude", "*/**/.codex", "*/**/.agents", "*/**/.envrc", "*/**/.gitattributes"]);
     // Names read only at a project's root, which packages often ship, get no glob, so offline installs and extraction still work.
-    for (const name of [".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".mcp.json", ".multicode"]) expect(profile.globs, name).not.toContain(`*/**/${name}`);
+    for (const name of [".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".devcontainer.json", ".mcp.json", ".multicode", ".yarnrc.yml", "lefthook.*"]) expect(profile.globs, name).not.toContain(`*/**/${name}`);
     expect(profile.globs.some((glob) => glob.includes(".github"))).toBe(false);
     expect(profile.nestedGuarded[0]).toBe(".git");
     expect(profile.nestedUnguarded).toEqual([".vscode"]);

@@ -2202,7 +2202,7 @@ describe("Claude agent policy enforcement", () => {
     it(`puts every shell command the policy lets through to the room, even read-only ones, in ${mode} mode`, async () => {
       const { adapter, events, hook, permission } = await enforced(`shell-${mode}`, mode);
       // Claude Code runs these without asking, and each can print a secret.
-      for (const command of ["ls", "git remote -v", "git config --get remote.origin.url", "cat .e\"\"nv", "cat .e?v", "grep -r TOKEN .", "git show HEAD:.env"]) {
+      for (const command of ["ls", "git remote -v", "git config --get remote.origin.url", "cat .e\"\"nv", "cat .e?v", "grep -r TOKEN .", "git show HEAD:config/tokens.ts"]) {
         await expect(hook("Bash", { command }), command).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "MultiCode asks the room before every shell command, including read-only ones." } });
         // In the room, it is an ordinary command approval: Claude Code's reason, and session grants may answer it.
         const suggestions: PermissionUpdate[] = [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: command }], behavior: "allow", destination: "session" }];

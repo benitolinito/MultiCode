@@ -1,4 +1,4 @@
-import { type FileHandle, lstat, readlink, realpath, stat } from "node:fs/promises";
+import { type FileHandle, lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -307,6 +307,9 @@ export const isGitDirectory = (entries: ReadonlySet<string>): boolean => entries
 
 const verdict = (fields: Omit<PolicyVerdict, "sessionGrantable">): PolicyVerdict => ({ ...fields, sessionGrantable: false });
 
+/** A program's own environment variables, which a command names as code more often than as a file (`*.env`). */
+const environmentInCode = /\b(?:process|import\.meta|Deno|Bun)\.env$/;
+
 /** `file` with a leading `~`, `$HOME` or `${HOME}` as `home`, as a shell would read it; anything else unchanged. */
 export function expandHome(file: string, home: string): string {
   return file.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => home);
@@ -572,8 +575,8 @@ export class AgentPolicy {
         if (ask) continue;
         const inGitDirectory = this.gitDirectories.some((directory) => this.within(directory.real, target) || this.within(directory.configured, target));
         // The name as written counts too: after `cd sub`, `../.env` is not where `cwd` puts it.
-        const flagged = relative !== undefined && relative !== "" && (this.protectedWhy(relative) !== undefined || isSensitiveReadPath(relative, this.platform))
-          || isSensitiveReadPath(token, this.platform);
+        const sensitive = !environmentInCode.test(token) && [relative ?? "", token].some((name) => name !== "" && isSensitiveReadPath(name, this.platform));
+        const flagged = sensitive || (relative !== undefined && relative !== "" && this.protectedWhy(relative) !== undefined);
         if (flagged || inGitDirectory) {
           const why = (relative ? this.protectedWhy(relative) : undefined) ?? (inGitDirectory ? gitDirectoryWhy : sensitiveReadWhy);
           ask = verdict({ decision: "ask", rule: "protected-command", path: token, why, bestEffort: true });
@@ -751,7 +754,7 @@ function codexModeSummary(mode: "ask" | "auto-edit" | "plan", enforcement: "full
  * changing, with those it protects only when they exist, less new copies of `unblocked` in subfolders, which those can make.
  */
 const protectedEdits = (names: readonly string[], unblocked: readonly string[] = [], ifPresent: readonly string[] = []) =>
-  `Edits to ${names.join(", ")}${ifPresent.length ? ` and an existing ${ifPresent.join(" or ")}` : ""}${unblocked.length ? ` (but not new ${unblocked.join(", ")} that sandboxed commands make in subfolders)` : ""}`;
+  `Edits to ${names.join(", ")}${ifPresent.length ? ` and an existing ${ifPresent.slice(0, -1).join(", ")} or ${ifPresent.at(-1)}` : ""}${unblocked.length ? ` (but not new ${unblocked.join(", ")} that sandboxed commands make in subfolders)` : ""}`;
 
 /** The rows of the README's policy table: each provider and mode a room can run. */
 const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; mode?: string; enforcement?: "partial"; claudeShell?: ClaudeShell; nestedUnblocked?: true }> = [
@@ -786,11 +789,31 @@ export function agentPolicyMarkdown(): string {
 const protectedNames: readonly string[] = protectedWorkspaceRules.flatMap((rule) => rule.names);
 
 /**
- * Instruction files the Codex profile protects only where they exist. On Linux a missing one would get an empty
- * placeholder for as long as Codex reads or runs something (linuxMountablePath), and Codex reads an empty
- * AGENTS.override.md in place of the repository's AGENTS.md.
+ * Names the Codex profile protects only where they exist, at the workspace root (`*` for any run of characters). On Linux
+ * a missing one would get an empty placeholder for as long as Codex reads or runs something (linuxMountablePath), and
+ * Codex reads an empty AGENTS.override.md in place of the repository's AGENTS.md; other tools take an empty file of these
+ * names for a broken one, and a name with a `*` can't be made in advance.
  */
-export const codexProtectedIfPresent: readonly string[] = ["CLAUDE.local.md", "AGENTS.override.md"];
+export const codexProtectedIfPresent: readonly string[] = [
+  "CLAUDE.local.md", "AGENTS.override.md", "*.code-workspace",
+  ".pre-commit-config.yaml", "lefthook.*", ".lefthook.*", "lefthook-local.*", ".lefthook-local.*",
+  ".yarnrc.yml", ".yarnrc",
+  ".github/actions", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "bitbucket-pipelines.yml", "Jenkinsfile",
+];
+
+/** The absolute paths of the protected names that `workspace` holds at its root, as they are spelled there. */
+async function protectedRootPaths(workspace: string, platform: NodeJS.Platform): Promise<string[]> {
+  const entries = await readdir(workspace).catch(() => []);
+  const below = await Promise.all(protectedNames.filter((name) => name.includes("/")).map(async (name) =>
+    await lstat(path.join(workspace, name)).then(() => true, () => false) ? [name] : []));
+  return [...entries.filter((name) => protectedWorkspaceRule(name, platform)), ...below.flat()].map((name) => path.join(workspace, name));
+}
+
+/** The absolute paths in `workspace` that codexProtectedIfPresent names. */
+export async function presentProtectedPaths(workspace: string, platform: NodeJS.Platform = process.platform): Promise<string[]> {
+  const always = new Set(codexProtectedPaths.map((name) => normalizePolicyPath(name, platform).join("/")));
+  return (await protectedRootPaths(workspace, platform)).filter((file) => !always.has(normalizePolicyPath(path.relative(workspace, file), platform).join("/")));
+}
 
 /**
  * Workspace paths the Codex profile makes read-only, by absolute path: a
@@ -810,7 +833,7 @@ export const nestedProtectedNames: readonly string[] = codexProtectedPaths.filte
  * Protected names that matter only at a project's root, and that packages often ship: a glob refusing them in
  * subfolders would break offline installs and archive extraction.
  */
-const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".mcp.json", ".multicode"]);
+const readAtRootOnly: ReadonlySet<string> = new Set([".lfsconfig", ".husky", ".idea", ".cursor", ".windsurf", ".devcontainer", ".devcontainer.json", ".mcp.json", ".multicode"]);
 
 /**
  * The nested names a sandboxed command also cannot create directly (the Codex profile's nestedProtectedGlob): the

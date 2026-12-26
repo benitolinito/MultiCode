@@ -5,16 +5,22 @@
  * File-identity checks live in `@multicode/agent-adapters`' AgentPolicy.
  */
 
-const shareableEnvironmentTemplates = new Set([".env.example", ".env.sample", ".env.template"]);
+const shareableEnvironmentTemplates = new Set([".env.example", ".env.sample", ".env.template", "example.env", "sample.env", "template.env", ".dev.vars.example"]);
 
-/** Names (lower case, `*` for any run of characters) that hold secrets wherever they are: `.env` files and private keys. */
-const secretNames: readonly string[] = [".env", ".env.*", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.pem", "*.key", "*.p12", "*.pfx"];
+/** Names (lower case, `*` for any run of characters) that hold secrets wherever they are: `.env` files, an editor's backup of one, and private keys. */
+const secretNames: readonly string[] = [".env", ".env.*", ".env~", "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "*.pem", "*.key", "*.p12", "*.pfx"];
 
 /**
  * Names of tool settings that can hold a token, and that many repositories track without one. They ask before a read and
  * stay on the host like the names above, but never keep a room from starting: see isCredentialPath.
  */
-const credentialStoreNames: readonly string[] = [".envrc", ".npmrc", ".netrc", "_netrc", ".git-credentials", ".pypirc"];
+const credentialStoreNames: readonly string[] = [
+  ".envrc", ".npmrc", ".yarnrc.yml", ".netrc", "_netrc", ".git-credentials", ".pypirc",
+  "*.env", ".dev.vars", ".dev.vars.*", "*.tfvars", "*.tfvars.json", "*.tfstate", "*.tfstate.*",
+];
+
+/** The same, for names that say so only in their folder: a project's own copy of a store that is usually in the home directory. */
+const credentialStorePaths: readonly string[] = [".aws/credentials", ".cargo/credentials", ".cargo/credentials.toml", ".docker/config.json", ".kube/config"];
 
 /** What in a git directory can hold a token: its config, whose remote URLs often embed one, and its credential store. */
 const gitSecretNames: readonly string[] = ["config", "config.worktree", "credentials"];
@@ -22,6 +28,7 @@ const gitSecretNames: readonly string[] = ["config", "config.worktree", "credent
 const namesPattern = (names: readonly string[]) => new RegExp(`^(?:${names.map((name) => name.split("*").map((part) => part.replace(/\./g, "\\.")).join(".*")).join("|")})$`, "s");
 const secretNamePattern = namesPattern(secretNames);
 const credentialStorePattern = namesPattern(credentialStoreNames);
+const credentialStoreSegments = credentialStorePaths.map((file) => file.split("/"));
 
 /**
  * Whether any segment of `file` is a name `matches` knows. A segment counts when its lowercase form, its folded form
@@ -55,7 +62,9 @@ export function isSensitiveWorkspacePath(file: string): boolean {
  * what must not go out.
  */
 export function isCredentialPath(file: string, platform: PolicyPlatform = defaultPlatform()): boolean {
-  return someSegment(file, platform, (name) => isSecretName(name) || credentialStorePattern.test(name));
+  if (someSegment(file, platform, (name) => isSecretName(name) || (!shareableEnvironmentTemplates.has(name) && credentialStorePattern.test(name)))) return true;
+  const segments = normalizePolicyPath(file, platform);
+  return credentialStoreSegments.some((store) => segments.some((_, index) => store.every((part, offset) => segments[index + offset] === part)));
 }
 
 /** `name` as a glob that matches it in any case, which ripgrep's globs otherwise don't. */
@@ -66,7 +75,7 @@ const anyCaseGlob = (name: string): string => name.replace(/[a-z]/g, (letter) =>
  * are left out whole: a search that names one is judged by its path. Matched in any case. `.env` templates are left
  * out with the rest, since a glob can't except them; a search that names one puts it back.
  */
-export const sensitiveSearchGlobs: readonly string[] = [...secretNames, ...credentialStoreNames, ".git"].map((name) => `**/${anyCaseGlob(name)}`);
+export const sensitiveSearchGlobs: readonly string[] = [...secretNames, ...credentialStoreNames, ...credentialStorePaths, ".git"].map((name) => `**/${anyCaseGlob(name)}`);
 
 /** A Node-style platform name; only `win32` changes how names are normalized. */
 export type PolicyPlatform = string;
@@ -135,7 +144,8 @@ function longName(name: string): string {
 let aliased: readonly string[] | undefined;
 /** The names, folded, that longName looks for. */
 function aliasedNames(): readonly string[] {
-  aliased ??= [...new Set([...protectedWorkspaceRules.flatMap((rule) => rule.names.flatMap((name) => name.split("/"))), ...secretNames.filter((name) => !name.includes("*")), ...credentialStoreNames].map(foldPolicyCase))];
+  aliased ??= [...new Set([...protectedWorkspaceRules.flatMap((rule) => rule.names), ...secretNames, ...credentialStoreNames, ...credentialStorePaths]
+    .flatMap((name) => name.split("/")).filter((name) => !name.includes("*")).map(foldPolicyCase))];
   return aliased;
 }
 
@@ -172,8 +182,9 @@ export interface ProtectedWorkspaceRule {
   /** The names this rule matches, for documentation. */
   pattern: string;
   /**
-   * The names it protects, as workspace-relative paths: a single name protects it at any depth, and a
-   * path with a slash protects it at the workspace root only. The Codex sandbox profile is built from these.
+   * The names it protects, as workspace-relative paths: a single name protects it at any depth (`*` stands for any run
+   * of characters), and a path with a slash protects it at the workspace root only. The Codex sandbox profile is built
+   * from these.
    */
   names: readonly string[];
   /** Why changing a matching path needs approval. */
@@ -182,10 +193,12 @@ export interface ProtectedWorkspaceRule {
   matches(segments: readonly string[]): boolean;
 }
 
-/** A rule's names and matcher for names protected at any depth. */
-const anyDepth = (names: readonly string[]): Pick<ProtectedWorkspaceRule, "names" | "matches"> => {
+/** A rule's names, and the matcher for them. */
+const named = (names: readonly string[]): Pick<ProtectedWorkspaceRule, "names" | "matches"> => {
   const folded = names.map(foldPolicyCase);
-  return { names, matches: (segments) => segments.some((segment) => folded.includes(segment)) };
+  const anywhere = namesPattern(folded.filter((name) => !name.includes("/")));
+  const atRoot = folded.filter((name) => name.includes("/")).map((name) => name.split("/"));
+  return { names, matches: (segments) => segments.some((segment) => anywhere.test(segment)) || atRoot.some((parts) => parts.every((part, index) => segments[index] === part)) };
 };
 
 /** The files Claude Code and Codex read as instructions when they start, written as the agents look for them. */
@@ -199,58 +212,57 @@ export const protectedWorkspaceRules: readonly ProtectedWorkspaceRule[] = [
   {
     id: "git-directory", pattern: ".git (any depth)",
     why: "Git's own data: hooks and config here run code on the host's next git command.",
-    ...anyDepth([".git"]),
+    ...named([".git"]),
   },
   {
     id: "agent-settings", pattern: ".claude/, .codex/, .agents/ (any depth)",
     why: "Agent settings can approve tools, add hooks or change instructions for every later turn.",
-    ...anyDepth([".claude", ".codex", ".agents"]),
+    ...named([".claude", ".codex", ".agents"]),
   },
   {
     id: "agent-instructions", pattern: `${agentInstructionFiles.join(", ")} (any depth)`,
     why: "Agents follow this file in every later turn, whoever prompts, and in the host's own sessions.",
-    ...anyDepth(agentInstructionFiles),
+    ...named(agentInstructionFiles),
   },
   {
-    id: "editor-settings", pattern: ".vscode/, .idea/, .cursor/, .windsurf/ (any depth)",
+    id: "editor-settings", pattern: ".vscode/, .idea/, .cursor/, .windsurf/, *.code-workspace (any depth)",
     why: "Editor settings, tasks and hooks can run programs when the workspace is opened.",
-    ...anyDepth([".vscode", ".idea", ".cursor", ".windsurf"]),
+    ...named([".vscode", ".idea", ".cursor", ".windsurf", "*.code-workspace"]),
   },
   {
-    id: "container-settings", pattern: ".devcontainer/ (any depth)",
+    id: "container-settings", pattern: ".devcontainer/, .devcontainer.json (any depth)",
     why: "Dev container settings run commands when a container is built or opened.",
-    ...anyDepth([".devcontainer"]),
+    ...named([".devcontainer", ".devcontainer.json"]),
   },
   {
-    id: "git-hooks", pattern: ".husky/ (any depth)",
-    why: "Husky hooks run on every commit or push.",
-    ...anyDepth([".husky"]),
+    id: "git-hooks", pattern: ".husky/, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.* (any depth)",
+    why: "Git hooks defined here run on every commit or push.",
+    ...named([".husky", ".pre-commit-config.yaml", "lefthook.*", ".lefthook.*", "lefthook-local.*", ".lefthook-local.*"]),
   },
   {
     id: "multicode-settings", pattern: ".multicode/ (any depth)",
     why: "MultiCode's own workspace settings.",
-    ...anyDepth([".multicode"]),
+    ...named([".multicode"]),
   },
   {
-    id: "environment-loader", pattern: ".envrc (any depth)",
-    why: "direnv runs .envrc when a shell enters the directory.",
-    ...anyDepth([".envrc"]),
+    id: "environment-loader", pattern: ".envrc, .yarnrc.yml, .yarnrc (any depth)",
+    why: "direnv runs .envrc when a shell enters the directory, and Yarn runs the program its settings name.",
+    ...named([".envrc", ".yarnrc.yml", ".yarnrc"]),
   },
   {
     id: "mcp-servers", pattern: ".mcp.json (any depth)",
     why: "MCP server definitions start programs for agents.",
-    ...anyDepth([".mcp.json"]),
+    ...named([".mcp.json"]),
   },
   {
     id: "git-attributes", pattern: ".gitattributes, .lfsconfig (any depth)",
     why: "Git attributes pick the filter programs git runs when files are checked out or staged, and .lfsconfig picks the server Git LFS contacts.",
-    ...anyDepth([".gitattributes", ".lfsconfig"]),
+    ...named([".gitattributes", ".lfsconfig"]),
   },
   {
-    id: "ci-workflows", pattern: ".github/workflows/ (root only)",
+    id: "ci-workflows", pattern: ".github/workflows/, .github/actions/, .gitlab-ci.yml, .circleci/, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile (.github at the root only)",
     why: "CI workflows run with the repository's secrets when pushed.",
-    names: [".github/workflows"],
-    matches: (segments) => segments[0] === ".github" && segments[1] === "workflows",
+    ...named([".github/workflows", ".github/actions", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "bitbucket-pipelines.yml", "Jenkinsfile"]),
   },
 ];
 

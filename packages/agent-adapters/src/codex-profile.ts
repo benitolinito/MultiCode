@@ -4,7 +4,7 @@ import { isSensitiveWorkspacePath, normalizePolicySegment } from "@multicode/pro
 import { followedTarget } from "./codex-permissions.js";
 import { credentialLinksLeftWarning, profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
 import type { JsonObject } from "./json.js";
-import { type AgentPolicy, codexProtectedIfPresent, codexProtectedPaths, nestedGlobbedNames } from "./policy.js";
+import { type AgentPolicy, codexProtectedPaths, nestedGlobbedNames, presentProtectedPaths } from "./policy.js";
 
 /** The id of the Codex permission profile MultiCode defines for a room. */
 export const codexRoomProfileId = "multicode-room";
@@ -445,10 +445,9 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
         // Commands can't write there anyway, and a mount on a missing path might fail.
         && (!found.linked || policy.platform !== "linux" || writable.some((folder) => policy.isWithin(folder, entry)))));
   };
-  const present = await Promise.all(codexProtectedIfPresent.map((name) => path.join(workspace, name)).map(async (file) => await lstat(file).then(() => true, () => false) ? [file] : []));
   const protectedPaths = [
     ...codexProtectedPaths.map((name) => path.join(workspace, ...name.split("/"))),
-    ...present.flat(),
+    ...await presentProtectedPaths(workspace, policy.platform),
     ...policy.gitDirectoryPaths().filter((folder) => !input.repositories?.includes(folder)),
     ...policy.extraProtectedFiles().map((file) => path.resolve(workspace, file)),
   ];
