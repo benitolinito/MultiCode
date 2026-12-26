@@ -19,7 +19,7 @@ import { constants, existsSync } from "node:fs";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { committedFileCheck, repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
+import { committedFileCheck, repositoryConfigFiles, repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
 import { execAgentFile } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
 import { agentRunError, detectAgentLogin, hasPlanConsent, loginFolder, planConsentText, rememberPlanConsent } from "./agent-login.js";
@@ -177,8 +177,8 @@ export function legacyModeNotice(threadId: string, displayName: string, mode: st
 
 /**
  * The agent policy's host inputs, built once per agent: host-control paths
- * from the environment, and the repository's git directories and the
- * workspace files its git config pulls in. A workspace git cannot read keeps
+ * from the environment, and the repository's git directories, the config
+ * files git reads and the workspace files its git config pulls in. A workspace git cannot read keeps
  * the built-in rules only.
  */
 export async function agentPolicyOptions(cwd: string = process.cwd(), environment: NodeJS.ProcessEnv = process.env): Promise<AgentPolicyOptions> {
@@ -186,15 +186,17 @@ export async function agentPolicyOptions(cwd: string = process.cwd(), environmen
     .split(path.delimiter)
     .map((entry) => entry.trim())
     .filter((entry) => entry && path.isAbsolute(entry));
-  const [gitDirectories, extraProtected, isCommittedFile] = await Promise.all([
+  const [gitDirectories, extraProtected, gitConfigFiles, isCommittedFile] = await Promise.all([
     repositoryGitDirectories(cwd).catch(() => []),
     repositoryControlFiles(cwd).catch(() => []),
+    repositoryConfigFiles(cwd).catch(() => []),
     committedFileCheck(cwd).catch(() => undefined),
   ]);
   return {
     ...(hostControlPaths.length ? { hostControlPaths } : {}),
     ...(gitDirectories.length ? { gitDirectories } : {}),
     ...(extraProtected.length ? { extraProtected } : {}),
+    ...(gitConfigFiles.length ? { gitConfigFiles } : {}),
     ...(isCommittedFile ? { isCommittedFile } : {}),
   };
 }

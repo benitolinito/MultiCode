@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { committedFileCheck, repositoryControlFiles, repositoryGitDirectories } from "./index.js";
+import { committedFileCheck, repositoryConfigFiles, repositoryControlFiles, repositoryGitDirectories } from "./index.js";
 
 const run = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => run("git", args, { cwd });
@@ -56,6 +56,18 @@ describe("repositoryControlFiles", () => {
     await git(root, "config", "include.path", "../../outside.gitconfig");
     await git(root, "config", "core.hooksPath", "/usr/local/hooks");
     expect(await repositoryControlFiles(root)).toEqual([]);
+  });
+});
+
+describe("repositoryConfigFiles", () => {
+  it("reports each config file git reads, in .git and out of it, and no hooks path", async () => {
+    const root = await repository();
+    await writeFile(path.join(root, ".git", "private.inc"), "[user]\n\tname = Someone\n");
+    await git(root, "config", "include.path", "private.inc");
+    await git(root, "config", "--add", "include.path", "../missing.gitconfig");
+    await git(root, "config", "core.hooksPath", ".githooks");
+    const files = (await repositoryConfigFiles(root)).filter((file) => file.startsWith(root));
+    expect(files).toEqual([path.join(root, ".git", "config"), path.join(root, ".git", "private.inc"), path.join(root, "missing.gitconfig")]);
   });
 });
 

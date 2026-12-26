@@ -36,6 +36,8 @@ export interface AgentPolicyOptions {
   hostControlPaths?: string[];
   /** The repository's absolute git directory and common directory, which a linked worktree keeps outside the workspace. */
   gitDirectories?: string[];
+  /** The absolute paths of the config files git reads for the repository. Reading one asks, as reading `.git/config` does. */
+  gitConfigFiles?: string[];
   /**
    * Whether a workspace-relative file is exactly what the repository has committed, so everyone in the room has it
    * already. An ordinary tracked `.npmrc` or `.envrc` is then read without asking, and one the host added a token to
@@ -344,6 +346,7 @@ export class AgentPolicy {
     private readonly extraProtectedSources: readonly string[],
     /** Where the root's CLAUDE.md or AGENTS.md leads when it is a link, normalized. */
     private readonly instructionTargets: readonly string[][],
+    private readonly gitConfigFiles: readonly Anchor[],
     private readonly isCommittedFile: (file: string) => Promise<boolean>,
   ) {}
 
@@ -367,7 +370,8 @@ export class AgentPolicy {
       const relative = path.relative(workspace, real);
       return escapes(relative) ? [] : [normalizePolicyPath(relative, platform)];
     }))).flat().filter((segments) => segments.length > 0);
-    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources, instructionTargets, options.isCommittedFile ?? (async () => false));
+    const configFiles = await Promise.all((options.gitConfigFiles ?? []).map((file) => anchor(path.resolve(workspace, file))));
+    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources, instructionTargets, configFiles, options.isCommittedFile ?? (async () => false));
   }
 
   /** MultiCode's data directory and the other host-control directories, as real paths. */
@@ -466,6 +470,13 @@ export class AgentPolicy {
     return false;
   }
 
+  /** Whether `real` is a config file git reads for the repository, other than one that is only what is committed. */
+  private async isGitConfigRead(real: string, relative: string, ancestors: ReadonlyArray<{ path: string; identity: string }>): Promise<boolean> {
+    const own = ancestors.find((entry) => entry.path === real)?.identity;
+    const isConfig = this.gitConfigFiles.some((file) => (own !== undefined && file.identity === own) || this.comparable(file.real) === this.comparable(real));
+    return isConfig && (isGitMetadataPath(relative, this.platform) || !await this.isCommittedFile(relative).catch(() => false));
+  }
+
   /** Whether a name asks before it is read; a tool's credential file (isCredentialPath) that is only the committed one doesn't. */
   private async isSensitiveRead(real: string, names: readonly string[]): Promise<boolean> {
     if (!names.some((name) => isSensitiveReadPath(name, this.platform))) return false;
@@ -475,11 +486,11 @@ export class AgentPolicy {
 
   /**
    * What a search leaves out unless the room approves it: the files a read would ask about (sensitiveSearchGlobs), every
-   * git directory, and the host-control paths, credential stores and git directories kept in the workspace. As globs for
+   * git directory, and the host-control paths, credential stores, git directories and git config files kept in the workspace. As globs for
    * ripgrep run in `cwd`, where the last one that matches a file wins, so they go after the search's own.
    */
   searchExclusions(cwd: string = this.workspace): string[] {
-    const inside = [...this.hostControl, ...this.credentials, ...this.gitDirectories].flatMap((entry) => [entry.real, entry.configured])
+    const inside = [...this.hostControl, ...this.credentials, ...this.gitDirectories, ...this.gitConfigFiles].flatMap((entry) => [entry.real, entry.configured])
       .filter((target) => target !== this.workspace && this.within(this.workspace, target) && path.basename(target) !== ".git");
     // A pattern is matched against the path from `cwd`, and against the whole path for files outside it. Characters with a
     // meaning in a glob, and the spaces and commas filters are split at, match as any one character.
@@ -544,7 +555,7 @@ export class AgentPolicy {
       if (protectedWhy) return verdict({ decision: "ask", rule: "protected-write", path: access.path, why: protectedWhy });
     }
     if (access.operation === "read" || access.operation === "search") {
-      if (gitHit.some((inner) => isGitSecretFile(inner, this.platform)) || await this.isSensitiveRead(realRelative, names)) {
+      if (gitHit.some((inner) => isGitSecretFile(inner, this.platform)) || await this.isSensitiveRead(realRelative, names) || await this.isGitConfigRead(real, realRelative, ancestors)) {
         return verdict({ decision: "ask", rule: "sensitive-read", path: access.path, why: sensitiveReadWhy });
       }
     }

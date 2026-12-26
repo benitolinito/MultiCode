@@ -41,7 +41,7 @@ async function fixture(): Promise<Fixture> {
   return { base, workspace, home, dataDirectory, hostControl };
 }
 
-async function policyFor(paths: Fixture, extra: { extraProtected?: string[]; gitDirectories?: string[]; platform?: NodeJS.Platform; isCommittedFile?: (file: string) => Promise<boolean> } = {}): Promise<AgentPolicy> {
+async function policyFor(paths: Fixture, extra: { extraProtected?: string[]; gitDirectories?: string[]; gitConfigFiles?: string[]; platform?: NodeJS.Platform; isCommittedFile?: (file: string) => Promise<boolean> } = {}): Promise<AgentPolicy> {
   // No environment, so a credential store the developer's shell moved does not change what these tests expect.
   return AgentPolicy.create({ workspace: paths.workspace, home: paths.home, hostControlPaths: [paths.hostControl], environment: {}, ...extra });
 }
@@ -178,6 +178,24 @@ describe("AgentPolicy.evaluate", () => {
     expect(asked).toEqual(["pkg/.npmrc", ".envrc"]);
     const failing = await policyFor(paths, { isCommittedFile: () => Promise.reject(new Error("no git")) });
     expect(await failing.evaluate({ operation: "read", path: ".npmrc" })).toMatchObject({ decision: "ask" });
+  });
+
+  it("asks to read or search a config file git reads, wherever it is, but not one that is only what is committed", async () => {
+    const paths = await fixture();
+    const inGit = path.join(paths.workspace, ".git", "private.inc");
+    const beside = path.join(paths.workspace, "private.gitconfig");
+    for (const file of [inGit, beside]) await writeFile(file, "[http]\n");
+    await symlink(beside, path.join(paths.workspace, "notes.txt"));
+    const gitConfigFiles = [path.join(paths.workspace, ".git", "config"), inGit, beside, path.join(paths.home, ".gitconfig")];
+    const policy = await policyFor(paths, { gitConfigFiles });
+    for (const operation of ["read", "search"] as const) for (const file of [".git/private.inc", "private.gitconfig", "notes.txt"]) {
+      expect(await policy.evaluate({ operation, path: file }), `${operation} ${file}`).toMatchObject({ decision: "ask", rule: "sensitive-read" });
+    }
+    expect(await policy.evaluate({ operation: "read", path: ".git/HEAD" })).toMatchObject({ decision: "allow" });
+    expect(policy.searchExclusions()).toContain("!/private.gitconfig");
+    const committed = await policyFor(paths, { gitConfigFiles, isCommittedFile: async () => true });
+    expect(await committed.evaluate({ operation: "read", path: "private.gitconfig" })).toMatchObject({ decision: "allow" });
+    expect(await committed.evaluate({ operation: "read", path: ".git/private.inc" })).toMatchObject({ decision: "ask" });
   });
 
   it("asks before a search in a git directory, which can print its config", async () => {
