@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { sandboxRetryNotice } from "./codex-policy.js";
 import { CodexAppServerAdapter, type CodexSpawn, defaultCodexSpawn } from "./codex.js";
 import { binaryTestsEnabled, type Cleanup, type CodexLaunchOptions, codexAdapterAgainst, codexBinary, codexHomeEnvironment, createTempWorkspace, recordEvents } from "./test-support/binary-agents.js";
+import { parseAgentVersion } from "./versions.js";
 import { type OpenAIScriptEntry, offeredToolNames, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
 
 const timeout = 120_000;
@@ -80,6 +81,13 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     const completed = () => agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
     return { server, workspace, agent, raw, failure, approvals, completed, turnId };
   }
+
+  // letsRenameHolders reads the version there.
+  it("says its version in initialize's userAgent", async () => {
+    const run = await inMode("ask", []);
+    await run.completed();
+    expect(run.raw.join(""), run.failure()).toContain(`"userAgent":"multicode/${parseAgentVersion(codex!.version ?? "")} `);
+  }, timeout);
 
   /** Everything the room would see from the run, as one string. */
   const roomSees = (run: { agent: { events: { all: unknown[] } } }) => JSON.stringify(run.agent.events.all);

@@ -24,8 +24,8 @@ import { type AgentDiagnostic, type AgentDiagnosticSink, deliverDiagnostic, diag
 import { type ItemOf, type JsonRpcMessage, type Loose, codexModels, codexQuestions, codexContextUsage, codexApprovalRequest, codexTokenUsage, createCodexNormalizationState, fileChangeApprovalDetails, forgetTurnFileChanges, loose, normalizeCodexMessage, numberOrNull, serverRequestRouteFor, subagentEvent, unsupportedRequestReply } from "./codex-normalize.js";
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexProjectInstructions, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, loadedProjectLayer, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
-import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
+import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, letsRenameHolders } from "./codex-profile.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, renamableHoldersWarning, sandboxReasons, scanTruncatedWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName, roomPath } from "./tools.js";
@@ -392,6 +392,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private profile: CodexRoomProfile | undefined;
   /** The protected paths the room was told lead elsewhere now (checkMovedPaths). */
   private readonly movedPaths = new Set<string>();
+  /** What initialize said Codex is, with its version. */
+  private userAgent: string | undefined;
+  /** Commands of this Codex can rename a folder above a protected path (letsRenameHolders), so that is looked for too. */
+  private renamableHolders = false;
   /** The nested protected names to look for after commands, and the workspace-relative copies already known. */
   private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string> } | undefined;
   /**
@@ -683,13 +687,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private async checkMovedPaths(turnId: string | undefined): Promise<boolean> {
     const { profile, policy } = this;
     if (!this.profileActive || !profile || !policy) return false;
-    const moved = await profile.moved().catch(() => []);
+    const renamed = this.renamableHolders ? await profile.renamed() : [];
+    const moved = [...await profile.moved().catch(() => []), ...renamed];
     const fresh = moved.filter((file) => !this.movedPaths.has(file));
     if (fresh.length) {
       for (const file of fresh) this.movedPaths.add(file);
       const text = movedPathsWarning(fresh.map((file) => path.relative(policy.workspace, file)));
       this.diagnose({ level: "notice", text });
       this.eventQueue.push(agentStatus(this.threadId ?? "", "warning", text, { turnId, tone: "warning" }));
+      // The turn's next command could reach the path by its new name.
+      if (renamed.length && !this.stopping) void this.interrupt().catch(() => undefined);
     }
     return this.movedPaths.size > 0;
   }
@@ -764,6 +771,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     this.profileActive = true;
     this.sandbox = { enforcement: "full", warnings: this.sandbox.warnings };
+    this.renamableHolders = profile.holdsFolders && letsRenameHolders(this.policy?.platform ?? process.platform, this.userAgent);
+    if (this.renamableHolders) this.warn(renamableHoldersWarning);
     await this.selfTest(cwd, profile);
   }
 
@@ -815,10 +824,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   private async initialize(): Promise<void> {
-    await this.request("initialize", {
+    const result = await this.request("initialize", {
       clientInfo: { name: "multicode", title: "MultiCode", version: this.options.clientVersion ?? productVersion },
       capabilities: { experimentalApi: true },
     } satisfies CodexInitializeParams);
+    this.userAgent = string(result.userAgent);
     this.notify("initialized", {});
   }
 

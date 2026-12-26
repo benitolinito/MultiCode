@@ -1,10 +1,12 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion, PromptNotSentError } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type CodexPathContext, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, resolvedPermissions, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
 import { revisePlanText, sandboxRetryNotice, untrustedProjects } from "./codex-policy.js";
+import { letsRenameHolders } from "./codex-profile.js";
+import { renamableHoldersWarning } from "./codex-sandbox.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
 import { WindowsCommandLineTooLong } from "./windows-spawn.js";
@@ -1604,7 +1606,7 @@ describe("CodexAppServerAdapter permission profile", () => {
       command("cmd_1");
       await vi.waitFor(() => expect(room.told()).toHaveLength(1));
       // What the host does comes before the paths, which can be long enough to be cut off.
-      expect(room.told()[0]).toMatchObject({ turnId: "turn_1", tone: "warning", text: expect.stringMatching(/a link was added, changed or removed\), so MultiCode stops Codex as soon as no turn is running\. .*the host checks them and restarts the room: reloading the VS Code window keeps this room; from the terminal, .*\. Check: CLAUDE\.md$/) });
+      expect(room.told()[0]).toMatchObject({ turnId: "turn_1", tone: "warning", text: expect.stringMatching(/a link was added, changed or removed, or a folder above them renamed or replaced\), so MultiCode stops Codex as soon as no turn is running\. .*the host checks them and restarts the room: reloading the VS Code window keeps this room; from the terminal, .*\. Check: CLAUDE\.md$/) });
       command("cmd_2");
       await room.fake.flush();
       expect(room.fake.killed).toEqual([]);
@@ -1700,6 +1702,60 @@ describe("CodexAppServerAdapter permission profile", () => {
       await room.prompt("turn_2");
       expect(room.told()).toEqual([]);
       await room.adapter.stop();
+    });
+  });
+
+  describe("when a command renames a folder that holds a protected path", () => {
+    it("knows which Codex lets it", () => {
+      const agent = (version: string) => `multicode/${version} (Ubuntu 24.4.0; x86_64) dumb (multicode; 0.8.2)`;
+      expect(["0.157.0", "0.177.0", "0.178.0-alpha.1"].map((version) => letsRenameHolders("linux", agent(version)))).toEqual([true, true, true]);
+      expect(["0.178.0", "0.180.0", "1.0.0"].map((version) => letsRenameHolders("linux", agent(version)))).toEqual([false, false, false]);
+      expect([letsRenameHolders("darwin", agent("0.157.0")), letsRenameHolders("linux", undefined)]).toEqual([false, false]);
+    });
+
+    async function nestedRoom(version: string) {
+      const paths = await profileFixture();
+      const at = (...parts: string[]) => path.join(paths.workspace, ...parts);
+      await mkdir(at("pkg", "lib", ".git"), { recursive: true });
+      const fake = scriptedCodex();
+      const { adapter } = await startProfiled(paths, { fake, handlers: { initialize: () => ({ result: { userAgent: `multicode/${version} (test)` } }) } });
+      const events: AgentEvent[] = [];
+      void (async () => { for await (const event of adapter.events()) events.push(event); })();
+      const sending = adapter.sendPrompt({ promptId: "p", text: "Go" });
+      for (;;) {
+        const message = await fake.nextWrite();
+        if (message.id !== undefined && message.method) fake.send({ id: message.id, result: message.method === "turn/start" ? { turn: { id: "turn_1" } } : {} });
+        if (message.method === "turn/start") break;
+      }
+      await sending;
+      const command = () => fake.send({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id: "c", command: "x", cwd: paths.workspace, status: "completed", exitCode: 0, aggregatedOutput: "" } } });
+      const told = () => events.filter((event) => event.type === "agent.status" && event.text.includes("lead elsewhere"));
+      return { at, fake, adapter, command, told };
+    }
+
+    it("warns, and stops the turn once one is renamed or replaced, with a Codex that can't refuse it", async () => {
+      const room = await nestedRoom("0.177.0");
+      expect(room.adapter.sandboxStatus().warnings).toContain(renamableHoldersWarning);
+      // What a folder holds may change.
+      await writeFile(room.at("pkg", "lib", "made"), "x");
+      room.command();
+      await vi.waitFor(() => expect(sent(room.fake, "command/exec").length).toBeGreaterThan(0));
+      expect(room.told()).toEqual([]);
+      await rename(room.at("pkg"), room.at("elsewhere"));
+      await mkdir(room.at("pkg", "lib", ".git"), { recursive: true });
+      room.command();
+      await vi.waitFor(() => expect(sent(room.fake, "turn/interrupt")).toHaveLength(1));
+      expect(room.told()).toMatchObject([{ text: expect.stringContaining(path.join("pkg", "lib", ".git")) }]);
+      await room.adapter.stop();
+    });
+
+    it("leaves it to the sandbox of a newer one", async () => {
+      const room = await nestedRoom("0.178.0");
+      expect(room.adapter.sandboxStatus().warnings).not.toContain(renamableHoldersWarning);
+      await rename(room.at("pkg"), room.at("elsewhere"));
+      room.command();
+      await room.adapter.stop();
+      expect(room.told()).toEqual([]);
     });
   });
 

@@ -14,14 +14,14 @@
  */
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { PromptNotSentError } from "@multicode/protocol";
 import { CodexAppServerAdapter, codexRoomLaunchFlags } from "./codex.js";
-import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, tomlValue } from "./codex-profile.js";
+import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, letsRenameHolders, tomlValue } from "./codex-profile.js";
 import { credentialSnapshotWarning } from "./codex-sandbox.js";
 import { AgentPolicy, nestedGlobbedNames } from "./policy.js";
 import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
@@ -58,13 +58,19 @@ function appServer(executable: string, args: string[], cwd: string, env: NodeJS.
       pending.delete(message.id);
     }
   });
+  let userAgent: string | undefined;
   const request = (method: string, params: Record<string, unknown>) => new Promise<Record<string, unknown>>((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, (message) => message.error ? reject(new Error(`${method}: ${message.error.message ?? "failed"}\n${stderr.join("")}`)) : resolve(message.result ?? {}));
+    pending.set(id, (message) => {
+      if (method === "initialize") userAgent = message.result?.userAgent as string | undefined;
+      if (message.error) reject(new Error(`${method}: ${message.error.message ?? "failed"}\n${stderr.join("")}`));
+      else resolve(message.result ?? {});
+    });
     child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
   });
   return {
     request,
+    userAgent: () => userAgent,
     notify: (method: string, params: Record<string, unknown>) => { child.stdin.write(`${JSON.stringify({ method, params })}\n`); },
     stop: () => { child.kill("SIGTERM"); },
   };
@@ -379,6 +385,30 @@ describe.skipIf(!codex?.available)(`Codex sandbox with links for protected paths
     expect((await sh("echo ran")).stdout).toBe("ran\n");
     expect((await sh(`cat ${name}; cat ${target}`)).stdout).not.toContain(secret);
     expect((await lstat(path.join(workspace, name))).isSymbolicLink()).toBe(true);
+  }, timeout);
+
+  // The paths are protected by name, so a folder on the way to one must keep its own. Codex's bubblewrap sandbox sees to
+  // that from 0.178; with an older one MultiCode only finds such a rename afterwards.
+  it("refuses to rename a folder that holds a protected path or a hidden file, or finds it renamed", async () => {
+    const holders = ["pkg/nested", "conf/deep"];
+    const { workspace, start } = await room(async (folder) => {
+      for (const holder of holders) await mkdir(path.join(folder, holder), { recursive: true });
+      await mkdir(path.join(folder, "pkg", "nested", ".vscode"));
+      await writeFile(path.join(folder, "conf", "deep", ".env.backup"), `TOKEN=${secret}\n`);
+      await mkdir(path.join(folder, "plain"));
+    });
+    const { profile, server, sh } = await start();
+    // Codex's policy on macOS may refuse this too, for the profile's globs.
+    if (linux) expect((await sh("mv plain renamed")).exitCode).toBe(0);
+    expect(await profile.renamed()).toEqual([]);
+    const lets = letsRenameHolders(process.platform, server.userAgent());
+    for (const holder of [...holders, "pkg", "conf"]) {
+      const result = await sh(`mv ${holder} moved-away`);
+      expect(result.exitCode === 0, `${holder}: ${result.stderr}`).toBe(lets);
+      expect(await profile.renamed().then((found) => found.length > 0), holder).toBe(lets);
+      if (lets) await rename(path.join(workspace, "moved-away"), path.join(workspace, holder));
+    }
+    expect((await sh("cat conf/deep/.env.backup")).stdout).not.toContain(secret);
   }, timeout);
 
   it.runIf(linux)("finds a link a command replaced, and one made during the room, and runs commands again with the profile made again", async () => {

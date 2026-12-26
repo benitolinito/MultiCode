@@ -5,6 +5,7 @@ import { followedTarget } from "./codex-permissions.js";
 import { credentialLinksLeftWarning, profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
 import type { JsonObject } from "./json.js";
 import { type AgentPolicy, codexProtectedIfPresent, codexProtectedPaths, nestedGlobbedNames } from "./policy.js";
+import { compareVersions } from "./versions.js";
 
 /** The id of the Codex permission profile MultiCode defines for a room. */
 export const codexRoomProfileId = "multicode-room";
@@ -226,6 +227,23 @@ export interface CodexRoomProfile {
    * led to nothing, or to something else, then.
    */
   moved: () => Promise<string[]>;
+  /** Whether commands can write above a path the profile names, but for the workspace and temporary folders themselves: whether `renamed` watches any folder. */
+  holdsFolders: boolean;
+  /**
+   * The paths the profile names, of those it had at launch, that are under a folder no longer the one it was: renamed,
+   * or replaced. For a Codex that lets a command do that (letsRenameHolders), after which the path is protected in name only.
+   */
+  renamed: () => Promise<string[]>;
+}
+
+/**
+ * Whether this Codex lets a command rename a folder that holds a path its profile makes read-only or hides, and so reach
+ * the path by another name: its bubblewrap sandbox did before 0.178, which mounts those folders in place. Its Seatbelt
+ * policy on macOS refuses it (from 0.157 at least). `userAgent` is initialize's, such as `multicode/0.180.0 (…)`.
+ */
+export function letsRenameHolders(platform: string, userAgent: string | undefined): boolean {
+  const version = /^[^/]*\/(\d+\.\d+\.\d+\S*)/.exec(userAgent ?? "")?.[1];
+  return platform === "linux" && version !== undefined && compareVersions(version, "0.178.0") < 0;
 }
 
 /**
@@ -376,6 +394,9 @@ async function leads(target: string, writable: readonly string[], policy: AgentP
 /** What is at a path: undefined when nothing is, or that can't be told. */
 type Kind = "file" | "folder" | "other" | undefined;
 const kindOf = (file: string): Promise<Kind> => stat(file).then((entry) => entry.isFile() ? "file" : entry.isDirectory() ? "folder" : "other", () => undefined);
+
+/** What a folder is whatever it is named: undefined when nothing is there. */
+const identityOf = (folder: string): Promise<string | undefined> => lstat(folder, { bigint: true }).then((entry) => `${entry.dev}:${entry.ino}`, () => undefined);
 
 /** Linux's own folders: commands don't run without them, and they hold no credentials of the host's. */
 const systemFolders = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/nix", "/dev", "/proc", "/sys"];
@@ -538,6 +559,14 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     "-c", `permissions.${id}.filesystem=${tomlValue(table)}`,
   ];
   const denies = [...fixed].filter(([, access]) => access === "none");
+  /** The folders commands could rename that hold a path of the profile, with what each was at launch and a path in it. */
+  const holders = new Map<string, { was: string | undefined; held: string }>();
+  for (const [target] of filesystem) {
+    if (!writable.some((folder) => target !== folder && policy.isWithin(folder, target))) continue;
+    for (let folder = path.dirname(target); !holders.has(folder) && writable.some((held) => held !== folder && policy.isWithin(held, folder)); folder = path.dirname(folder)) {
+      holders.set(folder, { was: await identityOf(folder), held: target });
+    }
+  }
   return {
     id,
     extends: reads ? parent : ":read-only",
@@ -558,6 +587,8 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
       const kind = now.real !== undefined && linkedKinds.has(target) ? await kindOf(now.real) : undefined;
       return kind !== undefined && kind !== linkedKinds.get(target) ? [target] : [];
     }))).flat(),
+    holdsFolders: holders.size > 0,
+    renamed: async () => [...new Set((await Promise.all([...holders].map(async ([folder, { was, held }]) => was !== undefined && await identityOf(folder) !== was ? [held] : []))).flat())],
   };
 }
 
