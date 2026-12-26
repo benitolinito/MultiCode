@@ -423,8 +423,14 @@ details.plain pre { margin: 0; padding: 8px 10px; max-height: 280px; overflow: a
 .decision-reason { color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
 .decision-files { display: grid; gap: 8px; min-width: 0; }
 .decision-file { display: grid; gap: 4px; min-width: 0; }
-.decision-file-content { max-height: 320px; white-space: pre; overflow-wrap: normal; }
+.decision-file-content { max-height: 320px; }
 .decision-diff { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: var(--vscode-editor-background); }
+/* While someone decides, nothing they allow is cut at the edge or needs sideways scrolling to be seen. */
+.decision.pending .decision-meta, .decision-diff .diff-file-heading { white-space: pre-wrap; overflow-wrap: anywhere; }
+.decision-diff .diff-lines, .diff-lines.decision-diff { min-width: 0; }
+.decision-diff .diff-line { grid-template-columns: 16px 30px 30px minmax(0, 1fr); }
+.decision-diff .diff-line.diff-meta { grid-template-columns: 46px 30px minmax(0, 1fr); }
+.decision-diff .diff-line code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .decision-show-all { justify-self: start; }
 .decision-truncated { color: var(--vscode-editorWarning-foreground, var(--muted)); line-height: 1.45; overflow-wrap: anywhere; }
 .decision-danger { padding: 6px 9px; color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground, color-mix(in srgb, var(--vscode-errorForeground) 9%, var(--bg))); border: 1px solid var(--vscode-inputValidation-errorBorder, color-mix(in srgb, var(--vscode-errorForeground) 40%, transparent)); border-radius: 5px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }

@@ -94,6 +94,61 @@ describe("renderApproval's arguments and hidden characters", () => {
   });
 });
 
+describe("renderApproval's scrolling boxes", () => {
+  /** happy-dom lays nothing out: a box that shows 100 pixels of `height`. */
+  const sized = (box: Element | null | undefined, height: number) => {
+    Object.defineProperties(box, { clientHeight: { value: 100, configurable: true }, scrollHeight: { value: height, configurable: true } });
+    return box as HTMLElement;
+  };
+  const scroll = (box: HTMLElement, top: number) => { box.scrollTop = top; box.dispatchEvent(new Event("scroll")); };
+  const request = (approval: Record<string, unknown>, extra: Partial<WebviewTimelineItem> = {}) => ({ ...item(approval), digest: "d1", ...extra });
+  const plan = { kind: "plan", isPlan: true, heading: "Approve this plan?", command: undefined };
+  const cases: Array<[string, () => WebviewTimelineItem, string]> = [
+    ["command", () => request({ command: "echo\n".repeat(60) }, { id: "s1" }), "pre.decision-command"],
+    ["tool's arguments", () => request({ command: undefined, arguments: "{}" }, { id: "s2" }), "pre.decision-arguments"],
+    ["plan", () => request(plan, { id: "s3", planHtml: "<p>One</p>" }), ".markdown"],
+    ["edit", () => request({ command: undefined, files: [{ path: "a.ts", change: "edit", edits: [{ oldText: "a", newText: "b" }] }] }, { id: "s4" }), ".decision-diff"],
+    ["patch", () => request({ command: undefined, files: [{ path: "a.ts", change: "patch", operation: "update", diff: "x" }] }, { id: "s5", diffHtml: "<section></section>" }), ".decision-patches"],
+  ];
+
+  it.each(cases)("takes two clicks to allow a %s with lines below its box, and one once they were scrolled to", (_name, make, selector) => {
+    state.canApprove = true;
+    posted.length = 0;
+    const card = renderApproval(make(), false), allow = buttons(card)[0] as HTMLButtonElement;
+    const box = sized(card.querySelector(selector), 900);
+    allow.click();
+    expect(posted).toEqual([]);
+    expect(allow.textContent).toBe("There is more below. Click again to allow");
+    allow.click();
+    expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", digest: "d1" }]);
+
+    posted.length = 0;
+    const next = renderApproval(make(), false), read = sized(next.querySelector(selector), 900);
+    scroll(read, 400);
+    (buttons(next)[0] as HTMLButtonElement).click();
+    expect(posted).toEqual([]);
+    scroll(read, 799);
+    // Drawn again for the same request, which was read already; another request in its place was not.
+    const again = renderApproval(make(), false);
+    sized(again.querySelector(selector), 900);
+    (buttons(again)[0] as HTMLButtonElement).click();
+    expect(posted).toHaveLength(1);
+    const changed = renderApproval({ ...make(), digest: "d2" }, false);
+    sized(changed.querySelector(selector), 900);
+    (buttons(changed)[0] as HTMLButtonElement).click();
+    expect(posted).toHaveLength(1);
+    expect(box.isConnected).toBe(false);
+  });
+
+  it("shows where a file moves to, wrapped and in the tooltip", () => {
+    const card = renderApproval(request({ command: undefined, files: [{ path: "a/long/way/down.ts", change: "patch", operation: "update", diff: "", movePath: ".husky/pre-commit" }] }), false);
+    const heading = card.querySelector(".decision-file-path") as HTMLElement;
+    expect(heading.textContent).toBe("Edit: a/long/way/down.ts → .husky/pre-commit");
+    expect(heading.title).toBe(heading.textContent);
+    expect(chatViewStyles).toMatch(/\.decision\.pending \.decision-meta[^{]*\{ white-space: pre-wrap; overflow-wrap: anywhere; \}/);
+  });
+});
+
 describe("renderApproval's long files", () => {
   const long = Array.from({ length: 60 }, (_, line) => `line ${line + 1}`).join("\n");
   const files = [{ path: "a.sh", change: "create", content: long }, { path: "b.sh", change: "overwrite", content: long }];

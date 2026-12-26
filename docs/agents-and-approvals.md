@@ -55,7 +55,7 @@ Codex rooms paused by an older MultiCode resume in Sandboxed mode, which keeps t
 
 ## What an approval shows
 
-An approval shows everything that allowing it does: the whole command, every path and permission, the text a file change writes, and the plan, including what Markdown would leave out. When part of it can't be shown (it was too large to send, or the agent didn't say what a change writes), or it holds invisible or direction-changing characters, the approval says so and allowing it takes a second step. So does allowing a long file or plan before you open all of it.
+An approval shows everything that allowing it does: the whole command, every path and permission, the text a file change writes, and the plan, including what Markdown would leave out. When part of it can't be shown (it was too large to send, or the agent didn't say what a change writes), or it holds invisible or direction-changing characters, the approval says so and allowing it takes a second step. So does allowing a long command, tool input, file or plan before you open all of it, or in VS Code scroll to its end.
 
 ## Allow for this session
 

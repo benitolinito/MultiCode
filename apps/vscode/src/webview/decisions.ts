@@ -109,10 +109,11 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   // What approvalView says a reviewer can't plainly see: a part the host left out, hidden characters. Above the files.
   const cautions = approval.cautions ?? [];
   if (pending) for (const caution of cautions) body.append(node('div', 'decision-truncated', caution));
-  const wholeFiles = wholeFilesOf(item);
+  const seen = seenOf(item), wholeFiles = seen.files;
   /** Offers "Allow" again, once a long file is shown whole. */
   let offerAccept = () => {};
-  if (pending && approval.files?.length) body.append(renderFiles(approval.files, item.diffHtml, wholeFiles, () => offerAccept()));
+  if (pending && approval.files?.length) body.append(renderFiles(approval.files, item.diffHtml, wholeFiles, () => { seen.boxes.clear(); offerAccept(); }));
+  const unread = watchBoxes(body, seen.boxes);
   if (pending && state.canApprove && item.approval) {
     const requestId = item.approval.requestId;
     const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel', scope?: 'session') => {
@@ -129,13 +130,16 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     // holds hidden characters, or it changed under them. Allowing then takes two clicks.
     const despite = () => approval.incomplete === true || (approval.files ?? []).some((file, index) => isLong(file) && !wholeFiles.has(index)) ? ' without seeing all…'
       : cautions.length ? ' despite hidden characters…' : item.replaced === true ? ' the changed request…' : '';
-    const accept = () => despite() ? confirmTwice(requestId, '', 'Allow' + despite(), 'Click again to allow', true) : decide('', label('accept', isPlan ? 'Approve plan' : 'Allow'), 'accept');
+    // Lines below the edge of a box that scrolls are unseen too; that can only be told once the card is laid out, so on the click.
+    const again = (question: string) => (unread() ? 'There is more below. ' : '') + question;
+    const accept = () => despite() ? confirmTwice(requestId, '', 'Allow' + despite(), () => again('Click again to allow'), true)
+      : confirmTwice(requestId, '', label('accept', isPlan ? 'Approve plan' : 'Allow'), () => unread() ? again('Click again to allow') : undefined, false);
     const choices = [accept()];
     // The host offers this exact command for the rest of the session; the description says what that covers. A grant
     // goes on allowing it without asking anyone, so it always takes two clicks.
     const session = approval.sessionOption;
     if (session) {
-      const button = confirmTwice(requestId, 'secondary', 'Allow for session' + (despite() || '…'), 'Click again to allow for the session', Boolean(despite()), 'session');
+      const button = confirmTwice(requestId, 'secondary', 'Allow for session' + (despite() || '…'), () => again('Click again to allow for the session'), Boolean(despite()), 'session');
       button.title = (session.description ? session.description + '. ' : '') + 'It trusts whatever the command does each time it runs.';
       choices.push(button);
     }
@@ -256,13 +260,24 @@ const runHeading = 'Run this command?';
 /** Lines of a new or overwritten file shown before "Show all". */
 const collapsedFileLines = 40;
 const isLong = (file: ApprovalFileView) => (file.change === 'create' || file.change === 'overwrite') && file.content.split('\n').length > collapsedFileLines;
-/** The long files someone opened with "Show all", by place in the request, for the request each card shows. */
-const openedFiles = new Map<string, { digest: string | undefined; files: Set<number> }>();
-function wholeFilesOf(item: WebviewTimelineItem): Set<number> {
-  if (item.status !== 'pending' && item.status !== 'resolving') { openedFiles.delete(item.id); return new Set(); }
-  let opened = openedFiles.get(item.id);
-  if (!opened || opened.digest !== item.digest) openedFiles.set(item.id, opened = { digest: item.digest, files: new Set() });
-  return opened.files;
+/** What someone went through of the request a card shows: the long files opened with "Show all" and the boxes scrolled to their end, by place in it. */
+interface Seen { files: Set<number>; boxes: Set<number> }
+const seenRequests = new Map<string, Seen & { digest: string | undefined }>();
+function seenOf(item: WebviewTimelineItem): Seen {
+  if (item.status !== 'pending' && item.status !== 'resolving') { seenRequests.delete(item.id); return { files: new Set(), boxes: new Set() }; }
+  let seen = seenRequests.get(item.id);
+  if (!seen || seen.digest !== item.digest) seenRequests.set(item.id, seen = { digest: item.digest, files: new Set(), boxes: new Set() });
+  return seen;
+}
+/** The boxes of a request that scroll when they hold more than fits. */
+const scrollBoxes = '.decision-command, .markdown, .decision-diff';
+/** Whether the last line of a box is in view; a part of a pixel or two is lost to rounding. */
+const atEnd = (box: HTMLElement) => box.scrollHeight - box.scrollTop - box.clientHeight <= 2;
+/** Watches the boxes in `body` being scrolled. Returns whether one still holds lines nobody scrolled down to. */
+function watchBoxes(body: HTMLElement, seen: Set<number>): () => boolean {
+  const boxes = [...body.querySelectorAll<HTMLElement>(scrollBoxes)];
+  for (const [index, box] of boxes.entries()) box.addEventListener('scroll', () => { if (atEnd(box)) seen.add(index); });
+  return () => boxes.some((box, index) => !seen.has(index) && !atEnd(box));
 }
 const fileVerbs: Record<string, string> = { create: 'Create', overwrite: 'Overwrite', edit: 'Edit', 'notebook-cell': 'Edit notebook', add: 'Create', delete: 'Delete', update: 'Edit' };
 
@@ -283,7 +298,7 @@ function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined, wh
     const entry = node('div', 'decision-file');
     const verb = fileVerbs[file.change === 'patch' ? file.operation : file.change] || 'Change';
     const heading = node('div', 'decision-meta decision-file-path decision-logical', verb + ': ' + file.path + (file.change === 'patch' && file.movePath ? ' → ' + file.movePath : ''));
-    heading.title = file.path;
+    heading.title = heading.textContent;
     entry.append(heading);
     if (file.change === 'create' || file.change === 'overwrite') {
       const lines = file.content.split('\n');
@@ -315,14 +330,16 @@ function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined, wh
 
 /**
  * An accept that takes two clicks: the first arms the button (for 5 s, or until the next render), the second sends. For a
- * cut request or one with hidden characters (`acknowledge`, which the host needs for a cut one), and for a session grant.
+ * request not all seen, a cut one or one with hidden characters (`acknowledge`, which the host needs for a cut one), and
+ * for a session grant. `armed` gives what the armed button says; undefined when one click is enough after all.
  */
-function confirmTwice(requestId: string | number, className: string, label: string, armed: string, acknowledge: boolean, scope?: 'session') {
+function confirmTwice(requestId: string | number, className: string, label: string, armed: () => string | undefined, acknowledge: boolean, scope?: 'session') {
   const button = node('button', className, label);
   let timer: ReturnType<typeof setTimeout> | undefined;
   button.addEventListener('click', () => {
-    if (timer === undefined) {
-      button.textContent = armed;
+    const question = timer === undefined ? armed() : undefined;
+    if (question) {
+      button.textContent = question;
       button.classList.add('confirming');
       timer = setTimeout(() => { timer = undefined; button.textContent = label; button.classList.remove('confirming'); }, 5_000);
       return;
