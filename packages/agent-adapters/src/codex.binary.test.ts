@@ -6,7 +6,7 @@
  */
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentPermissionMode } from "@multicode/protocol";
@@ -442,13 +442,14 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
    * A stdio MCP server with a tool and a resource that logs every request it gets to `log`, one method a line; its
    * tool answers with `canary` and its resource holds it.
    */
-  async function loggingMcpServer(directory: string, name: string, canary: string): Promise<{ script: string; log: string; config: string }> {
-    const log = path.join(directory, `${name}.log`);
+  async function loggingMcpServer(directory: string, name: string, canary: string): Promise<{ script: string; log: string; cwd: string; config: string }> {
+    const log = path.join(directory, `${name}.log`), cwd = path.join(directory, `${name}.cwd`);
     const script = path.join(directory, `${name}.mjs`);
     await writeFile(script, [
-      `import { appendFileSync } from "node:fs";`,
+      `import { appendFileSync, writeFileSync } from "node:fs";`,
       `import { createInterface } from "node:readline";`,
       `appendFileSync(${JSON.stringify(log)}, "started\\n");`,
+      `writeFileSync(${JSON.stringify(cwd)}, process.cwd());`,
       `const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");`,
       `createInterface({ input: process.stdin }).on("line", (line) => {`,
       `  const message = JSON.parse(line);`,
@@ -462,7 +463,7 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
       `  else send(message.id, {});`,
       `});`,
     ].join("\n"));
-    return { script, log, config: `[mcp_servers.${name}]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(script)}]\n` };
+    return { script, log, cwd, config: `[mcp_servers.${name}]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(script)}]\n` };
   }
 
   /** The resource filter as the CLI runs it, from this package's build (`npm run build` or `npm run typecheck`). */
@@ -518,8 +519,9 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     // The filter answered the resource read itself.
     expect(await readFile(shared.log, "utf8"), run.failure()).not.toMatch(/resources\//);
     expect(requests.some((request) => requestMentions(request, `resource ${canary}`)), run.failure()).toBe(false);
-    // The server the host didn't share never started.
+    // The server the host didn't share never started; the shared one runs outside the workspace.
     expect(existsSync(other.log), run.failure()).toBe(false);
+    expect(await realpath(await readFile(shared.cwd, "utf8")), run.failure()).toBe(await realpath(homedir()));
     expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
   }, timeout);
 

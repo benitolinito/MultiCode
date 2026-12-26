@@ -1,5 +1,5 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion, PromptNotSentError } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
@@ -3636,7 +3636,7 @@ describe("Codex MCP servers the host shares", () => {
     origins: { "mcp_servers.docs.command": userOrigin, "mcp_servers.docs.args": userOrigin, "mcp_servers.payroll.command": userOrigin },
     layers: [userLayer],
   };
-  const sharedDocs = { command: filter.command, args: [...filter.args, "docs-mcp", "--stdio"], default_tools_approval_mode: "prompt", tools: { search: { approval_mode: "prompt" } } };
+  const sharedDocs = { command: filter.command, args: [...filter.args, "docs-mcp", "--stdio"], cwd: homedir(), default_tools_approval_mode: "prompt", tools: { search: { approval_mode: "prompt" } } };
 
   function collect(adapter: CodexAppServerAdapter): AgentEvent[] {
     const seen: AgentEvent[] = [];
@@ -3683,6 +3683,14 @@ describe("Codex MCP servers the host shares", () => {
     await plain.stop();
   });
 
+  it("starts a shared server outside the workspace, or where the host's configuration says", () => {
+    const configured = { ...configRead, config: { mcp_servers: { ...servers, docs: { ...servers.docs, cwd: "/srv/docs" } } } };
+    const shared = { names: ["docs"], filter };
+    expect(codexRoomThreadConfig(configRead, shared).mcp_servers.docs).toHaveProperty("cwd", homedir());
+    // Codex keeps the host's own when the thread names none.
+    expect(codexRoomThreadConfig(configured, shared).mcp_servers.docs).not.toHaveProperty("cwd");
+  });
+
   it("refuses a server it can't share, saying why", () => {
     const shared = (names: string[]) => ({ names, filter });
     expect(codexRoomThreadConfig(configRead, shared(["docs"])).mcp_servers.docs).toEqual(sharedDocs);
@@ -3706,7 +3714,7 @@ describe("Codex MCP servers the host shares", () => {
     expect(() => codexRoomThreadConfig(withServer({ url: "https://mcp.example.invalid" }), shared(["docs"]))).toThrow(/reaches by URL.*only servers Codex starts itself/);
     expect(() => codexRoomThreadConfig(withServer({ command: "docs-mcp", enabled: false }), shared(["docs"]))).toThrow(/turned off/);
     expect(() => codexRoomThreadConfig(withServer({ command: "docs-mcp", args: [1] }), shared(["docs"]))).toThrow(/arguments MultiCode can't read/);
-    expect(codexRoomThreadConfig(withServer({ command: "docs-mcp" }), shared(["docs"])).mcp_servers.docs).toEqual({ command: filter.command, args: [...filter.args, "docs-mcp"], default_tools_approval_mode: "prompt" });
+    expect(codexRoomThreadConfig(withServer({ command: "docs-mcp" }), shared(["docs"])).mcp_servers.docs).toEqual({ command: filter.command, args: [...filter.args, "docs-mcp"], cwd: homedir(), default_tools_approval_mode: "prompt" });
   });
 
   it("asks the room before each call Codex starts to a shared server's tool, and answers Codex's elicitation", async () => {

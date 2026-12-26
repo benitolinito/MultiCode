@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { AgentEvent, AgentPermissionMode } from "@multicode/protocol";
 import { codexRoomProfileId, tomlString, tomlValue } from "./codex-profile.js";
@@ -273,11 +274,13 @@ export type CodexRoomThreadConfig = {
 /**
  * A shared server's per-thread overrides, merged by Codex over the host's own definition of it (its env, cwd and
  * timeouts stay): started behind the resource filter, and every tool set to ask (`prompt`), including any tool the
- * host's config marked otherwise, which would win over the server's default.
+ * host's config marked otherwise, which would win over the server's default. One with no cwd of its own starts in the
+ * host's home folder: in the workspace, `npx` and `python -m` would run a package the agent can write there.
  */
 export type CodexSharedServerConfig = {
   command: string;
   args: string[];
+  cwd?: string;
   default_tools_approval_mode: "prompt";
   tools?: Record<string, { approval_mode: "prompt" }>;
 };
@@ -315,6 +318,7 @@ function sharedServerConfig(name: string, servers: JsonObject, layers: unknown, 
   return {
     command: filter.command,
     args: [...filter.args, command, ...args as string[]],
+    ...(string(server.cwd) ? {} : { cwd: homedir() }),
     default_tools_approval_mode: "prompt",
     ...(tools.length ? { tools: Object.fromEntries(tools.map((tool) => [tool, { approval_mode: "prompt" as const }])) } : {}),
   };
