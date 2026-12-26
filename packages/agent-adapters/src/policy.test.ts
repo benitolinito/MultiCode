@@ -275,6 +275,16 @@ describe("AgentPolicy.evaluate", () => {
     expect(await policy.evaluate({ operation: "write", path: "vendor/other.txt" })).toMatchObject({ decision: "allow" });
   });
 
+  it("asks when writes judged at the same time would together make a folder a git repository", async () => {
+    const paths = await fixture();
+    await mkdir(path.join(paths.workspace, "vendor", "bare", "refs"), { recursive: true });
+    const policy = await policyFor(paths);
+    const verdicts = await Promise.all(["vendor/bare/HEAD", "vendor/bare/objects/info/x"].map((file) => policy.evaluate({ operation: "write", path: file })));
+    expect(verdicts.map((entry) => entry.decision)).toContain("ask");
+    // A HEAD alone is a file like any other.
+    expect(await policy.evaluate({ operation: "write", path: "docs/HEAD" })).toMatchObject({ decision: "allow" });
+  });
+
   it("takes relative paths and commands from the directory the agent is in", async () => {
     const paths = await fixture();
     const cwd = path.join(paths.workspace, "src");

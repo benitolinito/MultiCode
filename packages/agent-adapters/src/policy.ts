@@ -312,6 +312,9 @@ const verdict = (fields: Omit<PolicyVerdict, "sessionGrantable">): PolicyVerdict
 /** A program's own environment variables, which a command names as code more often than as a file (`*.env`). */
 const environmentInCode = /\b(?:process|import\.meta|Deno|Bun)\.env$/;
 
+/** What makes a folder a git directory (isGitDirectory). */
+const gitDirectoryParts = ["HEAD", "commondir", "objects", "refs"];
+
 /** `file` with a leading `~`, `$HOME` or `${HOME}` as `home`, as a shell would read it; anything else unchanged. */
 export function expandHome(file: string, home: string): string {
   return file.replace(/^(~(?=$|[\\/])|\$\{HOME\}|\$HOME(?![A-Za-z0-9_]))/, () => home);
@@ -336,6 +339,8 @@ const instructionsTargetWhy = "The agent instructions in this workspace are read
 export class AgentPolicy {
   /** Where protected names that are links lead in the workspace, normalized, and why that place is protected. */
   private readonly linkTargets: Array<{ segments: readonly string[]; why: string }> = [];
+  /** The parts of a git directory that agents have asked to write: one allowed may not be on disk yet when the next is judged. */
+  private readonly gitPartsWritten = new Set<string>();
 
   private constructor(
     /** The workspace's real path. */
@@ -478,8 +483,10 @@ export class AgentPolicy {
   private async writesGitDirectory(target: string): Promise<boolean> {
     for (let entry = target, folder = path.dirname(entry); this.within(this.workspace, folder); entry = folder, folder = path.dirname(entry)) {
       const written = normalizePolicySegment(path.basename(entry), this.platform);
-      const found = await Promise.all(["HEAD", "commondir", "objects", "refs"].map(async (name) =>
-        name.toLowerCase() === written || await lstat(path.join(folder, name)).then(() => true, () => false) ? [name.toLowerCase()] : []));
+      const key = (name: string) => `${this.comparable(folder)}\0${name.toLowerCase()}`;
+      if (gitDirectoryParts.some((name) => name.toLowerCase() === written)) this.gitPartsWritten.add(key(written));
+      const found = await Promise.all(gitDirectoryParts.map(async (name) =>
+        this.gitPartsWritten.has(key(name)) || await lstat(path.join(folder, name)).then(() => true, () => false) ? [name.toLowerCase()] : []));
       if (isGitDirectory(new Set(found.flat()))) return true;
       if (path.dirname(folder) === folder) break;
     }
