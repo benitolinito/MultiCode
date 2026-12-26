@@ -300,6 +300,7 @@ async function memoryParticipant(transport: MemoryTransport, key: Buffer, hello:
     id: welcome.selfId,
     messages,
     send: async (message: RoomClientMessage) => { transport.fromPeer(conn, session.seal(message)); await tick(); await tick(); },
+    leave: async () => { transport.kick(conn); await tick(); },
   };
 }
 
@@ -319,7 +320,7 @@ async function maximal(): Promise<Captured> {
   const repo = await makeRepo(machine);
   // The workspace functions run in this process: keep the developer's git settings out of them.
   for (const name of ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) process.env[name] = machine.env[name];
-  const people = identities("Bob", "Grace", "Rita", "Vic");
+  const people = identities("Bob", "Grace", "Rita", "Nora", "Vic");
   const as = (name: string) => people.get(name) as RejoinIdentity;
   const code = generateRoomCode();
   const roomId = code.replace("-", "");
@@ -369,6 +370,9 @@ async function maximal(): Promise<Captured> {
   const grace = await memoryParticipant(transport, key, { name: "Grace", rejoin: as("Grace"), history: {}, reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
   const rita = await memoryParticipant(transport, key, { name: "Rita", rejoin: as("Rita"), history: {}, author: { name: "Rita Reviewer", email: "rita@fixtures.invalid" }, reviewer: { secret: reviewerSecret, code }, protocolCapabilities: [...capabilities] });
   host.setParticipantCapabilities(rita.id, ["viewer", "prompter"]);
+  // Nora is away when Vic loses the prompter role, so she comes back as a viewer.
+  const nora = await memoryParticipant(transport, key, { name: "Nora", rejoin: as("Nora"), history: {}, protocolCapabilities: [...capabilities] });
+  await nora.leave();
   const vic = await memoryParticipant(transport, key, { name: "Vic", rejoin: as("Vic"), history: {}, protocolCapabilities: [...capabilities] });
   host.setParticipantCapabilities(vic.id, ["viewer"]);
   const publish = async (...events: AgentEvent[]) => { for (const event of events) host.publishAgentEvent(event); await tick(); };
