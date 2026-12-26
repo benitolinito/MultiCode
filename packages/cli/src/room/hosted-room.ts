@@ -22,7 +22,7 @@ import { MirrorPublisher } from "./mirror-publisher.js";
 import { restoringPausedRoom } from "./resume.js";
 import { buildShareDocument } from "./share-document.js";
 import { renderShareHtml, writeShareFile } from "./share-html.js";
-import { RoomHost } from "./room-host.js";
+import { PromptStoppedError, RoomHost } from "./room-host.js";
 import { RoomSaver } from "./room-saver.js";
 import { resumableForMs, savedAgentModeFields, savedClaudeSandbox, savedConversation, type RoomStateStore, type SavedRoom } from "./room-state.js";
 import { currentRoomStateVersion } from "./room-state-schema.js";
@@ -252,11 +252,14 @@ export class HostedRoom implements HostEngine {
         // Once this change is out, so what the room is told about it comes after.
         if (!message || message.type.startsWith("participant.")) queueMicrotask(() => grants.rolesChanged());
       },
-      onPrompt: async (prompt, images) => {
+      onPrompt: async (prompt, images, stopped) => {
         await this.publishUnlessPaused();
-        const text = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (composed) => this.withArrivalNote(this.withWorkspaceNote(composed)));
+        const composed = await agentPromptText(adapter, prompt, images, async (expanded) => this.withMentions(workspacePath, expanded, await filePolicy.catch(() => undefined)), (text) => text);
         await turns.beforePrompt(promptAuthorText(prompt, (person) => this.room.labelOf(person)));
         this.turnStart = await readTurnStart(workspacePath);
+        // Last, as the agent has nothing to interrupt before this; then the notes, which only a prompt that goes out uses up.
+        if (stopped()) throw new PromptStoppedError();
+        const text = this.withArrivalNote(this.withWorkspaceNote(composed));
         await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
         if (this.threadId) void rememberAgentSession(adapter, this.threadId, prompt.text);
@@ -266,6 +269,7 @@ export class HostedRoom implements HostEngine {
         await adapter.steer({ promptId: prompt.promptId, text, ...(images?.length ? { images } : {}) });
       },
       onInterrupt: async () => adapter.interrupt(),
+      onStopBackground: () => adapter.stopBackground?.() ?? false,
       onWorkspaceAction: async (participant, action) => {
         try { await this.applyAction(action, this.room.labelOf(participant)); } catch (error) {
           reporter.error(`Workspace action from ${this.room.labelOf(participant)} failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -422,8 +426,8 @@ export class HostedRoom implements HostEngine {
   execute(command: HostCommand): ReturnType<typeof executeHostCommand> { return executeHostCommand(this, command); }
 
   status(): HostStatus {
-    const { relay } = this;
-    return { roomId: this.roomId, mode: relay ? "remote" : "local", workspacePath: this.workspacePath, participants: this.room.participants(), ...(relay ? { relayConnected: relay.connected } : {}), sessionGrants: this.grants.list() };
+    const { relay } = this, away = this.room.awayParticipants();
+    return { roomId: this.roomId, mode: relay ? "remote" : "local", workspacePath: this.workspacePath, participants: this.room.participants(), ...(away.length ? { away } : {}), ...(relay ? { relayConnected: relay.connected } : {}), sessionGrants: this.grants.list() };
   }
 
   async interrupt(): Promise<void> { this.room.noteHostInterrupt(); await this.adapter.interrupt(); }
@@ -477,7 +481,7 @@ export class HostedRoom implements HostEngine {
   async exportShare(options: Parameters<HostEngine["exportShare"]>[0]): ReturnType<HostEngine["exportShare"]> {
     if (!this.room || this.state === "closed") throw new Error("The room has ended, and its conversation with it.");
     const document = buildShareDocument(this.room.snapshot().transcript, {
-      host: this.options.name, agent: this.adapter.configuration().displayName, names: this.room.participants().map((participant) => participant.name), hostIds: this.room.ownWindowIds(),
+      host: this.options.name, agent: this.adapter.configuration().displayName, names: this.room.names(), hostIds: this.room.ownWindowIds(),
       ...(this.hosted ? { workspacePath: this.hosted.workspacePath } : {}), home: homedir(),
       ...(options.patches ? { patches: true } : {}), ...(options.anonymize ? { anonymize: true } : {}),
     });
@@ -650,6 +654,7 @@ export class HostedRoom implements HostEngine {
     const latest = await this.authority.withWorkspaceLock(async () => createHandoffBundle({ root: workspacePath, roomId: this.roomId, baseCommit, tree: (await this.snapshotter.capture()).tree, consent: safety.consent, previous }));
     const resumeToken = relay.credentials.resumeToken;
     if (!resumeToken) throw new Error("the relay hasn't given this room a resume token yet");
+    this.room.sealForHandoff();
     const header: CommitHeader = {
       kind: "multicode-handoff-commit",
       version: 1,

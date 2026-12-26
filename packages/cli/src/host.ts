@@ -158,7 +158,7 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
     const reportError = (error: unknown) => reporter.error(error instanceof Error ? error.message : String(error));
     input = promptInput((text, images) => {
       const slash = parseSlashCommand(text);
-      if ("prompt" in slash) { room.room.submitHostPrompt(slash.prompt, {}, images); return; }
+      if ("prompt" in slash) { try { room.room.submitHostPrompt(slash.prompt, {}, images); } catch (error) { reportError(error); } return; }
       if ("error" in slash) { reportError(slash.error); return; }
       if (slash.command.type === "pr") console.error(err.info("◆", "Opening a pull request…"));
       void room.execute(slash.command).then((result) => { for (const line of renderForTerminal(slash.command, result, slash.view, room.room.participants())) console.error(line); }).catch(reportError);

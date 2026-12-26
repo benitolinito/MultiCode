@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { decisionDigestSchema } from "./decision-digest.js";
 import type { Capability, RoomParticipant, WorkspaceActionAppliedEvent } from "./index.js";
-import { sameParticipantName } from "./names.js";
+import { sameParticipantName, shortParticipantId, shortParticipantIdLength } from "./names.js";
 import type { UsageReport } from "./usage.js";
 
 /*
@@ -89,7 +89,7 @@ export const hostCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("input.resolve"), requestId: z.string(), answers: agentInputAnswersSchema.nullable().exactOptional(), digest: decisionDigestSchema.exactOptional() }),
   /** The whole capability set. The host drops `host` itself, so this stays as loose as it always was. */
   z.object({ type: z.literal("capabilities"), participantId: z.string().min(1), capabilities: z.array(z.string()) }),
-  /** Grant or revoke one capability, resolved on the host by exact id, then exact name. Hosts before it answer `unsupportedHostCommand`. */
+  /** Grant or revoke one capability of the person `roleChange` finds. Hosts before it answer `unsupportedHostCommand`. */
   z.object({ type: z.literal("role"), participant: z.string().min(1), capability: grantableCapabilitySchema, grant: z.boolean() }),
   /**
    * Give the host's own window the reviewer role. The window names itself by the key its connection proved when it joined
@@ -134,11 +134,16 @@ export type HostCommandType = HostCommand["type"];
 
 const hostCommandTypes = new Set<string>(hostCommandSchema.options.map((option) => option.shape.type.value));
 
+/** Someone whose roles the host can change: in the room, or remembered for when they come back. */
+export type RolePerson = Pick<RoomParticipant, "id" | "name" | "capabilities">;
+
 export interface HostStatus {
   roomId: string;
   mode: "remote" | "local";
   workspacePath: string;
   participants: RoomParticipant[];
+  /** People who aren't here but come back with a role that lets them act. Absent when there are none, and from hosts before it. */
+  away?: RolePerson[];
   /** Present for relay rooms. */
   relayConnected?: boolean;
   /** The commands allowed for the session (see `approvalScopeSchema`); hosts before session grants omit it. */
@@ -184,7 +189,7 @@ export interface HostCommandResults {
   "input.resolve": { resolved: true };
   /** `warning`: what the change did not do, such as a revoke the person can undo by rejoining with the reviewer invite. Hosts before it omit it. */
   capabilities: { updated: true; warning?: string };
-  role: { participant: RoomParticipant; warning?: string };
+  role: { participant: RolePerson; warning?: string };
   "own-window": { granted: true };
   usage: UsageReport;
   limit: UsageReport;
@@ -220,15 +225,27 @@ export function hostCommandTimeoutMs(type: HostCommandType): number {
   return 5_000;
 }
 
-/** A `role` command applied to the room's participants: whom it names (by exact id, then exact name, unless someone else's looks the same) with their capabilities after it.
- * Hosts run it; clients run it against an older host's `status`, then send the whole set as `capabilities`. */
-export function roleChange(participants: readonly RoomParticipant[], command: Pick<Extract<HostCommand, { type: "role" }>, "participant" | "capability" | "grant">): RoomParticipant {
-  const named = participants.filter((candidate) => sameParticipantName(candidate.name, command.participant));
-  const match = participants.find((candidate) => candidate.id === command.participant) ?? named.find((candidate) => candidate.name === command.participant);
-  if (!match) throw new Error("Participant not found");
-  if (match.id !== command.participant && named.length > 1) throw new Error(`Several participants are named ${command.participant}; use the id from /participants`);
+/**
+ * A `role` command applied to `people`: whom it names, with their capabilities after it. By id or the start of one. A
+ * name is a label anyone can choose, also that of someone who isn't here, so it only ever takes a role away, and only
+ * when nobody else's looks the same.
+ * Hosts run it; clients run it against an older host's `status`, then send the whole set as `capabilities`.
+ */
+export function roleChange<P extends RolePerson>(people: readonly P[], command: Pick<Extract<HostCommand, { type: "role" }>, "participant" | "capability" | "grant">): P {
+  const { participant: query, capability, grant } = command;
+  const started = query.length >= shortParticipantIdLength ? people.filter(({ id }) => id.startsWith(query.toLowerCase())) : [];
+  let match = people.find(({ id }) => id === query) ?? (started.length === 1 ? started[0] : undefined);
+  if (!match) {
+    const named = people.filter(({ name }) => sameParticipantName(name, query));
+    if (!named.length) throw new Error("Participant not found");
+    if (grant || named.length > 1) {
+      const lines = named.map(({ id, name, capabilities }) => `  ${shortParticipantId(id)}  ${name}  [${capabilities.join(", ")}]`);
+      throw new Error(`Anyone can call themselves ${query}, so say who you mean by id. ${named.length === 1 ? "The one the room knows is" : "The ones the room knows are"}:\n${lines.join("\n")}\nThen: ${grant ? "grant" : "revoke"} ${shortParticipantId((named[0] as P).id)} ${capability}`);
+    }
+    match = named[0] as P;
+  }
   const capabilities = new Set<Capability>(match.capabilities);
-  if (command.grant) capabilities.add(command.capability); else capabilities.delete(command.capability);
+  if (grant) capabilities.add(capability); else capabilities.delete(capability);
   return { ...match, capabilities: [...capabilities] };
 }
 

@@ -84,9 +84,8 @@ export interface RoomView {
   replay?: {
     /** What the welcome said is running; it wins over a replayed turn that never finished. */
     authority: { activePrompt: QueuedPrompt | null; startedAt?: number };
-    startedPromptIds: string[];
-    /** The view's activePrompt before the welcome replaced it, so a reconnect does not show it twice. */
-    priorActivePromptId?: string;
+    /** The running prompt was already shown: before a reconnect, or by a start in this replay. */
+    promptShown: boolean;
   };
 }
 

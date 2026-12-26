@@ -146,7 +146,9 @@ describe.each(fixtures.map((fixture) => [fixture.name, fixture] as const))("save
       if (welcome?.type !== "room.welcome") throw new Error(`${participant} was not admitted`);
       expect(welcome.selfId).toBe(remembered.id);
       expect(welcome.epoch).toBe(saved.room.epoch);
-      expect(new Set(welcome.participants.find((entry) => entry.id === welcome.selfId)?.capabilities)).toEqual(new Set(remembered.capabilities));
+      // Someone who was away when another person lost the prompter role comes back as a viewer.
+      const roles = remembered.held ? remembered.capabilities.filter((capability) => capability !== "prompter") : remembered.capabilities;
+      expect(new Set(welcome.participants.find((entry) => entry.id === welcome.selfId)?.capabilities)).toEqual(new Set(roles));
     }
     host.close();
   });

@@ -170,9 +170,11 @@ export async function planResume(store: RoomStateStore, requested: HostRoomOptio
  * The agent launch options for a room: a resumed room's agent carries on its
  * thread, model, effort, approval mode and Claude sandbox unless the flags
  * choose otherwise, and drops the initial prompt (the queue was saved with
- * the room; it would run again on every restart). A Codex room saved before
- * Codex had modes starts in Codex's default, and the room is told so once
- * (`announceMode`): its next save records the mode.
+ * the room; it would run again on every restart). A room saved without a
+ * thread (one handed over with a summary) starts a new conversation: the
+ * checkout's last one is the host's own, not the room's. A Codex room saved
+ * before Codex had modes starts in Codex's default, and the room is told so
+ * once (`announceMode`): its next save records the mode.
  */
 export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOptions, "legacyReviewerInvite">, provider: AgentProvider, saved?: SavedRoom, notices: LaunchNotices = terminalNotices): HostedRoomOptions {
   const agent = saved?.agent;
@@ -191,6 +193,12 @@ export function launchOptions(requested: HostRoomOptions & Pick<HostedRoomOption
     // A Codex room never has one. The sandbox recorded with the conversation is adapterFor's, for --resume in a new room.
     ...keptClaudeSandbox(requested, provider === "claude" && agent?.provider === "claude" ? agent.claudeSandbox : undefined, "room", notices),
   };
-  if (saved) delete options.prompt;
+  if (saved) {
+    delete options.prompt;
+    // These look the conversation up in the checkout; a saved room's is `resumeSessionId` or none.
+    delete options.resume;
+    delete options.resumeClaude;
+    delete options.resumeConversation;
+  }
   return options;
 }

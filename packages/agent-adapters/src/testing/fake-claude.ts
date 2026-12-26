@@ -65,6 +65,8 @@ export class FakeQuery implements ClaudeQuery {
     return await this.answerPermissionMode(mode);
   }
   async interrupt(): Promise<void> { this.interrupts += 1; }
+  readonly stoppedTasks: string[] = [];
+  async stopTask(taskId: string): Promise<void> { this.stoppedTasks.push(taskId); }
   close(): void { this.closed = true; this.frames.close(); }
 
   /**

@@ -652,10 +652,19 @@ describe("direct host workspace", () => {
     await writeFile(first.lease.path, JSON.stringify({ ...JSON.parse(await readFile(first.lease.path, "utf8")), pid: exited }));
 
     const recovered: string[] = [];
-    const second = await prepareDirectHostedWorkspace({ cwd: repository, roomId: "next", dataDirectory: secondData, onStaleLease: (roomId) => recovered.push(roomId) });
-    expect(recovered).toEqual(["crashed"]);
+    const second = await prepareDirectHostedWorkspace({ cwd: repository, roomId: "next", dataDirectory: secondData, onStaleLease: (owner) => recovered.push(owner) });
+    expect(recovered).toEqual(["room crashed"]);
     expect(JSON.parse(await readFile(second.lease.path, "utf8"))).toMatchObject({ roomId: "next", pid: process.pid });
-    await releaseDirectCheckoutLease(second.lease);
+
+    // The lease is a file anything in the checkout can change: what it says its room is called isn't repeated.
+    const changed = { ...JSON.parse(await readFile(second.lease.path, "utf8")), roomId: "x\u001b]0;title\u0007" };
+    await writeFile(second.lease.path, JSON.stringify(changed));
+    const next = { cwd: repository, roomId: "third", dataDirectory: secondData, onStaleLease: (owner: string) => recovered.push(owner) };
+    await expect(prepareDirectHostedWorkspace(next)).rejects.toThrow(`already in use by another room (process ${process.pid})`);
+    await writeFile(second.lease.path, JSON.stringify({ ...changed, pid: exited }));
+    const third = await prepareDirectHostedWorkspace(next);
+    expect(recovered).toEqual(["room crashed", "another room"]);
+    await releaseDirectCheckoutLease(third.lease);
   });
 
   it("judges leases written before hosts recorded their process by age and control socket", async () => {

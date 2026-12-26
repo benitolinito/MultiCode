@@ -71,16 +71,18 @@ function reportReady(ready: {
     });
   }
   // Asked for only where it is shown: a resumed room mints a reviewer invite to show (its earlier ones' seeds were never saved).
-  if (relayUrl) emitSessionStatus({ kind: "invite", token, relayUrl, ...(process.env[sessionStatusFdEnv] ? { reviewerToken: ready.reviewerToken() } : {}), ...(resumed ? { resumed: true } : {}) });
+  // The program that reads the status has the invite to offer, and keeps this process's output as a log, which people share.
+  const invitesElsewhere = Boolean(relayUrl && process.env[sessionStatusFdEnv]);
+  if (relayUrl) emitSessionStatus({ kind: "invite", token, relayUrl, ...(invitesElsewhere ? { reviewerToken: ready.reviewerToken() } : {}), ...(resumed ? { resumed: true } : {}) });
   if (uiEventsEnabled()) { emitUiEvent({ kind: "invite", token, ...join, ...(relayUrl ? { relayUrl } : { localOnly }) }); return; }
   printingAsHost(ready.hostName);
   if (resumed) console.log(`\n${out.success(`${out.label("Resumed room")} ${out.value(canonicalRoomCode(code) ?? code)}`)} ${out.muted(resumed.reconnecting ? `${resumed.reconnecting} ${resumed.reconnecting === 1 ? "person is" : "people are"} reconnecting` : "Invites still work.")}`);
-  console.log(`\n${out.label("Invite someone with")}`);
+  console.log(invitesElsewhere ? `\n${out.label("Hosting room")} ${out.value(canonicalRoomCode(code) ?? code)}` : `\n${out.label("Invite someone with")}`);
   if (relayUrl) console.log(out.success(`${out.label("Relay")} ${out.value(relayUrl)}`));
   else if ("listenHost" in transport) console.log(out.success(`${out.label("Room")} ${out.value(code)} ${out.muted("listening on")} ${out.value(`${transport.listenHost}:${transport.port}`)}`));
-  printJoinInstructions(join);
+  if (!invitesElsewhere) printJoinInstructions(join);
   // On a terminal only: a host run by systemd would otherwise write the reviewer invite into its logs.
-  if (process.stdout.isTTY) {
+  if (invitesElsewhere) { /* Its program offers this one too. */ } else if (process.stdout.isTTY) {
     console.log(`\n${out.label("Reviewer invite")} ${out.muted("can also approve commands and undo turns; share it only with people you trust")}`);
     printJoinInstructions(ready.join(ready.reviewerToken()));
   } else console.log(`\n${out.muted("For a reviewer invite (can approve commands), run")} ${out.command("multicode reviewer-invite")} ${out.muted("on this machine.")}`);

@@ -1,4 +1,4 @@
-import type { RoomParticipant } from "@multicode/protocol";
+import type { RolePerson, RoomParticipant } from "@multicode/protocol";
 
 type Capabilities = RoomParticipant["capabilities"];
 
@@ -11,8 +11,15 @@ type Capabilities = RoomParticipant["capabilities"];
  * key (a fresh `multicode join`, say) is a new person to the room and the
  * invite makes them a reviewer again; only replacing the invite stops that.
  * `byHost`: the host has set their roles, so they are the last to be forgotten.
+ * `held`: they have the prompter role only as far as a newcomer would: while newcomers start as viewers they need the
+ * reviewer invite for it. So is whoever was away when the host stopped someone from prompting, as they may be that
+ * same person under another key, and whoever got the role from the invite since. The host setting their roles ends it.
+ * `name`: what they called themselves when last here.
  */
-export interface Remembered { id: string; capabilities: Capabilities; reviewerByInvite?: boolean; reviewerRevoked?: boolean; byHost?: boolean }
+export interface Remembered { id: string; name?: string; capabilities: Capabilities; reviewerByInvite?: boolean; reviewerRevoked?: boolean; byHost?: boolean; held?: boolean }
+
+/** The roles a connection gets; `held` as in `Remembered`. */
+export interface AdmittedRoles { capabilities: Capabilities; reviewerByInvite: boolean; held: boolean }
 
 /** What the room knows about people when it must forget one: who is here, and who has run prompts. */
 export interface Standing { connected(participantId: string): boolean; prompted(participantId: string): boolean }
@@ -22,17 +29,19 @@ export const maxReturningParticipants = 256;
 
 /**
  * The roles a connection is admitted with. Someone remembered gets their roles back, never `host` (host authority
- * is local IPC only, whatever saved state says); anyone else gets what they asked for, or with `newcomersView` (see
- * RoomHost.newcomersView) starts as a viewer unless they prove the reviewer invite. An invite reviewer proves the
+ * is local IPC only, whatever saved state says); anyone else gets what they asked for. With `newcomersView` (see
+ * RoomHost.newcomersView) newcomers and `held` people start as viewers unless they prove the reviewer invite. An invite reviewer proves the
  * invite on every connection: without the proof the role isn't theirs on this one, and a role the host took away
  * stays away under the same rejoin key.
  */
-export function admissionRoles(remembered: Remembered | undefined, requestedRole: string | undefined, inviteVerified: boolean, newcomersView = false): { capabilities: Capabilities; reviewerByInvite: boolean } {
+export function admissionRoles(remembered: Remembered | undefined, requestedRole: string | undefined, inviteVerified: boolean, newcomersView = false): AdmittedRoles {
   const reviewerByInvite = inviteVerified && !remembered?.reviewerRevoked;
-  let capabilities: Capabilities = remembered ? remembered.capabilities.filter((capability) => capability !== "host") : requestedRole === "viewer" || (newcomersView && !inviteVerified) ? ["viewer"] : ["viewer", "prompter"];
+  let capabilities: Capabilities = remembered ? remembered.capabilities.filter((capability) => capability !== "host") : requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
+  const asNewcomer = newcomersView && (!remembered || remembered.held === true);
+  if (asNewcomer && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "prompter");
   if (remembered?.reviewerByInvite && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "reviewer");
   if (reviewerByInvite) capabilities = [...new Set<Capabilities[number]>([...capabilities, "viewer", "reviewer"])];
-  return { capabilities, reviewerByInvite };
+  return { capabilities, reviewerByInvite, held: asNewcomer && capabilities.includes("prompter") };
 }
 
 /** Participant ID and roles by verified rejoin key, in the order the room met them; part of RoomHost and its saved state. */
@@ -47,6 +56,31 @@ export class ReturningParticipants {
     return rejoinKey ? this.byKey.get(rejoinKey) : undefined;
   }
 
+  /** Everyone the room remembers, with the roles they come back with (see `admissionRoles`), without proof of an invite. */
+  people(newcomersView: boolean): RolePerson[] {
+    const people = new Map<string, RolePerson>();
+    for (const remembered of this.byKey.values()) people.set(remembered.id, { id: remembered.id, name: remembered.name ?? "Someone", capabilities: admissionRoles(remembered, undefined, false, newcomersView).capabilities });
+    return [...people.values()];
+  }
+
+  /** The host stopped someone from prompting: from now on everyone who is away has the role only as far as a newcomer does. */
+  holdAway(): void {
+    for (const remembered of this.byKey.values()) {
+      if (!remembered.byHost && !this.standing.connected(remembered.id) && remembered.capabilities.includes("prompter")) remembered.held = true;
+    }
+  }
+
+  /**
+   * How well the room knows whoever holds a rejoin key, lower for better: people the host gave a role come first, then
+   * everyone in the order the room met them, then those it doesn't remember.
+   */
+  standingOf(rejoinKey: string | undefined): number {
+    const remembered = this.get(rejoinKey);
+    if (!remembered) return Infinity;
+    const chosen = remembered.capabilities.includes("reviewer") || (remembered.byHost === true && remembered.capabilities.includes("prompter"));
+    return [...this.byKey.keys()].indexOf(rejoinKey as string) + (chosen ? 0 : maxReturningParticipants + 1);
+  }
+
   /** Whether someone the room remembers had this role when they were last here. */
   hadRole(participantId: string, role: Capabilities[number]): boolean {
     return [...this.byKey.values()].some((remembered) => remembered.id === participantId && remembered.capabilities.includes(role));
@@ -57,14 +91,16 @@ export class ReturningParticipants {
   }
 
   /** Remembers who was just admitted under `rejoinKey`. An invite role, a revoke and the host's hand in it carry over. */
-  admitted(rejoinKey: string, participant: Pick<RoomParticipant, "id" | "capabilities">, reviewerByInvite: boolean): void {
+  admitted(rejoinKey: string, participant: RolePerson, { reviewerByInvite, held }: Pick<AdmittedRoles, "reviewerByInvite" | "held">): void {
     const before = this.byKey.get(rejoinKey);
     this.byKey.set(rejoinKey, {
       id: participant.id,
+      name: participant.name,
       capabilities: [...participant.capabilities],
       ...(reviewerByInvite || before?.reviewerByInvite ? { reviewerByInvite: true } : {}),
       ...(before?.reviewerRevoked ? { reviewerRevoked: true } : {}),
       ...(before?.byHost ? { byHost: true } : {}),
+      ...(held ? { held: true } : {}),
     });
     if (this.byKey.size > maxReturningParticipants) this.forgetOne(rejoinKey);
   }
@@ -97,19 +133,24 @@ export class ReturningParticipants {
       if (remembered.reviewerByInvite) invited = true;
       remembered.capabilities = [...capabilities];
       remembered.byHost = true;
+      delete remembered.held;
       if (reviewerTaken) remembered.reviewerRevoked = true;
       if (capabilities.includes("reviewer")) delete remembered.reviewerRevoked;
     }
     return invited;
   }
 
-  /** The reviewer invite was replaced: nobody keeps a reviewer role the old invite gave. Returns their participant IDs. */
-  inviteReplaced(): string[] {
+  /**
+   * The reviewer invite was replaced: nobody keeps a reviewer role the old invite gave, nor, while newcomers start as
+   * viewers, the prompter role it gave. Returns their participant IDs.
+   */
+  inviteReplaced(newcomersView: boolean): string[] {
     const affected: string[] = [];
     for (const remembered of this.byKey.values()) {
       if (!remembered.reviewerByInvite) continue;
       remembered.reviewerByInvite = false;
-      remembered.capabilities = remembered.capabilities.filter((capability) => capability !== "reviewer");
+      const lost = (capability: Capabilities[number]) => capability === "reviewer" || (capability === "prompter" && newcomersView && remembered.held === true);
+      remembered.capabilities = remembered.capabilities.filter((capability) => !lost(capability));
       affected.push(remembered.id);
     }
     return affected;

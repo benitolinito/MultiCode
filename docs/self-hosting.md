@@ -25,7 +25,7 @@ A room lasts as long as its host process. To keep one up while people come and g
    multicode reviewer-invite
    ```
 
-   Whoever joins with it can approve commands and undo turns. To take that away from everyone who has it (say it leaked), run `multicode reviewer-invite --new` and send the new one to the people who should keep it. `multicode grant <name-or-id> reviewer` still works for one person, but only the reviewer invite's private channel protects their approvals from other invitees who can see the traffic.
+   Whoever joins with it can approve commands and undo turns. To take that away from everyone who has it (say it leaked), run `multicode reviewer-invite --new` and send the new one to the people who should keep it. `multicode grant <id> reviewer` still works for one person, but only the reviewer invite's private channel protects their approvals from other invitees who can see the traffic.
 
    The host never saves a reviewer invite's secret half, only its public keys, so it can print the same invite again only while the process that made it is running. After a restart, `multicode reviewer-invite` makes an additional invite; the ones you handed out before keep working until `--new` replaces them all. A restarted host that shows a reviewer invite (on a terminal, or to VS Code after a window reload) makes one too, and a room keeps only its 32 newest, so after many restarts the oldest stop working: send a current one with `multicode reviewer-invite`.
 

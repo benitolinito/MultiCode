@@ -380,7 +380,7 @@ export class HostControlClient {
     }
   }
 
-  /** Grant or revoke one capability of a participant named by id, or else by exact name. `warning`: what the host says the change did not do. */
+  /** Grant or revoke one capability of the person `roleChange` finds. `warning`: what the host says the change did not do. */
   async setRole(participant: string, capability: GrantableCapability, grant: boolean): Promise<HostCommandResult<"role">> {
     try {
       const { participant: changed, warning } = await this.request({ type: "role", participant, capability, grant });

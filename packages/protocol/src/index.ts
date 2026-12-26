@@ -345,6 +345,11 @@ export interface AgentAdapter {
   sendPrompt(prompt: AgentPrompt): Promise<{ turnId: string }>;
   steer(prompt: AgentPrompt): Promise<{ turnId: string }>;
   interrupt(): Promise<void>;
+  /**
+   * Present when the agent can carry on between turns (work it left running, and replies about it that no prompt asked
+   * for): stops all of that. False when there is none, or a turn is running, which `interrupt` is for.
+   */
+  stopBackground?(): boolean;
   /** Answers a request. Resolves to the decision the agent was given when that is another than `decision`: an accept can come too late. */
   resolveApproval(requestId: string | number, decision: ApprovalDecision, options?: ResolveDecisionOptions): Promise<ApprovalDecision | void>;
   resolveInput(requestId: string, answers: AgentInputAnswers | null, options?: ResolveDecisionOptions): Promise<void>;

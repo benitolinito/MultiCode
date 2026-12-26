@@ -138,7 +138,7 @@ export async function runProcessScenario(options: ProcessScenarioOptions): Promi
   const bob = join(invite.token, "Bob", "viewer");
   const bobWelcome = await bob.welcome();
   if (capabilitiesOf(bob, bobWelcome).includes("prompter")) throw new Error("Bob joined as a viewer but can prompt");
-  command("/grant Bob prompter");
+  command(`/grant ${bobWelcome.selfId} prompter`);
   await granted(bob, "prompter");
 
   // Grace becomes a reviewer: by the reviewer invite where both sides have it, else by /grant.
@@ -149,8 +149,8 @@ export async function runProcessScenario(options: ProcessScenarioOptions): Promi
     if (!capabilitiesOf(grace, welcome).includes("reviewer")) throw new Error("The reviewer invite did not make Grace a reviewer");
   } else {
     grace = join(invite.token, "Grace");
-    await grace.welcome();
-    command("/grant Grace reviewer");
+    const { selfId } = await grace.welcome();
+    command(`/grant ${selfId} reviewer`);
     await granted(grace, "reviewer");
   }
   const everyone = [bob, grace];

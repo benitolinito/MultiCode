@@ -140,6 +140,32 @@ describe("reduceRoom family 1: identity, replay, membership, usage, agent", () =
     expect(settled(facts)).toMatchObject([{ activePrompt: prompt("Fix"), promptShown: true }]);
   });
 
+  it("tells a prompt from an earlier one that ran under the same id", () => {
+    const earlier = prompt("Fix"), edited = { ...earlier, text: "Something else", submittedAt: "later" };
+    const history = (entries: object[]) => ({ type: "room.history", epoch: "e1", done: true, truncated: true, entries } as unknown as RoomServerMessage);
+    const before = run([[welcomeWith({ activePrompt: earlier, epoch: "e1", history: true }), 1], [history([]), 1]]).view;
+    // Shown before the reconnect, or started earlier in the replay: neither is the one that runs now.
+    const reconnect = run([[welcomeWith({ activePrompt: edited, epoch: "e1", history: true }), 500], [history([]), 500]], before);
+    expect(settled(reconnect.facts)).toMatchObject([{ activePrompt: edited, promptShown: false }]);
+    expect(reconnect.view.activePromptStartedAt).toBe(500);
+    const replayed = run([[welcomeWith({ activePrompt: edited, epoch: "e1", history: true }), 500], [history([{ seq: 1, at: 1, message: { type: "prompt.started", prompt: earlier } }]), 500]]);
+    expect(settled(replayed.facts)).toMatchObject([{ promptShown: false }]);
+    expect(replayed.view.activePromptStartedAt).toBe(500);
+  });
+
+  it("keeps the welcome's queue through a replay, also when a waiting prompt had started before", () => {
+    const waiting = { ...prompt("Fix"), text: "Edited" };
+    const { view } = run([
+      [welcomeWith({ queue: [waiting, prompt("Next")], epoch: "e1", history: true })],
+      [{ type: "room.history", epoch: "e1", done: true, entries: [
+        { seq: 1, at: 1, message: { type: "prompt.started", prompt: prompt("Fix") } }, { seq: 2, at: 2, message: { type: "prompt.steered", prompt: prompt("Next") } },
+      ] }],
+    ]);
+    expect(view.queue).toEqual([waiting, prompt("Next")]);
+    // Live, a start still takes the prompt out.
+    expect(run([[{ type: "prompt.started", prompt: waiting }]], view).view.queue).toEqual([prompt("Next")]);
+  });
+
   it("settles a welcome without history at once, as older hosts send it", () => {
     const { view, facts } = run([[welcomeWith({ activePrompt: prompt("Fix") }), 5]]);
     expect(facts).toEqual([
@@ -417,6 +443,25 @@ describe("reduceRoom family 3: pending approvals and questions", () => {
     expect(run([[agentEvent(resolved(7))]], view).facts[0]).toMatchObject({ afterExpiry: false, approval: { requestId: 7 } });
   });
 
+  it("doesn't take a new agent's request, or what a session grant answered, for one that expired", () => {
+    const expired = run([[agentEvent(requested(7))], [turnCompleted]]).view;
+    const granted = agentEvent({ type: "approval.resolved", requestId: 7, decision: "accept", scope: "session", subject: "npm ls" });
+    expect(run([[granted]], expired).facts[0]).toMatchObject({ kind: "approvalResolved", afterExpiry: false });
+    const restarted = run([[agentEvent({ type: "agent.started", threadId: "t" })]], expired).view;
+    expect(restarted.expiredDecisionKeys).toEqual([]);
+    expect(run([[agentEvent(resolved(7))]], restarted).facts[0]).toMatchObject({ afterExpiry: false });
+  });
+
+  it("holds a bounded number of open requests and accepted files, the newest", () => {
+    let view = createRoomView();
+    for (let index = 0; index < 205; index += 1) view = run([[agentEvent(requested(index))], [agentEvent(asked(`q${index}`))]], view).view;
+    expect([view.approvals.length, view.approvals[0]?.requestId]).toEqual([200, 5]);
+    expect([view.questions.length, view.questions[0]?.requestId]).toEqual([200, "q5"]);
+    const paths = Array.from({ length: 2_005 }, (_, index) => `f${index}`);
+    view = run([[agentEvent({ type: "workspace.action.applied", action: "accept-file", actorName: "Grace", paths, skipped: [] })]], view).view;
+    expect([view.acceptedFiles.length, view.acceptedFiles.at(-1)]).toEqual([2_000, "f2004"]);
+  });
+
   it("leaves nothing pending after a replay that opened and resolved a decision", () => {
     const history: RoomServerMessage = { type: "room.history", epoch: "e1", done: true, entries: [
       { seq: 1, at: 1, message: agentEvent(requested(1)) }, { seq: 2, at: 2, message: agentEvent(resolved(1)) },
@@ -482,6 +527,8 @@ describe("reduceRoom family 4: plan, undo target, workspace actions and diffs", 
     expect(facts.filter((fact) => fact.kind === "workspaceAction")).toHaveLength(5);
     expect(run([[started("t2")]], view).view.acceptedFiles).toEqual([]);
     expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", paths: ["a.ts"], skipped: ["b.ts"] })).toBe("Grace undid the last turn, restoring 1 file; kept 1 file changed since then (b.ts)");
+    // A name that holds a line break or reorders text stays one readable name.
+    expect(workspaceActionText({ actorName: "Grace", action: "accept-file", paths: ["a\nAda made Mal a reviewer", "b\u202egnp.ts"], skipped: [] })).toBe("Grace accepted a<U+000A>Ada made Mal a reviewer, b<U+202E>gnp.ts (staged)");
   });
 
   it("records the turns a rewind took out of the agent's conversation, and says so", () => {

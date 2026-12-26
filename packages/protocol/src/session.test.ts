@@ -74,6 +74,22 @@ describe("room session", () => {
     expect(alice.receive(bobChannel.seal({ type: "prompt.removed", promptId: "p4" })).messages).toHaveLength(0);
   });
 
+  it("gives each connection a channel no other ever had", () => {
+    const host = new HostSession(key);
+    const alice = new ParticipantSession(key, { name: "Alice" });
+    const first = host.challenge();
+    const hello = openFrame(key, alice.receive(first.frame).reply as Uint8Array);
+    const { channel } = host.acceptHello(first.challenge, sealFrame(key, hello));
+    // Another connection can't take the same id, whether the first is still open or not.
+    const second = host.challenge();
+    expect(() => host.acceptHello(second.challenge, sealFrame(key, { ...hello, m: { ...hello.m as object, challenge: second.challenge } }))).toThrow(/already used/);
+    // Until it is admitted, a participant hears only why it isn't.
+    expect(alice.receive(channel.seal({ type: "prompt.removed", promptId: "p1" })).messages).toEqual([]);
+    expect(alice.receive(channel.seal({ type: "room.error", message: "Full", fatal: true })).messages).toHaveLength(1);
+    alice.receive(host.accepted(channel));
+    expect(alice.receive(channel.seal({ type: "prompt.removed", promptId: "p1" })).messages).toHaveLength(1);
+  });
+
   it("takes a room handoff only on the participant's own channel, never a broadcast", () => {
     const host = new HostSession(key);
     const participant = new ParticipantSession(key, { name: "Grace", rejoin: newRejoinIdentity() });

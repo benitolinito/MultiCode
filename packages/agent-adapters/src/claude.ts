@@ -77,6 +77,8 @@ export interface ClaudeQuery extends AsyncIterable<SDKMessage> {
   setPermissionMode(mode: PermissionMode): Promise<SDKControlSetPermissionModeResponse | void>;
   /** Resolves to the interrupt receipt (`{ still_queued }`) on CLIs advertising interrupt_receipt_v1. */
   interrupt(): Promise<unknown>;
+  /** Stops one background task by the id Claude Code's `background_tasks_changed` gives it. */
+  stopTask?(taskId: string): Promise<void>;
   /**
    * Drops a queued user message by uuid; resolves true when it was still
    * queued. The 0.3.239 SDK has it at runtime but not in its types, so the
@@ -457,6 +459,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * be replying about a finished background command. `redirect`: steering is waiting, and the interrupt for it hit that reply.
    */
   private activePrompt: { uuid: string; started: boolean; redirect?: true } | undefined;
+  /** What Claude Code keeps running between turns (commands, subagents, monitors), by task id. */
+  private backgroundTasks: string[] = [];
+  /** A run Claude Code started by itself while no turn was active, to reply about one of those; see `stopBackground`. */
+  private ownRun: "running" | "stopped" | undefined;
   /** Why a request aborted by the SDK right now was withdrawn; set while a steer or interrupt is landing. */
   private withdrawReason: string | undefined;
   /** Steering text waiting for the interrupted run to finish. */
@@ -1263,6 +1269,26 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     return false;
   }
 
+  /** Such a run costs like a turn but answers no prompt, so neither the queue nor `interrupt` holds it. */
+  stopBackground(): boolean {
+    const { query } = this, tasks = this.backgroundTasks, running = this.ownRun === "running";
+    if (!query || this.activeTurnId || (!running && !tasks.length)) return false;
+    this.backgroundTasks = [];
+    for (const taskId of tasks) void query.stopTask?.(taskId).catch(() => undefined);
+    if (running) { this.ownRun = "stopped"; void query.interrupt().catch(() => undefined); }
+    return true;
+  }
+
+  private trackBackground(message: unknown): void {
+    const frame = object(message);
+    if (frame?.type === "system" && frame.subtype === "background_tasks_changed") {
+      // Each one names every task still running.
+      this.backgroundTasks = Array.isArray(frame.tasks) ? frame.tasks.flatMap((task: unknown) => { const id = object(task)?.task_id; return typeof id === "string" ? [id] : []; }) : [];
+    } else if (frame?.type === "result") this.ownRun = undefined;
+    // A background subagent's own messages name the call that started it.
+    else if (!this.activeTurnId && !this.ownRun && !frame?.parent_tool_use_id && (frame?.type === "assistant" || frame?.type === "stream_event" || (frame?.type === "system" && frame.subtype === "init"))) this.ownRun = "running";
+  }
+
   private trackPromptStart(message: unknown): void {
     const frame = object(message);
     const prompt = this.activePrompt;
@@ -1594,9 +1620,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   private async consume(query: ClaudeQuery): Promise<void> {
+    this.backgroundTasks = [];
+    this.ownRun = undefined;
     try {
       for await (const message of query) {
         this.noteChainEntry(message);
+        this.trackBackground(message);
         this.checkInitMode(message);
         this.trackPromptStart(message);
         this.trackInjected(message);

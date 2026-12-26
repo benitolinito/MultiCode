@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { wireFrames } from "../../../protocol/src/testing/wire-fixtures.js";
 import WebSocket, { WebSocketServer } from "ws";
 import { relayDefaults, relayLimits } from "@multicode/protocol/limits";
-import { RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomTransport } from "./room-host.js";
+import { PromptStoppedError, RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomHostSnapshot, type RoomTransport } from "./room-host.js";
 import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
@@ -251,7 +251,7 @@ describe("RoomHost over the relay", () => {
       back.socket.terminate();
       await vi.waitFor(() => expect(room.participants().filter((participant) => participant.name === "Mal")).toHaveLength(0));
     }
-    expect(onWarning.mock.calls.filter(([text]) => /^Mal is new to this room and joined as a viewer.*\/grant Mal prompter/.test(text as string))).toHaveLength(2);
+    expect(onWarning.mock.calls.filter(([text]) => /^Mal is new to this room and joined as a viewer.*\/grant [0-9a-f]{8} prompter/.test(text as string))).toHaveLength(2);
 
     // Whoever the room recognises comes back as they were, and a viewer invite's guest is nothing to report.
     known.socket.terminate();
@@ -266,6 +266,46 @@ describe("RoomHost over the relay", () => {
     expect(room.allowNewcomers()).toEqual({ allowed: false });
     expect(room.snapshot()).not.toHaveProperty("demoted");
     expect(await capabilities(await join("Newcomer"))).toEqual(["viewer", "prompter"]);
+  });
+
+  it("holds whoever was away when the host stopped someone from prompting, who may be that person under another key", async () => {
+    const onWarning = vi.fn();
+    const { room, join } = await setUp({ onWarning });
+    const second = newRejoinIdentity(), here = newRejoinIdentity(), decided = newRejoinIdentity();
+    const leave = async (client: Client) => { const { selfId } = await client.welcome; client.socket.terminate(); await vi.waitFor(() => expect(room.participants().some(({ id }) => id === selfId)).toBe(false)); return selfId; };
+    const capabilities = async (client: Client) => { const { selfId, participants } = await client.welcome; return participants.find(({ id }) => id === selfId)?.capabilities; };
+    await leave(await join("Mallory", undefined, undefined, { rejoin: second }));
+    const chosen = await join("Lin", undefined, undefined, { rejoin: decided });
+    room.setParticipantCapabilities((await chosen.welcome).selfId, ["viewer", "prompter", "reviewer"]);
+    await leave(chosen);
+    const grace = await join("Grace", undefined, undefined, { rejoin: here });
+    const { selfId } = await (await join("Mal")).welcome;
+    room.setParticipantCapabilities(selfId, ["viewer"]);
+
+    const back = await join("Mallory", undefined, undefined, { rejoin: second });
+    expect(await capabilities(back)).toEqual(["viewer"]);
+    expect(onWarning).toHaveBeenLastCalledWith(expect.stringMatching(/^Mallory was away when you stopped someone from prompting.*\/grant [0-9a-f]{8} prompter/));
+    // Whoever was here at the time, or has their roles from the host, comes back as they were.
+    await leave(grace);
+    expect(await capabilities(await join("Grace", undefined, undefined, { rejoin: here }))).toEqual(["viewer", "prompter"]);
+    expect(await capabilities(await join("Lin", undefined, undefined, { rejoin: decided }))).toEqual(["viewer", "prompter", "reviewer"]);
+  });
+
+  it("changes the roles of someone who has left, for when they come back", async () => {
+    const { room, join } = await setUp();
+    const rejoin = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin });
+    const { selfId } = await grace.welcome;
+    room.setParticipantCapabilities(selfId, ["viewer", "prompter", "reviewer"]);
+    expect(room.awayParticipants()).toEqual([]);
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(room.awayParticipants()).toEqual([{ id: selfId, name: "Grace", capabilities: ["viewer", "prompter", "reviewer"] }]));
+    expect(room.setParticipantCapabilities(selfId, ["viewer"]).warning).toContain("Grace can't prompt any more");
+    expect(room.awayParticipants()).toEqual([]);
+    expect(room.newcomersView()).toBe(true);
+    const back = await (await join("Grace", undefined, undefined, { rejoin })).welcome;
+    expect(back.participants.find(({ id }) => id === selfId)?.capabilities).toEqual(["viewer"]);
+    expect(() => room.setParticipantCapabilities("nobody", ["viewer"])).toThrow("no longer connected");
   });
 
   it("lets newcomers prompt again once the host gives the role back to whoever lost it", async () => {
@@ -289,12 +329,12 @@ describe("RoomHost over the relay", () => {
     expect(onWarning).not.toHaveBeenCalled();
     mal.send({ type: "prompt.submit", promptId: "m1", text: "One" });
     await mal.next("room.usage", (message) => message.usage.length === 1);
-    // While they are here, a newcomer is someone else.
+    // Also while they are still here: one person can be two people to the room.
     await join("Lin");
-    expect(onWarning).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^Lin is new to this room and has 1 prompt of their own\. If they are Mal, who is here and has run 1 prompt, you can stop them with \/revoke [0-9a-f]{8} prompter/)));
     mal.socket.terminate();
     const other = await join("Someone else");
-    await vi.waitFor(() => expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^Someone else is new to this room and has 1 prompt of their own\. If they are Mal, who left after 1 prompt.*\/revoke [0-9a-f-]{36} prompter/)));
+    await vi.waitFor(() => expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^Someone else is new to this room and has 1 prompt of their own\. If they are Mal, who left after 1 prompt.*\/revoke [0-9a-f]{8} prompter/)));
     other.send({ type: "prompt.submit", promptId: "o1", text: "Still theirs" });
     await other.next("prompt.queued", (message) => message.prompt.promptId === "o1");
   });
@@ -712,6 +752,173 @@ describe("RoomHost over the relay", () => {
     expect(room.usageReport().usage.find((entry) => entry.name === "Lin")).toMatchObject({ prompts: 1, participants: [{ id: linId }] });
   });
 
+  it("removes the waiting prompts of someone who may no longer prompt, and tells the room", async () => {
+    const { room, calls, join } = await setUp();
+    const grace = await join("Grace"), mal = await join("Mal", undefined, undefined, { rejoin: newRejoinIdentity() });
+    const malId = (await mal.welcome).selfId;
+    room.submitHostPrompt("Busy");
+    for (const promptId of ["m1", "m2", "m3"]) mal.send({ type: "prompt.submit", promptId, text: promptId });
+    await grace.next("prompt.queued", (message) => message.prompt.promptId === "m3");
+    // Grace wrote what this one says now, so it is hers.
+    grace.send({ type: "prompt.update", promptId: "m3", text: "What Grace wants" });
+    await grace.next("prompt.updated");
+    mal.socket.terminate();
+    await vi.waitFor(() => expect(room.participants()).toHaveLength(1));
+    room.setParticipantCapabilities(malId, ["viewer"]);
+    for (const promptId of ["m1", "m2"]) await grace.next("prompt.removed", (message) => message.promptId === promptId);
+    await grace.next("agent.event", (message) => message.event.type === "agent.status" && message.event.text === "Mal can't prompt any more, so their 2 queued prompts were removed.");
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" });
+    await vi.waitFor(() => expect(calls.prompts.map((prompt) => prompt.text)).toEqual(["Busy", "What Grace wants"]));
+  });
+
+  it("takes no prompt again under the id of one that ran before a restart", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace");
+    grace.send({ type: "prompt.submit", promptId: "p1", text: "Looks harmless" });
+    await vi.waitFor(() => expect(room.promptHistory()).toHaveLength(1));
+    grace.socket.terminate();
+    await vi.waitFor(() => expect(room.participants()).toEqual([]));
+    const { promptIds, ...older } = room.snapshot();
+    expect(promptIds).toEqual(["p1"]);
+    expect(older.names).toEqual(["Grace"]);
+    // From the saved ids, also once the conversation has dropped the prompt, or from the conversation of a room saved before them.
+    for (const restore of [{ ...older, transcript: { ...older.transcript, entries: [] }, promptIds: ["p1"] }, older]) {
+      const again = await setUp({ restore });
+      const back = await again.join("Grace");
+      back.send({ type: "prompt.submit", promptId: "p1", text: "Something else" });
+      expect((await back.next("room.error")).message).toBe("That prompt was already submitted");
+      expect(again.room.names()).toEqual(["Grace"]);
+    }
+  });
+
+  it("runs a restored prompt only when its owner may still prompt", async () => {
+    const { room: first } = await setUp();
+    const prompt = (promptId: string, participantId: string) => ({ promptId, participantId, participantName: participantId, text: promptId, submittedAt: new Date().toISOString() });
+    const restore = {
+      ...first.snapshot(),
+      queue: [prompt("no", "stopped"), prompt("gone", "forgotten"), prompt("yes", "known")],
+      returning: [["a", { id: "stopped", capabilities: ["viewer" as const] }], ["b", { id: "known", capabilities: ["viewer" as const, "prompter" as const] }]] as RoomHostSnapshot["returning"],
+      demoted: ["stopped", "forgotten"],
+    };
+    const { room, calls } = await setUp({ restore });
+    room.startDispatch();
+    await vi.waitFor(() => expect(calls.prompts.map(({ promptId }) => promptId)).toEqual(["yes"]));
+  });
+
+  it("holds a waiting prompt to the limit as it is when its turn comes, and to its owner's roles", async () => {
+    const { room, calls, join } = await setUp();
+    const grace = await join("Grace"), lin = await join("Lin");
+    const linId = (await lin.welcome).selfId;
+    room.setParticipantCapabilities(linId, ["viewer", "prompter", "reviewer"]);
+    room.setPromptLimit(5);
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "g1" });
+    await grace.next("prompt.started");
+    for (const [who, promptId] of [[grace, "g2"], [lin, "l1"], [lin, "l2"]] as const) { who.send({ type: "prompt.submit", promptId, text: promptId }); await grace.next("prompt.queued", (message) => message.prompt.promptId === promptId); }
+    room.setPromptLimit(1);
+    const finish = () => room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" });
+    finish();
+    // Grace has run hers; Lin reviews, so the limit isn't for her until she no longer does.
+    expect((await grace.next("room.error")).message).toBe("Could not start prompt: Grace has reached the room's limit of 1 prompt per participant.");
+    await grace.next("prompt.removed", (message) => message.promptId === "g2");
+    await grace.next("prompt.started", (message) => message.prompt.promptId === "l1");
+    room.setParticipantCapabilities(linId, ["viewer", "prompter"]);
+    finish();
+    await grace.next("prompt.removed", (message) => message.promptId === "l2");
+    expect(calls.prompts.map(({ promptId }) => promptId)).toEqual(["g1", "l1"]);
+  });
+
+  it("keeps the queue and the roles as a handoff packed them, until it ends", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace");
+    const { selfId } = await grace.welcome;
+    room.holdForHandoff("The room is being handed to Lin.");
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Waits" });
+    await grace.next("prompt.queued");
+    room.sealForHandoff();
+    const packed = room.snapshot();
+    for (const message of [{ type: "prompt.submit", promptId: "g2", text: "Late" }, { type: "prompt.update", promptId: "g1", text: "Changed" }, { type: "prompt.remove", promptId: "g1" }] as const) {
+      grace.send(message);
+      expect((await grace.next("room.error")).message).toMatch(/on its way to its new host/);
+    }
+    for (const change of [() => room.setParticipantCapabilities(selfId, ["viewer"]), () => room.allowNewcomers(), () => room.submitHostPrompt("Late")]) expect(change).toThrow(/on its way to its new host/);
+    expect(room.snapshot()).toMatchObject({ queue: packed.queue, returning: packed.returning });
+    // It didn't go through: the room carries on here.
+    room.holdForHandoff(undefined);
+    await grace.next("prompt.started", (message) => message.prompt.text === "Waits");
+    room.setParticipantCapabilities(selfId, ["viewer"]);
+    expect(room.newcomersView()).toBe(true);
+    // Nothing to seal between handoffs.
+    room.sealForHandoff();
+    expect(room.allowNewcomers()).toEqual({ allowed: true });
+  });
+
+  it("stops what the agent does between turns: on a stop, and by itself once the cap is spent", async () => {
+    let background = 1;
+    const stops = vi.fn(() => background-- > 0);
+    const { room, calls, join } = await setUp({ spendLimitUsd: 1, onStopBackground: stops });
+    const grace = await join("Grace");
+    grace.send({ type: "agent.interrupt.request" });
+    expect((await grace.next("agent.interrupt.requested")).name).toBe("Grace");
+    grace.send({ type: "agent.interrupt.request" });
+    expect((await grace.next("room.error")).message).toBe("There is no active turn to stop");
+    background = 1;
+    room.noteHostInterrupt();
+    expect((await grace.next("agent.interrupt.requested")).name).toBe("Ada");
+
+    // Within the cap it goes on, and so does a turn that spends the rest of it.
+    background = 1;
+    stops.mockClear();
+    grace.send({ type: "prompt.submit", promptId: "g1", text: "Start it" });
+    await vi.waitFor(() => expect(calls.prompts).toHaveLength(1));
+    room.publishAgentEvent({ type: "turn.usage", threadId: "t", turnId: "t1", tokens: 1, costUsd: 2 });
+    expect(stops).not.toHaveBeenCalled();
+    room.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: "t1", status: "completed" });
+    await grace.next("agent.event", (message) => message.event.type === "agent.status" && message.event.kind === "background-stopped");
+    expect(stops).toHaveBeenCalledOnce();
+    // What starts by itself later is stopped too.
+    background = 1;
+    room.publishAgentEvent({ type: "agent.message.delta", threadId: "t", turnId: "own", itemId: "m", text: "The build" });
+    await grace.next("agent.event", (message) => message.event.type === "agent.status" && message.event.kind === "background-stopped");
+  });
+
+  it("lets a stop reach a prompt the host is still preparing, which then counts for nobody", async () => {
+    const waiting: Array<{ text: string; go: () => void }> = [], sent: string[] = [];
+    const { room, join } = await setUp({ onPrompt: async (prompt, _images, stopped) => {
+      await new Promise<void>((resolve) => { waiting.push({ text: prompt.text, go: resolve }); });
+      if (stopped()) throw new PromptStoppedError();
+      sent.push(prompt.text);
+    } });
+    const grace = await join("Grace"), lin = await join("Lin");
+    for (const text of ["one", "two", "three"]) grace.send({ type: "prompt.submit", promptId: text, text });
+    await grace.next("prompt.queued", (message) => message.prompt.text === "three");
+    lin.send({ type: "agent.interrupt.request" });
+    expect((await grace.next("agent.interrupt.requested")).name).toBe("Lin");
+    waiting[0]!.go();
+    await grace.next("prompt.removed", (message) => message.promptId === "one");
+    await grace.next("prompt.started", (message) => message.prompt.text === "two");
+    room.noteHostInterrupt();
+    waiting[1]!.go();
+    // A stop is for one prompt, not for the next.
+    await grace.next("prompt.started", (message) => message.prompt.text === "three");
+    waiting[2]!.go();
+    await vi.waitFor(() => expect(sent).toEqual(["three"]));
+    await vi.waitFor(() => expect(room.usageReport().usage).toMatchObject([{ name: "Grace", prompts: 1 }]));
+    expect(grace.messages.filter((message) => message.type === "room.error")).toEqual([]);
+  });
+
+  it("says who removed or steered a prompt another person queued", async () => {
+    const { room, join } = await setUp();
+    const grace = await join("Grace"), lin = await join("Lin");
+    room.submitHostPrompt("Busy");
+    for (const promptId of ["g1", "g2", "g3"]) grace.send({ type: "prompt.submit", promptId, text: promptId });
+    await lin.next("prompt.queued", (message) => message.prompt.promptId === "g3");
+    grace.send({ type: "prompt.remove", promptId: "g1" });
+    lin.send({ type: "prompt.remove", promptId: "g2" });
+    lin.send({ type: "prompt.steer", promptId: "g3" });
+    await grace.next("prompt.steered");
+    await vi.waitFor(() => expect(grace.messages.flatMap((message) => message.type === "agent.event" && message.event.type === "agent.status" && message.event.kind === "prompt-edited" ? [message.event.text] : [])).toEqual(["Lin removed Grace's queued prompt.", "Lin sent Grace's queued prompt into the running turn."]));
+  });
+
   it("takes no steer and no plan changes once the spending cap is spent, only answers", async () => {
     const steered: string[] = [], answered: unknown[] = [];
     const { room, join } = await setUp({ spendLimitUsd: 1, onSteer: async (prompt) => { steered.push(prompt.text); }, onApproval: async (_participant, requestId, decision, options) => { answered.push([requestId, decision, options.feedback]); } });
@@ -937,6 +1144,24 @@ describe("RoomHost over the relay", () => {
     const stale = await join("Grace", undefined, undefined, { rejoin: identity, reviewer: { secret: reviewerSecret, code } });
     expect((await stale.welcome).selfId).toBe(selfId);
     expect(room.participants().find((participant) => participant.id === selfId)?.capabilities).toEqual(["viewer", "prompter"]);
+  });
+
+  it("takes back the prompter role a replaced reviewer invite gave while newcomers start as viewers", async () => {
+    const reviewerSecret = newReviewerSecret();
+    const { room, join, code } = await setUp();
+    room.setReviewerInvite({ secret: reviewerSecret, code });
+    const known = newRejoinIdentity(), late = newRejoinIdentity(), proof = { reviewer: { secret: reviewerSecret, code } };
+    const capabilities = async (client: Client) => { const { selfId, participants } = await client.welcome; return participants.find(({ id }) => id === selfId)?.capabilities; };
+    const lin = await join("Lin", undefined, undefined, { rejoin: known, ...proof });
+    room.setParticipantCapabilities((await (await join("Mal")).welcome).selfId, ["viewer"]);
+    const mallory = await join("Mallory", undefined, undefined, { rejoin: late, ...proof });
+    expect(await capabilities(mallory)).toEqual(["viewer", "prompter", "reviewer"]);
+
+    room.setReviewerInvite({ secret: newReviewerSecret(), code });
+    await Promise.all([lin.closed, mallory.closed]);
+    expect(await capabilities(await join("Mallory", undefined, undefined, { rejoin: late, ...proof }))).toEqual(["viewer"]);
+    // Someone who could prompt before that loses only the reviewer role.
+    expect(await capabilities(await join("Lin", undefined, undefined, { rejoin: known, ...proof }))).toEqual(["viewer", "prompter"]);
   });
 
   it("warns the host that an invite reviewer it revokes can rejoin as one, until the invite is replaced", async () => {
@@ -1482,6 +1707,73 @@ describe("RoomHost over the relay", () => {
     expect(queue.length).toBeLessThan(defaultQueueLimits.prompts);
     expect(queue.reduce((sum, prompt) => sum + Buffer.byteLength(JSON.stringify(prompt)), 0)).toBeLessThanOrEqual(defaultQueueLimits.bytes);
   }, 30_000);
+
+  it("holds people who keep arriving as someone new to one shared request rate", async () => {
+    const { room, join } = await setUp();
+    const known = newRejoinIdentity();
+    const grace = await join("Grace", undefined, undefined, { rejoin: known });
+    const { selfId } = await grace.welcome;
+    // 20 settings updates a minute each, and four times that for everyone new together.
+    const spend = async (client: Client, answered = 20) => {
+      for (let index = 0; index < 20; index += 1) client.send({ type: "agent.settings.update", model: "m1", effort: "high" });
+      await vi.waitFor(() => expect(client.messages.filter(({ type }) => type === "agent.config")).toHaveLength(answered));
+    };
+    for (let index = 0; index < 4; index += 1) await spend(await join(`Mal ${index}`));
+    const late = await join("Mal again");
+    late.send({ type: "agent.settings.update", model: "m1", effort: "high" });
+    expect((await late.next("room.error")).message).toBe("Slow down: too many requests");
+
+    // Someone the room knew for longer has their own allowance.
+    const again = await setUp({ restore: room.snapshot() });
+    const back = await again.join("Grace", undefined, undefined, { rejoin: known });
+    expect((await back.welcome).selfId).toBe(selfId);
+    for (let index = 0; index < 5; index += 1) await spend(await again.join(`Mal ${index}`), index < 4 ? 20 : 0);
+    back.send({ type: "agent.settings.update", model: "no-such-model", effort: "high" });
+    expect((await back.next("room.error")).message).toBe("Selected model is not available in this room");
+  });
+
+  it("keeps a place in a full room for people it knows, and for the host's own window", async () => {
+    const onWarning = vi.fn();
+    const own = newRejoinIdentity();
+    const { room, join, relayUrl, code, key } = await setUp({ maxParticipants: 3, onWarning });
+    room.grantOwnWindow(rejoinPublicKey(own));
+    const [ada, lin, late] = [newRejoinIdentity(), newRejoinIdentity(), newRejoinIdentity()];
+    const names = () => room.participants().map(({ name }) => name).sort();
+    const leave = async (client: Client, name: string) => { client.socket.terminate(); await vi.waitFor(() => expect(names()).not.toContain(name)); };
+    const first = await join("Grace", undefined, undefined, { rejoin: ada }), second = await join("Lin", undefined, undefined, { rejoin: lin });
+    await leave(first, "Grace");
+    await leave(second, "Lin");
+
+    const crowd = [await join("Mal 0"), await join("Mal 1", undefined, undefined, { rejoin: late }), await join("Mal 2")];
+    const refused = await Client.connect(roomJoinUrl(relayUrl, code), key, "Mal 3");
+    expect(await refused.next("room.error")).toMatchObject({ fatal: true, code: closeCode.full });
+    expect(onWarning).toHaveBeenCalledWith(expect.stringMatching(/^The room is full \(3 people\), so Mal 3 has no place/));
+
+    // Each person it knew before gets in, and whoever it knows least makes room.
+    await join("Grace", undefined, undefined, { rejoin: ada });
+    expect(await crowd[2]!.next("room.error")).toMatchObject({ fatal: true, code: closeCode.full });
+    await join("Lin", undefined, undefined, { rejoin: lin });
+    await crowd[1]!.next("room.error");
+    await vi.waitFor(() => expect(names()).toEqual(["Grace", "Lin", "Mal 0"]));
+    // The host's window has a place of its own.
+    await join("Ada", undefined, undefined, { rejoin: own });
+    expect(names()).toEqual(["Ada", "Grace", "Lin", "Mal 0"]);
+    // Whoever made room can't take it back from someone known for longer.
+    const back = await Client.connect(roomJoinUrl(relayUrl, code), key, "Mal 1", undefined, undefined, { rejoin: late });
+    expect(await back.next("room.error")).toMatchObject({ code: closeCode.full });
+  });
+
+  it("warns once about frames it can't read, and has a connection that only sends them start over", async () => {
+    const onWarning = vi.fn();
+    const { room, join } = await setUp({ onWarning });
+    const mal = await join("Mal"), grace = await join("Grace");
+    const { selfId } = await mal.welcome;
+    for (let index = 0; index < 25; index += 1) mal.socket.send(randomBytes(64));
+    expect(await mal.closed).toMatchObject({ code: closeCode.reconnect });
+    expect(onWarning.mock.calls.filter(([text]) => /^Ignored a room frame from Mal/.test(text as string))).toHaveLength(1);
+    await grace.next("participant.left", (message) => message.participantId === selfId);
+    expect(room.participants().map(({ name }) => name)).toEqual(["Grace"]);
+  });
 
   it("carries a room on in a restarted host: same invite, roles, history, and queue", async () => {
     const { room, join, code, relayUrl, transport, key } = await setUp();

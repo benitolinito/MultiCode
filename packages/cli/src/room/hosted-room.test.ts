@@ -228,10 +228,16 @@ describe("HostedRoom", () => {
     expect(html).toContain("Done in ./src.");
     expect(html).not.toMatch(/ghp_|private thoughts|<script/);
 
+    // Someone the conversation names who left without a prompt is no less a person in it.
+    const zebedee: RoomClient = new RoomClient({ invite: parseInvite(readies[0]?.token as string, relayUrl), hello: { name: "Zebedee", history: {} }, reconnectDelayMs: 100, onMessage: (message) => { if (message.type === "room.welcome") zebedee.close(); } });
+    zebedee.start();
+    await vi.waitFor(() => { expect(room.room.names()).toContain("Zebedee"); expect(room.room.participants()).toEqual([]); }, { timeout: 5_000 });
+    agent.emit({ type: "agent.message.completed", threadId: "thread-1", turnId: "turn-1", itemId: "m2", text: "As Zebedee asked." });
+    await vi.waitFor(() => expect(JSON.stringify(room.room.snapshot().transcript)).toContain("As Zebedee asked."), { timeout: 5_000 });
     const chosen = path.join(repo, "..", `${path.basename(repo)}-share.html`);
     directories.push(chosen);
-    await expect(control.request({ type: "share.export", path: chosen, anonymize: true })).resolves.toMatchObject({ path: chosen, entries: 2 });
-    expect(await readFile(chosen, "utf8")).not.toMatch(/\bAda\b/i);
+    await expect(control.request({ type: "share.export", path: chosen, anonymize: true })).resolves.toMatchObject({ path: chosen, entries: 3 });
+    expect(await readFile(chosen, "utf8")).not.toMatch(/\bAda\b|Zebedee/i);
     await expect(control.request({ type: "share.export", path: "relative.html" })).rejects.toThrow(/absolute/);
   });
 
@@ -286,7 +292,7 @@ describe("HostedRoom", () => {
     clients.push(grace);
     grace.start();
     await vi.waitFor(() => expect(messages.some((message) => message.type === "room.welcome")).toBe(true), { timeout: 5_000 });
-    await room.execute({ type: "role", participant: "Grace", capability: "reviewer", grant: true });
+    await room.execute({ type: "role", participant: room.room.participants()[0]!.id, capability: "reviewer", grant: true });
     await room.execute({ type: "prompt", text: "first" });
     await room.execute({ type: "prompt", text: "second" });
     await vi.waitFor(() => expect(room.room.snapshot().transcript.entries.some((entry) => entry.message.type === "agent.event" && entry.message.event.type === "turn.started")).toBe(true), { timeout: 5_000 });
@@ -307,6 +313,17 @@ describe("HostedRoom", () => {
     await vi.waitFor(() => expect(second.log).toEqual(["start", "prompt:second"]), { timeout: 5_000 });
   });
 
+  it("(stop) never sends the agent a prompt that was stopped while the host prepared it", async () => {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    await room.execute({ type: "prompt", text: "first" });
+    await room.execute({ type: "interrupt" });
+    await room.execute({ type: "prompt", text: "second" });
+    await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:second"]), { timeout: 5_000 });
+  });
+
   it("(newcomers) tells the program that started it when newcomers start as viewers, after a restart too", async () => {
     await freshRepo();
     const said = () => statuses.splice(0).flatMap((status) => status.kind === "newcomers" ? [status.viewing] : []);
@@ -318,12 +335,12 @@ describe("HostedRoom", () => {
     grace.start();
     await vi.waitFor(() => expect(welcomed).toBe(true), { timeout: 5_000 });
     expect(said()).toEqual([]);
-    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: false });
+    await room.execute({ type: "role", participant: room.room.participants()[0]!.id, capability: "prompter", grant: false });
     expect(said()).toEqual([true]);
     await room.execute({ type: "allow-newcomers" });
     expect(said()).toEqual([false]);
-    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: true });
-    await room.execute({ type: "role", participant: "Grace", capability: "prompter", grant: false });
+    await room.execute({ type: "role", participant: room.room.participants()[0]!.id, capability: "prompter", grant: true });
+    await room.execute({ type: "role", participant: room.room.participants()[0]!.id, capability: "prompter", grant: false });
     await room.pause();
     await room.done;
     said();
@@ -831,8 +848,14 @@ describe("HostedRoom", () => {
     const room = await open(scriptedAgent());
     await room.start();
     // Bob takes the package, then fails putting the room in place: the commit, and the credentials in it, reached him.
-    await handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async () => { throw new Error("disk full"); });
+    const late: unknown[] = [];
+    await handoffTo(room, (receiver) => { receiver.accept(receiver.pending as TransferOffer); }, async () => {
+      // Too late to reach him, so it isn't confirmed here either.
+      await room.execute({ type: "role", participant: "Bob", capability: "prompter", grant: false }).catch((error: unknown) => late.push(error));
+      throw new Error("disk full");
+    });
     expect(await room.done).toBe("paused");
+    expect(late).toEqual([expect.objectContaining({ message: expect.stringContaining("on its way to its new host") })]);
     // The parent hears the pause before the process exits, with whom it was offered to and why.
     const [offered, paused, ...rest] = handoffStatuses();
     expect(offered).toMatchObject({ state: "offered", participant: { name: "Bob" } });

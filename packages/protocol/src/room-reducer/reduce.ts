@@ -1,6 +1,6 @@
 import type { AgentConfig } from "../agent-config.js";
 import type { AgentEvent, AgentPlanItem, QueuedPrompt, RoomParticipant, RoomServerMessage, WorkspaceDiffFile } from "../index.js";
-import { approvalView, decisionKey, decisionTransition, type DecisionKey } from "../approval-view.js";
+import { approvalView, decisionKey, decisionTransition, spellOutHidden, type DecisionKey } from "../approval-view.js";
 import { diffHeaderPath } from "../diff-header.js";
 import { hostFeatures } from "../features.js";
 import { participantLabel, promptByline, sameParticipantName } from "../names.js";
@@ -44,6 +44,8 @@ export function hostingView(view: RoomView, hosting: { self: RoomParticipant; ro
 
 /** The most streams, tools and turns a view holds open at once. No agent comes near it; a host that never closes any would otherwise fill the client's memory. */
 const maxOpen = 200;
+/** The most accepted files a view remembers: more than a turn plausibly changes, for the same reason. */
+const maxAcceptedFiles = 2_000;
 
 type FactBody = RoomFact extends infer F ? F extends unknown ? Omit<F, "at" | "replayed"> : never : never;
 type Emit = (fact: FactBody) => void;
@@ -116,11 +118,13 @@ function apply(view: RoomView, message: RoomServerMessage, at: number, replayed:
     }
     case "prompt.steered":
       emit({ kind: "promptSteered", prompt: message.prompt, ...promptByline(view, message.prompt), self: message.prompt.participantId === view.selfId });
-      return { ...view, queue: withoutPrompt(view.queue, message.prompt.promptId) };
+      return replayed ? view : { ...view, queue: withoutPrompt(view.queue, message.prompt.promptId) };
     case "prompt.started": {
       emit({ kind: "promptStarted", prompt: message.prompt, ...promptByline(view, message.prompt), self: message.prompt.participantId === view.selfId });
-      const replay = replayed && view.replay ? { replay: { ...view.replay, startedPromptIds: [...view.replay.startedPromptIds, message.prompt.promptId] } } : {};
-      return { ...view, ...replay, queue: withoutPrompt(view.queue, message.prompt.promptId), activePrompt: message.prompt, activePromptStartedAt: at };
+      const replay = replayed && view.replay && samePrompt(view.replay.authority.activePrompt, message.prompt) ? { replay: { ...view.replay, promptShown: true } } : {};
+      // The welcome's queue is what waits now: a prompt that ran before can be back in it.
+      const queue = replayed ? {} : { queue: withoutPrompt(view.queue, message.prompt.promptId) };
+      return { ...view, ...replay, ...queue, activePrompt: message.prompt, activePromptStartedAt: at };
     }
     case "agent.interrupt.requested":
       emit({ kind: "interruptRequested", participantId: message.participantId, name: message.name, label: participantLabel(view, { id: message.participantId ?? "", name: message.name ?? "" }), self: message.participantId === view.selfId });
@@ -147,7 +151,8 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
   const { activePromptStartedAt: previousStart, replay: _replay, hostFeatures: _previousFeatures, ...rest } = view;
   const features = [...hostFeatures(message)].sort();
   // A reconnect to the same running prompt keeps when it started.
-  const startedAt = activePrompt ? (view.activePrompt?.promptId === activePrompt.promptId ? previousStart : undefined) ?? at : undefined;
+  const running = samePrompt(view.activePrompt, activePrompt);
+  const startedAt = activePrompt ? (running ? previousStart : undefined) ?? at : undefined;
   let next: RoomView = {
     ...rest,
     // The VS Code host UI joins its own room through the relay; its welcome must not demote it.
@@ -156,7 +161,7 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
     ...(features.length ? { hostFeatures: features } : {}),
     participants, usage: message.usage ?? [], promptLimit: message.promptLimit ?? null, spendLimitUsd: message.spendLimitUsd ?? null,
     queue: message.queue ?? [], activePrompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}),
-    replay: { authority: { activePrompt, ...(startedAt !== undefined ? { startedAt } : {}) }, startedPromptIds: [], ...(view.activePrompt ? { priorActivePromptId: view.activePrompt.promptId } : {}) },
+    replay: { authority: { activePrompt, ...(startedAt !== undefined ? { startedAt } : {}) }, promptShown: running },
   };
   if (message.agentConfig) next = setAgentConfig(next, message.agentConfig, emit);
   if (next.promptLimit) emit({ kind: "promptLimit", limit: next.promptLimit, initial: true });
@@ -172,11 +177,10 @@ function welcome(view: RoomView, message: Extract<RoomServerMessage, { type: "ro
 function settleReplay(view: RoomView, emit: Emit): RoomView {
   const { replay, activePromptStartedAt: replayedStart, ...rest } = view;
   if (!replay) return view;
-  const { authority, startedPromptIds, priorActivePromptId } = replay;
+  const { authority, promptShown } = replay;
   const prompt = authority.activePrompt;
-  const startedAt = prompt ? (view.activePrompt?.promptId === prompt.promptId ? replayedStart : undefined) ?? authority.startedAt : undefined;
+  const startedAt = prompt ? (samePrompt(view.activePrompt, prompt) ? replayedStart : undefined) ?? authority.startedAt : undefined;
   const abandonedTurnIds = prompt ? [] : view.activeTurns.map((turn) => turn.turnId);
-  const promptShown = Boolean(prompt && (startedPromptIds.includes(prompt.promptId) || priorActivePromptId === prompt.promptId));
   emit({ kind: "replaySettled", activePrompt: prompt, promptShown, abandonedTurnIds });
   return { ...rest, activePrompt: prompt, ...(startedAt !== undefined ? { activePromptStartedAt: startedAt } : {}), activeTurns: prompt ? view.activeTurns : [] };
 }
@@ -226,7 +230,8 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
     }
     case "agent.started":
       emit({ kind: "agentStarted" });
-      return view;
+      // A new process can count its request ids from the start again: an old one says nothing about them.
+      return view.expiredDecisionKeys.length ? { ...view, expiredDecisionKeys: [] } : view;
     case "agent.error":
       emit({ kind: "agentError", message: event.message });
       return view;
@@ -270,7 +275,7 @@ function agentEvent(view: RoomView, event: AgentEvent, at: number, emit: Emit): 
       }
       // A staged file keeps its stage when one hunk goes: the host takes the hunk out of the index too.
       if (event.action === "revert-file" && event.hunk) return view;
-      return { ...view, acceptedFiles: event.action === "revert-file" ? others : [...others, ...paths] };
+      return { ...view, acceptedFiles: event.action === "revert-file" ? others : [...others, ...paths].slice(-maxAcceptedFiles) };
     }
     default:
       return view;
@@ -282,7 +287,9 @@ type DecisionEvent = Extract<AgentEvent, { type: "approval.requested" | "input.r
  * closing says whether it had expired first, so a client can correct its guess with the real outcome. */
 function decide(view: RoomView, event: DecisionEvent, key: DecisionKey, at: number, emit: Emit): RoomView {
   const same = (item: { requestId: string | number }): boolean => String(item.requestId) === String(event.requestId);
-  const approval = view.approvals.find(same), question = view.questions.find(same), afterExpiry = view.expiredDecisionKeys.includes(key);
+  const approval = view.approvals.find(same), question = view.questions.find(same);
+  // A session grant answers a request nobody was asked about, so no request that expired is meant.
+  const afterExpiry = view.expiredDecisionKeys.includes(key) && !(event.type === "approval.resolved" && event.scope === "session" && !approval);
   // `turnId`, for VS Code's placement: the running turn, when exactly one runs.
   const placed = { ...(view.activeTurns.length === 1 ? { turnId: (view.activeTurns[0] as { turnId: string }).turnId } : {}), requestedAt: at }, expiredDecisionKeys = view.expiredDecisionKeys.filter((expired) => expired !== key);
   switch (event.type) {
@@ -290,12 +297,12 @@ function decide(view: RoomView, event: DecisionEvent, key: DecisionKey, at: numb
       const shown = approvalView(event, view.agentConfig?.displayName || undefined);
       const next: PendingApproval = { requestId: event.requestId, approvalKind: shown.approvalKind, view: shown, event, ...placed };
       emit({ kind: "approvalRequested", approval: next });
-      return { ...view, approvals: [...view.approvals.filter((item) => !same(item)), next], expiredDecisionKeys };
+      return { ...view, approvals: [...view.approvals.filter((item) => !same(item)), next].slice(-maxOpen), expiredDecisionKeys };
     }
     case "input.requested": {
       const next = { requestId: event.requestId, questions: event.questions ?? [], event, ...placed };
       emit({ kind: "questionAsked", question: next });
-      return { ...view, questions: [...view.questions.filter((item) => !same(item)), next], expiredDecisionKeys };
+      return { ...view, questions: [...view.questions.filter((item) => !same(item)), next].slice(-maxOpen), expiredDecisionKeys };
     }
     case "approval.resolved":
       emit({ kind: "approvalResolved", requestId: event.requestId, decision: event.decision, event, ...(approval ? { approval } : {}), afterExpiry });
@@ -340,6 +347,13 @@ function expireDecisions(view: RoomView, reason: DecisionExpiry, emit: Emit): Ro
   if (!keys.length) return view;
   emit({ kind: "decisionsExpired", approvals, questions, reason });
   return { ...view, approvals: [], questions: [], expiredDecisionKeys: [...view.expiredDecisionKeys, ...keys].slice(-200) };
+}
+
+/** One prompt, as it ran: an edited one, or another prompt sent under the same id, isn't it. */
+function samePrompt(one: QueuedPrompt | null | undefined, other: QueuedPrompt | null | undefined): boolean {
+  if (!one || !other) return false;
+  const facts = ({ promptId, participantId, text, submittedAt, editedBy }: QueuedPrompt) => JSON.stringify([promptId, participantId, text, submittedAt, (editedBy ?? []).map((editor) => editor.participantId)]);
+  return facts(one) === facts(other);
 }
 
 const withoutPrompt = (queue: QueuedPrompt[], promptId: string): QueuedPrompt[] => queue.filter((prompt) => prompt.promptId !== promptId);
@@ -393,8 +407,10 @@ export function undoableTurnId(view: RoomView): string | undefined {
 export const undoAuthor = (view: RoomView, turnId: string): string | undefined => view.undoTarget?.turnId === turnId ? view.undoTarget.author : undefined;
 /** What an applied workspace action did, without who did it. */
 export function workspaceActionSummary(event: WorkspaceActionSummaryInput): string {
+  // A file's name can hold line breaks and characters that reorder text: spelled out, it stays one name in this line.
+  const names = (paths: readonly string[]) => paths.map(spellOutHidden).join(", ");
   const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
-  const kept = (event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${event.skipped.join(", ")})` : "")
+  const kept = (event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${names(event.skipped)})` : "")
     + (event.withheld ? `; left ${files(event.withheld)} that can hold secrets as ${event.withheld === 1 ? "it is" : "they are"}` : "");
   const forgotten = event.conversation?.turnIds.length ?? 0;
   if (event.action === "undo-turn" && forgotten) {
@@ -405,9 +421,9 @@ export function workspaceActionSummary(event: WorkspaceActionSummaryInput): stri
   if (event.action === "undo-turn" && event.conversationKept && !event.paths.length && !event.skipped.length) return `tried to rewind the conversation, but the agent's conversation was kept: ${event.conversationKept}`;
   if (event.action === "undo-turn" && (event.turnIds?.length ?? 0) > 1) return `rewound ${event.turnIds!.length} turns, restoring ${files(event.paths.length)}${kept}${conversationKept}`;
   if (event.action === "undo-turn") return `undid the last turn, restoring ${files(event.paths.length)}${kept}${conversationKept}`;
-  if (event.action === "revert-file" && event.hunk) return `discarded a change in ${event.paths.join(", ")}`;
-  if (event.action === "revert-file") return `reverted ${event.paths.join(", ")}`;
-  return `accepted ${event.paths.join(", ")} (staged)`;
+  if (event.action === "revert-file" && event.hunk) return `discarded a change in ${names(event.paths)}`;
+  if (event.action === "revert-file") return `reverted ${names(event.paths)}`;
+  return `accepted ${names(event.paths)} (staged)`;
 }
 /** One line for an applied workspace action, as both clients show it. */
 export const workspaceActionText = (event: WorkspaceActionSummaryInput & { actorName: string }): string => `${event.actorName} ${workspaceActionSummary(event)}`;
