@@ -20,6 +20,8 @@ const maxNameLength = 64;
 const maxPathLength = 200;
 const maxListedPaths = 1_000;
 const maxDomains = 100;
+/** The most text a list of the host's shows, in characters: a few lines of a terminal. */
+const maxListLength = 300;
 const domainPattern = /^(?:\*\.)?[a-z0-9.-]{1,251}$/;
 const commitPattern = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
@@ -46,15 +48,17 @@ function permissionMode(value: unknown): AgentPermissionMode | undefined {
 function limits(value: unknown): TransferOffer["limits"] {
   if (value === undefined) return undefined;
   const { prompts, spendUsd } = fieldsOf(value);
-  if (!(prompts === null || (isCount(prompts) && prompts > 0)) || !(spendUsd === null || (typeof spendUsd === "number" && Number.isFinite(spendUsd) && spendUsd > 0))) throw new UnusableOffer("its limits are malformed");
+  // Less than a cent is no cap to a room, so it can't be shown as one.
+  if (!(prompts === null || (isCount(prompts) && prompts > 0)) || !(spendUsd === null || (typeof spendUsd === "number" && Number.isFinite(spendUsd) && spendUsd >= 0.01))) throw new UnusableOffer("its limits are malformed");
   return { prompts, spendUsd };
 }
 
 /**
  * An offer as this client may show it and act on it: only the fields it knows, each checked, and the host's text cut to
- * one plain line. `reason` says why one can't be taken, as the rest of a sentence about the room.
+ * one plain line. `reason` says why one can't be taken, as the rest of a sentence about the room. `signed` false: the
+ * room's invite names no host key, so the offer is marked `unproven`.
  */
-export function readTransferOffer(raw: unknown): { ok: true; offer: TransferOffer } | { ok: false; transferId?: string; from: string; reason: string } {
+export function readTransferOffer(raw: unknown, signed = true): { ok: true; offer: TransferOffer } | { ok: false; transferId?: string; from: string; reason: string } {
   const value = fieldsOf(raw);
   const { transferId, hostDh, expiresAt, bytes, conversation } = value;
   const from = plainLine(String(fieldsOf(value.from).name ?? ""), maxNameLength) || "The host";
@@ -94,6 +98,7 @@ export function readTransferOffer(raw: unknown): { ok: true; offer: TransferOffe
         workspace: { baseCommit, changedFiles, withheld: paths(workspace.withheld), held: paths(workspace.held) },
         ...(caps ? { limits: caps } : {}),
         bytes,
+        ...(signed ? {} : { unproven: true as const }),
       },
     };
   } catch (error) {
@@ -104,23 +109,31 @@ export function readTransferOffer(raw: unknown): { ok: true; offer: TransferOffe
 
 /**
  * What an offer says to the person it is made to, one plain sentence or list a line: who, what it costs them, how the
- * agent runs, what moves and what stays. Takes an offer from `readTransferOffer`. What the agent may do comes before
- * anything the host wrote but their name, and everything they wrote stands at the end of its line.
+ * agent runs, what moves and what stays. Takes an offer from `readTransferOffer`. What the agent may do and spend comes
+ * before anything the host wrote but their name, everything they wrote stands at the end of its line, and lists are cut
+ * short, so that nothing pushes the rest out of sight.
  */
 export function handoffOfferText(offer: TransferOffer, surface: "terminal" | "window"): string[] {
   const { agent, workspace, limits: caps } = offer;
   const agentName = agent.provider === "claude" ? "Claude" : "Codex";
   const size = offer.bytes >= 1024 * 1024 ? `${(offer.bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.max(1, Math.round(offer.bytes / 1024))} KiB`;
-  const list = (items: readonly string[]) => `${items.slice(0, 5).join(", ")}${items.length > 5 ? `, … (${items.length})` : ""}`;
+  const list = (items: readonly string[], most = 5) => {
+    let length = 0;
+    const shown = items.slice(0, most).filter((item, index) => (length += item.length) <= maxListLength || index === 0);
+    return `${shown.join(", ")}${items.length > shown.length ? `, … (${items.length})` : ""}`;
+  };
   const window = surface === "window";
+  const domains = agent.sandboxed ? agent.sandboxDomains ?? [] : [];
   const sandbox = agent.provider !== "claude" ? "" : !agent.sandboxed ? ", without Claude's sandbox"
-    : `, inside Claude's sandbox${!agent.sandboxDomains ? " with no allowed domains (their MultiCode is too old to say which it has)" : agent.sandboxDomains.length ? `, whose commands may reach ${agent.sandboxDomains.join(", ")}` : ", whose commands may reach no domain"}`;
+    : `, inside Claude's sandbox${!agent.sandboxDomains ? " with no allowed domains (their MultiCode is too old to say which it has)" : domains.length ? `, whose commands may reach ${domains.length === 1 ? "the domain" : `the ${domains.length} domains`} below` : ", whose commands may reach no domain"}`;
   return [
     `${offer.from.name} offers to hand you this room. You'd host it from ${window ? "your own clean checkout of the same repository" : "this checkout"}, and its ${agentName} agent would run on your account and bill to you, starting with any prompts already waiting.`,
+    ...(offer.unproven ? [`This room is from an older MultiCode, so nothing proves that ${offer.from.name} made this offer: someone else in the room could have. Take it only if they told you some other way that it was coming.`] : []),
     `The agent runs in ${agent.permissionMode ?? "its default"} mode${sandbox}. It gets ${offer.conversation === "transcript" ? "the full conversation" : "a summary of the conversation"}.`,
     caps ? `Limits: ${caps.prompts === null ? "no prompt limit" : `${caps.prompts} prompt${caps.prompts === 1 ? "" : "s"} a person`}, ${caps.spendUsd === null ? "no spending cap" : `a spending cap of $${caps.spendUsd.toFixed(2)}`}.`
       : "The room's prompt limit and spending cap come along; their MultiCode is too old to say what they are.",
     "Nobody else keeps the reviewer role: you choose who may approve what the agent does on your machine.",
+    ...(domains.length ? [`Allowed domains: ${list(domains, 10)}`] : []),
     ...(agent.model ? [`Model: ${agent.model}${agent.effort ? ` (${agent.effort})` : ""}`] : agent.effort ? [`Effort: ${agent.effort}`] : []),
     `${workspace.changedFiles === 1 ? "1 changed file arrives" : `${workspace.changedFiles} changed files arrive`} as uncommitted changes on a new branch from ${workspace.baseCommit.slice(0, 12)} (${size}).`,
     ...(workspace.held.length ? [`Kept as they are ${window ? "in your checkout" : "here"} (settings, hooks and CI never come from another machine): ${list(workspace.held)}`] : []),
