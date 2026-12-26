@@ -92,7 +92,7 @@ describe("programs in the project", () => {
     }
     const { stdout: exec } = await execFileAsync("git", ["--exec-path"]);
     // Only git's own folder besides, so that no agent installed here is found.
-    const own = windows ? path.join(exec.trim().replace(/\/mingw64\/libexec\/git-core$/, ""), "cmd") : await mkdtemp(path.join(tmpdir(), "multicode-own-bin-"));
+    const own = windows ? path.join(exec.trim().replace(/\/[^/]+\/libexec\/git-core$/, ""), "cmd") : await mkdtemp(path.join(tmpdir(), "multicode-own-bin-"));
     if (!windows) await symlink((await execFileAsync("sh", ["-c", "command -v git"])).stdout.trim(), path.join(own, "git"));
     const env: NodeJS.ProcessEnv = { ...process.env, MULTICODE_CODEX_EXECUTABLE: "", MULTICODE_CLAUDE_EXECUTABLE: "" };
     for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
