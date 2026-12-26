@@ -266,7 +266,7 @@ export interface CodexSharedMcpServers {
 /** The per-thread `config` openThread sends. */
 export type CodexRoomThreadConfig = {
   mcp_servers: Record<string, { enabled: false } | CodexSharedServerConfig>;
-  features: { apps: false; plugins: false; tool_call_mcp_elicitation?: true };
+  features: { apps: false; plugins: false; write_stdin_approval: true; tool_call_mcp_elicitation?: true };
 };
 
 /**
@@ -324,7 +324,9 @@ function sharedServerConfig(name: string, servers: JsonObject, layers: unknown, 
  * server `config/read` lists, project layers included), ChatGPT apps and
  * installed Codex plugins, whose bundled MCP servers `config/read` may not
  * list, so a room thread never reaches the host's tools and accounts. Throws
- * when the answer has no config to read the servers from.
+ * when the answer has no config to read the servers from. Codex asks before it
+ * sends input to a command that runs with more access than the room's
+ * (`write_stdin_approval`): 0.157 has that off, and the host may too.
  *
  * The servers in `shared` stay on, behind the resource filter and with every
  * tool asking, and MCP tool approvals come as MCP elicitations
@@ -344,6 +346,6 @@ export function codexRoomThreadConfig(configRead: JsonObject, shared?: CodexShar
       ...Object.keys(listed).filter((name) => !names.has(name)).map((name) => [name, { enabled: false } as const] as const),
       ...[...names].map((name) => [name, sharedServerConfig(name, listed, configRead.layers, shared!.filter)] as const),
     ]),
-    features: { apps: false, plugins: false, ...(names.size ? { tool_call_mcp_elicitation: true as const } : {}) },
+    features: { apps: false, plugins: false, write_stdin_approval: true, ...(names.size ? { tool_call_mcp_elicitation: true as const } : {}) },
   };
 }

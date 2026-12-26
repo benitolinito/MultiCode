@@ -94,6 +94,22 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
 
   const exec = (cmd: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd, login: false } }] });
 
+  // codexApprovalRequest marks one that has no input to show as cut.
+  it("shows the input when it asks to send it to a command that runs outside the sandbox", async () => {
+    const input = "console.log('input ' + 6 * 7)\n";
+    const run = await inMode("ask", [
+      { output: [{ type: "function_call", name: "exec_command", arguments: { cmd: "node -i", login: false, tty: true, yield_time_ms: 2_000, sandbox_permissions: "require_escalated", justification: "To try something" } }] },
+      (request) => ({ output: [{ type: "function_call", name: "write_stdin", arguments: { session_id: Number(/session ID (\d+)/.exec(JSON.stringify(request))?.[1]), chars: input } }] }),
+    ]);
+    const started = await run.agent.events.waitFor("approval.requested");
+    await run.agent.adapter.resolveApproval(started.requestId, "accept");
+    const asked = await run.agent.events.waitFor("approval.requested", (event) => event.requestId !== started.requestId);
+    expect(asked, run.failure()).toMatchObject({ details: { kind: "writeStdin" }, request: { command: expect.stringContaining(input) } });
+    expect(asked.truncated, run.failure()).toBeUndefined();
+    await run.agent.adapter.resolveApproval(asked.requestId, "cancel");
+    await run.completed();
+  }, timeout);
+
   it("asks before apply_patch in ask mode (untrusted, workspace sandbox)", async () => {
     const run = await inMode("ask", [{ output: [{ type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Add File: made.txt\n+hello\n*** End Patch\n" }] }]);
     const approval = await run.agent.events.waitFor("approval.requested");

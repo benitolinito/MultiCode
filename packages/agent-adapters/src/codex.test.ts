@@ -1534,7 +1534,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     const configRead = { result: { config: { mcp_servers: { payroll: { command: "node", args: ["payroll.mjs"], enabled: true }, "docs.search": { url: "https://mcp.example.invalid", enabled: false } } }, origins: {}, layers: null } };
     const { adapter, fake } = await startProfiled(paths, { handlers: { "config/read": () => configRead } });
     expect(sent(fake, "config/read").map((message) => message.params)).toEqual([{ includeLayers: true, cwd: paths.workspace }]);
-    const config = { mcp_servers: { payroll: { enabled: false }, "docs.search": { enabled: false } }, features: { apps: false, plugins: false } };
+    const config = { mcp_servers: { payroll: { enabled: false }, "docs.search": { enabled: false } }, features: { apps: false, plugins: false, write_stdin_approval: true } };
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room", config });
     // config/read comes before the thread opens, after the sandbox checks.
     const methods = fake.written().flatMap((message) => message.method ? [message.method] : []);
@@ -1547,8 +1547,8 @@ describe("CodexAppServerAdapter permission profile", () => {
   });
 
   it("builds the thread config from config/read, and refuses one it cannot read", () => {
-    expect(codexRoomThreadConfig({ config: { mcp_servers: null } })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false } });
-    expect(codexRoomThreadConfig({ config: {} })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false } });
+    expect(codexRoomThreadConfig({ config: { mcp_servers: null } })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false, write_stdin_approval: true } });
+    expect(codexRoomThreadConfig({ config: {} })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false, write_stdin_approval: true } });
     expect(() => codexRoomThreadConfig({})).toThrow(/can't turn off the host's MCP servers/);
     expect(() => codexRoomThreadConfig({ config: { mcp_servers: ["payroll"] } })).toThrow(/can't read/);
   });
@@ -3601,7 +3601,7 @@ describe("Codex MCP servers the host shares", () => {
 
   it("starts only the shared servers, behind the resource filter and with every tool asking, and names them to the room", async () => {
     const { fake, adapter } = await sharing();
-    const config = { mcp_servers: { payroll: { enabled: false }, docs: sharedDocs }, features: { apps: false, plugins: false, tool_call_mcp_elicitation: true } };
+    const config = { mcp_servers: { payroll: { enabled: false }, docs: sharedDocs }, features: { apps: false, plugins: false, write_stdin_approval: true, tool_call_mcp_elicitation: true } };
     expect(fake.written().find((message) => message.method === "thread/start")?.params).toMatchObject({ config });
     // Each layer, to refuse a server the project's config touches.
     expect(fake.written().find((message) => message.method === "config/read")?.params).toEqual({ includeLayers: true, cwd: process.cwd() });
@@ -3616,7 +3616,7 @@ describe("Codex MCP servers the host shares", () => {
     // Sharing none leaves every server off, as before.
     const none = scriptedCodex();
     const plain = await startScripted(none, {}, { cwd: process.cwd() }, configRead);
-    expect(none.written().find((message) => message.method === "thread/start")?.params).toMatchObject({ config: { mcp_servers: { docs: { enabled: false }, payroll: { enabled: false } }, features: { apps: false, plugins: false } } });
+    expect(none.written().find((message) => message.method === "thread/start")?.params).toMatchObject({ config: { mcp_servers: { docs: { enabled: false }, payroll: { enabled: false } }, features: { apps: false, plugins: false, write_stdin_approval: true } } });
     expect(plain.configuration().mcpServers).toBeUndefined();
     await plain.stop();
   });
