@@ -334,6 +334,9 @@ const instructionsTargetWhy = "The agent instructions in this workspace are read
  * identity, symlinks and the host's own paths.
  */
 export class AgentPolicy {
+  /** Where protected names that are links lead in the workspace, normalized, and why that place is protected. */
+  private readonly linkTargets: Array<{ segments: readonly string[]; why: string }> = [];
+
   private constructor(
     /** The workspace's real path. */
     readonly workspace: string,
@@ -344,8 +347,6 @@ export class AgentPolicy {
     private readonly gitDirectories: readonly Anchor[],
     private readonly extraProtected: readonly string[][],
     private readonly extraProtectedSources: readonly string[],
-    /** Where the root's CLAUDE.md or AGENTS.md leads when it is a link, normalized. */
-    private readonly instructionTargets: readonly string[][],
     private readonly gitConfigFiles: readonly Anchor[],
     private readonly isCommittedFile: (file: string) => Promise<boolean>,
   ) {}
@@ -365,13 +366,27 @@ export class AgentPolicy {
     ]);
     const sources = (options.extraProtected ?? []).filter((file) => normalizePolicyPath(file, platform).length > 0);
     const extraProtected = sources.map((file) => normalizePolicyPath(file, platform));
-    const instructionTargets = (await Promise.all(agentInstructionFiles.map(async (name) => {
-      const real = await resolveRealTarget(path.join(workspace, name), { trusted: workspace }).catch(() => workspace);
-      const relative = path.relative(workspace, real);
-      return escapes(relative) ? [] : [normalizePolicyPath(relative, platform)];
-    }))).flat().filter((segments) => segments.length > 0);
     const configFiles = await Promise.all((options.gitConfigFiles ?? []).map((file) => anchor(path.resolve(workspace, file))));
-    return new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources, instructionTargets, configFiles, options.isCommittedFile ?? (async () => false));
+    const policy = new AgentPolicy(workspace, platform, home, hostControl, credentials, gitDirectories, extraProtected, sources, configFiles, options.isCommittedFile ?? (async () => false));
+    await policy.protectLinks([...await protectedRootPaths(workspace, platform), ...sources.map((file) => path.resolve(workspace, file))]);
+    return policy;
+  }
+
+  /**
+   * Protects what each of `files` (absolute) leads to when it is a protected name that is a link, or is below one: the
+   * place in the workspace, and everything in it, is changed through either name. The root's own names are done by
+   * create(); a scan of the workspace finds the ones in subfolders.
+   */
+  async protectLinks(files: readonly string[]): Promise<void> {
+    await Promise.all(files.map(async (file) => {
+      const name = this.workspaceRelative(file);
+      const real = await resolveRealTarget(file, { trusted: this.workspace }).catch(() => undefined);
+      const target = real === undefined ? undefined : this.workspaceRelative(real);
+      if (!name || !target || target === name) return;
+      const segments = normalizePolicyPath(target, this.platform);
+      const why = agentInstructionFiles.includes(path.basename(name)) ? instructionsTargetWhy : this.protectedWhy(name);
+      if (why && this.protectedWhy(target) === undefined) this.linkTargets.push({ segments, why });
+    }));
   }
 
   /** MultiCode's data directory and the other host-control directories, as real paths. */
@@ -447,12 +462,13 @@ export class AgentPolicy {
   /** Why a workspace-relative path is protected, or undefined when it is not. */
   private protectedWhy(relative: string): string | undefined {
     return protectedWorkspaceRule(relative, this.platform)?.why ?? (this.isExtraProtected(relative) ? extraProtectedWhy : undefined)
-      ?? (this.isInstructionTarget(relative) ? instructionsTargetWhy : undefined);
+      ?? this.linkTargetWhy(relative);
   }
 
-  private isInstructionTarget(relative: string): boolean {
-    const file = normalizePolicyPath(relative, this.platform).join("/");
-    return this.instructionTargets.some((target) => target.join("/") === file);
+  private linkTargetWhy(relative: string): string | undefined {
+    if (!this.linkTargets.length) return undefined;
+    const file = normalizePolicyPath(relative, this.platform);
+    return this.linkTargets.find(({ segments }) => segments.every((segment, index) => file[index] === segment))?.why;
   }
 
   /**

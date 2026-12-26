@@ -110,6 +110,35 @@ describe("AgentPolicy.evaluate", () => {
     expect(await policy.evaluate({ operation: "write", path: ".vscode/tasks.json" })).toMatchObject({ decision: "ask", rule: "protected-write" });
   });
 
+  it("asks before writes to the places protected links lead to, and to what is in them", async () => {
+    const paths = await fixture();
+    const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+    for (const folder of ["settings", "tools/husky", "scripts/hooks", "ci/workflows", "pkg/editor", "open"]) await mkdir(at(folder), { recursive: true });
+    await writeFile(at("shared.inc"), "");
+    await symlink(at("settings"), at(".vscode"));
+    await symlink(at("tools", "husky"), at(".husky"));
+    await symlink(at("scripts", "hooks"), at(".githooks"));
+    await symlink(at("ci"), at(".github"));
+    await symlink(at("shared.inc"), at("linked.inc"));
+    // A link back to the workspace protects nothing more, and a missing target is protected before it is made.
+    await symlink(paths.workspace, at(".idea"));
+    await symlink(at("later"), at(".cursor"));
+    const policy = await policyFor(paths, { extraProtected: [".githooks", "linked.inc"] });
+    for (const file of ["settings/tasks.json", "tools/husky/pre-commit", "scripts/hooks/pre-push", "ci/workflows/ci.yml", "shared.inc", "later/mcp.json"]) {
+      const verdict = await policy.evaluate({ operation: "write", path: file });
+      expect(verdict, file).toMatchObject({ decision: "ask", rule: "protected-write" });
+      expect(verdict.why, file).toBeTruthy();
+      expect(await policy.evaluate({ operation: "read", path: file }), file).toMatchObject({ decision: "allow" });
+    }
+    for (const file of ["open/a.ts", "tools/other.sh", "ci/readme.md", "settings-other/a.json"]) expect(await policy.evaluate({ operation: "write", path: file }), file).toMatchObject({ decision: "allow" });
+    // A link in a subfolder counts once a scan has found it.
+    await symlink(at("pkg", "editor"), at("pkg", ".vscode"));
+    expect(await policy.evaluate({ operation: "write", path: "pkg/editor/tasks.json" })).toMatchObject({ decision: "allow" });
+    await policy.protectLinks([at("pkg", ".vscode"), at("open")]);
+    expect(await policy.evaluate({ operation: "write", path: "pkg/editor/tasks.json" })).toMatchObject({ decision: "ask", rule: "protected-write" });
+    expect(await policy.evaluate({ operation: "write", path: "open/a.ts" })).toMatchObject({ decision: "allow" });
+  });
+
   it("refuses a linked worktree's git directory outside the workspace", async () => {
     const base = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-policy-worktree-")));
     const main = path.join(base, "main");
