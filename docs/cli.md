@@ -54,7 +54,7 @@ Markdown, and each command or tool call collapses to a short result. Approvals a
 agent questions appear as prompts you answer with a key. A key only decides once the
 prompt has been on screen and you've stopped typing for a moment, so keys meant for
 your next prompt never answer one. Typing puts an approval back on Deny, and Enter
-alone denies an approval. When a plan, command or file change is too long for the screen, press v to print all of it
+alone denies an approval. When any part of a request is too long for the screen, press v to print all of it
 above the prompt; allowing it before that, or allowing a request that says part of it can't be shown, takes a second press.
 A plan also offers **Request changes…** (3): write what to change
 and press Enter, and the agent revises the plan in the same turn; Esc goes back to the choices.

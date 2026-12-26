@@ -16,12 +16,15 @@ const maxFileLines = 16;
 /** Lines of a plan shown before the rest is counted. */
 const maxPlanLines = 20;
 
+/** Rows of the agent's reason, of a path (the directory, a file's name) and of the heading shown before the rest is counted. */
+const maxReasonLines = 8, maxPathLines = 3;
+
 /** The session's padding, and the box's border and padding: what is around a plan. A command is indented by 2 more, a file's text by 4. */
 const approvalInset = 6;
 
 /** A row of a file change. `mark`: it is, or goes on from, an added or removed line, which is colored (never a file's own content). */
 interface FileLine { text: string; mark?: "+" | "-" }
-interface FileDisplay { heading: string; lines: FileLine[]; hidden: number }
+interface FileDisplay { heading: string[]; lines: FileLine[]; hidden: number }
 
 /** Text as the rows it takes at `columns`, cut wherever they end, so that a row counts as one and nothing in it is moved. */
 function rowsOf(text: string, columns: number): string[] {
@@ -38,6 +41,9 @@ function rowsOf(text: string, columns: number): string[] {
   });
 }
 
+/** Prose as the rows it takes at `columns`, broken between words. */
+const proseRows = (text: string | undefined, columns: number): string[] => text ? wrapText(text.replaceAll("\t", "    "), columns).split("\n") : [];
+
 /** What a file change writes, as the rows it takes; only an edit's or a patch's lines are marked. */
 function fileRows(file: ApprovalFileView, columns: number): FileLine[] {
   const diff = file.change === "edit" || file.change === "patch";
@@ -47,29 +53,61 @@ function fileRows(file: ApprovalFileView, columns: number): FileLine[] {
   });
 }
 
+/** What "Allow for this session" says under the request. */
+const sessionNote = ({ sessionOption }: ApprovalView): string | undefined => sessionOption?.description && `${sessionOption.label}: ${sessionOption.description}. It trusts whatever the command does each time.`;
+
+/** The rows a request's box takes beside what it asks for: the space above it, its border, the notes and warnings, the choices and the longest hint. */
+function frameRows(approval: ApprovalView, columns: number): number {
+  const notes = [...(approval.outsideSandbox ? [`⚠ ${outsideSandboxWarning}`] : []), ...(approval.runNotes ?? []), ...(approval.cautions ?? []), sessionNote(approval)];
+  const choices = approvalOptions(approval, true, true, approval.isPlan).map((option, index) => `❯ ${index + 1}. ${option.label}`);
+  const rows = (texts: Array<string | undefined>, across: number) => texts.reduce((total, text) => total + proseRows(text, across).length, 0);
+  // The space above the box, its border, what says that lines aren't shown, and the space above the choices.
+  return 5 + rows(notes, columns - 2) + rows([...choices, confirmation(true, true, approval.sessionOption !== undefined)], columns);
+}
+
+/** What asks for the second press. */
+const confirmation = (partial: boolean, unseen: boolean, session: boolean): string =>
+  `${!partial ? "" : unseen ? "You haven't seen all of this request. " : "This request has hidden characters. "}Press enter again to allow ${session ? "this command for the whole session" : "it"}${partial ? " anyway" : ""} · esc to deny`;
+
 /**
- * The command, a tool's arguments and the plan as they are shown in a box `width` columns wide, each wrapped and cut at 20
- * lines, each file's first 16, and what isn't shown: lines past the cuts, and what the request came without.
- * `partial` means the user can't see all of the request (`unseen`), or what they see holds hidden characters (shown
- * escaped), so allowing it takes two steps. `viewed`: the lines past the cuts are above, in the scrollback (`v`).
+ * What a request asks for, as the rows shown in a box `width` columns wide: each part wrapped and cut (the command, a
+ * tool's arguments, the permissions and a plan at 20, each file at 16), and all of them together at what fits in `height`
+ * rows, since a terminal shows only the end of a taller box. And what isn't shown: the lines past the cuts, and what the
+ * request came without. `partial` means the user can't see all of the request (`unseen`), or what they see holds hidden
+ * characters (shown escaped), so allowing it takes two steps. `viewed`: the lines past the cuts are above, in the scrollback (`v`).
  */
-export function approvalDisplay(approval: ApprovalView, width: number, viewed = false): { lines: string[]; arguments: string[]; files: FileDisplay[]; plan: string[]; hiddenLines: number; partial: boolean; unseen: boolean; hidden?: string } {
+export function approvalDisplay(approval: ApprovalView, width: number, viewed = false, height = Number.POSITIVE_INFINITY): { heading: string[]; lines: string[]; arguments: string[]; access: string[]; cwd: string[]; reason: string[]; files: FileDisplay[]; plan: string[]; hiddenLines: number; partial: boolean; unseen: boolean; hidden?: string } {
   const columns = Math.max(10, width - approvalInset);
-  const wrapped = (text: string | undefined) => text ? rowsOf(text, columns - 2) : [];
-  const all = wrapped(approval.command), allArguments = wrapped(approval.arguments);
-  const lines = all.slice(0, maxCommandLines), shownArguments = allArguments.slice(0, maxCommandLines);
-  const files = (approval.files ?? []).map((file): FileDisplay => {
-    const rows = fileRows(file, columns - 4), shown = rows.slice(0, maxFileLines);
-    return { heading: fileLine(file), lines: shown, hidden: rows.length - shown.length };
+  let left = Math.max(0, height - frameRows(approval, columns)), hiddenLines = 0;
+  /** The first of `rows` that there is still room for, at most `most`; the others count as hidden. */
+  const fit = <T,>(rows: T[], most: number): T[] => {
+    const shown = rows.slice(0, Math.min(most, left));
+    left -= shown.length;
+    hiddenLines += rows.length - shown.length;
+    return shown;
+  };
+  const exact = (text: string | undefined) => text ? rowsOf(text, columns - 2) : [];
+  const heading = fit(proseRows(approval.heading, columns), maxPathLines);
+  const lines = fit(exact(approval.command), maxCommandLines);
+  if (approval.arguments) left = Math.max(0, left - 1);
+  const shownArguments = fit(exact(approval.arguments), maxCommandLines);
+  const access = fit(approval.permissions?.length ? approval.permissions.flatMap(exact) : proseRows(approval.summary, columns - 2), maxCommandLines);
+  const cwd = fit(exact(approval.cwd && `in ${approval.cwd}`), maxPathLines), reason = fit(proseRows(approval.reason, columns - 2), maxReasonLines);
+  const files = (approval.files ?? []).flatMap((file): FileDisplay[] => {
+    const name = fit(exact(fileLine(file)), maxPathLines), rows = fileRows(file, columns - 4);
+    // The count of what is cut takes a row of its own.
+    if (rows.length > Math.min(maxFileLines, left)) left = Math.max(0, left - 1);
+    const shown = fit(rows, maxFileLines);
+    return name.length ? [{ heading: name, lines: shown, hidden: rows.length - shown.length }] : [];
   });
-  const allPlan = approval.plan ? wrapText(renderPlanMarkdown(approval.plan, columns), columns).split("\n") : [], plan = allPlan.slice(0, maxPlanLines);
-  const hiddenLines = all.length - lines.length + allArguments.length - shownArguments.length + allPlan.length - plan.length + files.reduce((total, file) => total + file.hidden, 0);
+  if (approval.plan) left = Math.max(0, left - 1);
+  const plan = fit(approval.plan ? wrapText(renderPlanMarkdown(approval.plan, columns), columns).split("\n") : [], maxPlanLines);
   const parts = [
     ...(hiddenLines && !viewed ? [`${hiddenLines} more ${hiddenLines === 1 ? "line" : "lines"}`] : []),
     ...(approval.truncated ? [approval.omittedBytes ? `≈${Math.max(1, Math.round(approval.omittedBytes / 1024))} KB` : "part of the request"] : []),
   ];
   const unseen = Boolean(approval.incomplete) || (hiddenLines > 0 && !viewed);
-  return { lines, arguments: shownArguments, files, plan, hiddenLines, partial: unseen || Boolean(approval.cautions), unseen, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
+  return { heading, lines, arguments: shownArguments, access, cwd, reason, files, plan, hiddenLines, partial: unseen || Boolean(approval.cautions), unseen, ...(parts.length ? { hidden: `… ${parts.join(" / ")} not shown` } : {}) };
 }
 
 /** One row of a file change under its heading. */
@@ -77,7 +115,7 @@ function FileRow({ line: { text, mark } }: { line: FileLine }): React.JSX.Elemen
   return <Text {...(mark ? { color: mark === "+" ? "green" as const : "red" as const } : {})}>    {text}</Text>;
 }
 
-/** All of what an approval would run or write, for the scrollback: what its box cuts (`v`). */
+/** All of what an approval asks for, for the scrollback: what its box cuts (`v`). */
 export function ApprovalInFull({ approval, width }: { approval: ApprovalView; width: number }): React.JSX.Element {
   const block = (text: string | undefined) => (text ? sanitizeTerminalOutput(text).split("\n") : []).map((line, index) => <Text key={index} color={accent}>  {line}</Text>);
   return (
@@ -85,6 +123,9 @@ export function ApprovalInFull({ approval, width }: { approval: ApprovalView; wi
       <Text bold color="yellow">{approval.heading}</Text>
       {block(approval.command)}
       {block(approval.arguments)}
+      {block(approval.permissions?.length ? approval.permissions.join("\n") : approval.summary)}
+      {approval.cwd ? <Text dimColor>  in {approval.cwd}</Text> : null}
+      {approval.reason ? <Text dimColor>  {approval.reason}</Text> : null}
       {approval.plan ? <Box paddingLeft={2}><Text>{renderPlanMarkdown(approval.plan, width - 2)}</Text></Box> : null}
       {(approval.files ?? []).map((file, index) => (
         <Box key={`file-${index}`} flexDirection="column">
@@ -131,16 +172,17 @@ export function approvalOptions(approval: ApprovalView, partial = false, unseen 
 
 /**
  * `changes`: the host takes feedback on a plan (see approvalOptions). `writing`: the user chose "Request changes" and
- * is writing them in the composer below, so the box says how to send them instead of listing the choices.
+ * is writing them in the composer below, so the box says how to send them instead of listing the choices. `height`: the
+ * rows the box may take.
  */
-export function ApprovalPrompt({ approval, selected, actionable, sending, confirming, width, viewed = false, changes = false, writing = false }: { approval: ApprovalView; selected: number; actionable: boolean; sending: boolean; confirming: boolean; width: number; viewed?: boolean; changes?: boolean; writing?: boolean }): React.JSX.Element {
-  const shown = approvalDisplay(approval, width, viewed);
+export function ApprovalPrompt({ approval, selected, actionable, sending, confirming, width, height, viewed = false, changes = false, writing = false }: { approval: ApprovalView; selected: number; actionable: boolean; sending: boolean; confirming: boolean; width: number; height?: number | undefined; viewed?: boolean; changes?: boolean; writing?: boolean }): React.JSX.Element {
+  const shown = approvalDisplay(approval, width, viewed, height);
   const options = approvalOptions(approval, shown.partial, shown.unseen, changes);
   // A second press is asked for when allowing something not plainly seen, or for the whole session.
-  const confirmation = `${!shown.partial ? "" : shown.unseen ? "You haven't seen all of this request. " : "This request has hidden characters. "}Press enter again to allow ${options[selected]?.session ? "this command for the whole session" : "it"}${shown.partial ? " anyway" : ""} · esc to deny`;
+  const again = confirmation(shown.partial, shown.unseen, options[selected]?.session === true);
   return (
     <Box borderStyle="round" borderColor="yellow" paddingX={1} flexDirection="column" marginTop={1}>
-      <Text bold color="yellow">{approval.heading}</Text>
+      {shown.heading.map((line, index) => <Text key={`heading-${index}`} bold color="yellow">{line}</Text>)}
       {shown.lines.map((line, index) => <Text key={index} color={accent}>  {line}</Text>)}
       {approval.outsideSandbox ? <Text bold color="red">  ⚠ {outsideSandboxWarning}</Text> : null}
       {approval.runNotes?.map((note, index) => <Text key={`run-${index}`} color="yellow">  {note}</Text>)}
@@ -148,15 +190,12 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
       {shown.arguments.map((line, index) => <Text key={`argument-${index}`} color={accent}>  {line}</Text>)}
       {approval.cautions?.map((caution, index) => <Text key={`caution-${index}`} color="yellow">  {caution}</Text>)}
       {shown.hidden ? <Text dimColor>  {shown.hidden}</Text> : null}
-      {approval.permissions?.length
-        ? approval.permissions.map((permission, index) => <Text key={`permission-${index}`}>  {permission}</Text>)
-        : approval.summary ? <Text>  {approval.summary}</Text> : null}
-      {approval.cwd ? <Text dimColor>  in {approval.cwd}</Text> : null}
-      {approval.reason ? <Text dimColor>  {approval.reason}</Text> : null}
-      {actionable && approval.sessionOption?.description ? <Text dimColor>  {approval.sessionOption.label}: {approval.sessionOption.description}. It trusts whatever the command does each time.</Text> : null}
+      {shown.access.map((line, index) => <Text key={`access-${index}`}>  {line}</Text>)}
+      {[...shown.cwd, ...shown.reason].map((line, index) => <Text key={`why-${index}`} dimColor>  {line}</Text>)}
+      {actionable && approval.sessionOption?.description ? <Text dimColor>  {sessionNote(approval)}</Text> : null}
       {shown.files.map((file, index) => (
         <Box key={index} flexDirection="column">
-          <Text>  {file.heading}</Text>
+          {file.heading.map((line, row) => <Text key={`name-${row}`}>  {line}</Text>)}
           {file.lines.map((line, row) => <FileRow key={row} line={line} />)}
           {file.hidden ? <Text dimColor>    … {file.hidden} more {file.hidden === 1 ? "line" : "lines"}</Text> : null}
         </Box>
@@ -170,7 +209,7 @@ export function ApprovalPrompt({ approval, selected, actionable, sending, confir
           ))
           : <Text dimColor>Waiting for the host or a reviewer to decide.</Text>}
       </Box>
-      {actionable ? <Hints warning={confirming} text={sending ? "Sending…" : writing ? "enter to send them, and the agent keeps planning · esc to go back to the choices" : confirming ? confirmation : `↑↓ or 1–${options.length} to choose · enter to confirm · ${shown.hiddenLines && !viewed ? "v to see all of it · " : ""}esc to deny`} /> : null}
+      {actionable ? <Hints warning={confirming} text={sending ? "Sending…" : writing ? "enter to send them, and the agent keeps planning · esc to go back to the choices" : confirming ? again : `↑↓ or 1–${options.length} to choose · enter to confirm · ${shown.hiddenLines && !viewed ? "v to see all of it · " : ""}esc to deny`} /> : null}
     </Box>
   );
 }

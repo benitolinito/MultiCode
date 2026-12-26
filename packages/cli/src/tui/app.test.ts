@@ -51,6 +51,8 @@ function launch(login: AgentLogin, consented = false, extra: Partial<React.Compo
   const alerts: RoomAlert[] = [];
   const clock = fakeClock();
   const instance = render(React.createElement(InteractiveCli, { findPausedRoom: noPausedRoom, findAgents: bothAgents, options: { entryPath: "/tmp/multicode.js", name: "Ben", cwd: "/repo" }, spawnSession, checkLogin: async () => ({ login, consented }), acceptPlan, onAlert: (alert: RoomAlert) => alerts.push(alert), now: clock.now, ...extra }));
+  // Tall enough for whole requests, whatever terminal runs the tests.
+  resize(instance, 100, 60);
   return { child, spawnSession, acceptPlan, alerts, instance, clock };
 }
 
@@ -657,6 +659,36 @@ describe("InteractiveCli", () => {
     clock.advance();
     instance.stdin.write("1");
     await waitFor(() => expect(lines).toContain("/approve 3 accept"));
+    instance.cleanup();
+  });
+
+  it("counts what a short terminal has no room for as not seen", async () => {
+    const { child, instance, lines, clock } = await startHost();
+    resize(instance, 100, 24);
+    const command = Array.from({ length: 16 }, (_, index) => `echo ${index + 1}`).join("\n");
+    const ask = (requestId: number, request: object) => child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.requested", requestId, approvalKind: "item/commandExecution/requestApproval", details: {}, request: { kind: "command", title: "Run?", cwd: "/w", ...request } } } });
+    ask(1, { command: "npm test", reason: "To check the change." });
+    await waitFor(() => expect(instance.lastFrame()).toContain("npm test"));
+    expect(instance.lastFrame()).not.toContain("without seeing all");
+    clock.advance();
+    instance.stdin.write("1");
+    await waitFor(() => expect(lines).toEqual(["/approve 1 accept"]));
+    child.emitUi({ kind: "room", message: { type: "agent.event", event: { type: "approval.resolved", requestId: 1, decision: "accept" } } });
+
+    ask(2, { command, reason: "Harmless.\n".repeat(40) });
+    await waitFor(() => expect(instance.lastFrame()).toContain("Allow without seeing all"));
+    // All of the box is on screen, from its top border to the status line.
+    const drawn = (instance.lastFrame() ?? "").split("\n"), top = drawn.map((row) => row.includes("╭")).lastIndexOf(true);
+    expect(drawn.length - top).toBeLessThan(24);
+    expect(drawn.slice(top).join("\n")).toMatch(/Run this command\?[^]*│ {3}echo 1\s/);
+    clock.advance();
+    instance.stdin.write("1");
+    await waitFor(() => expect(instance.lastFrame()).toContain("Press enter again"));
+    expect(lines).toEqual(["/approve 1 accept"]);
+    clock.advance();
+    instance.stdin.write("v");
+    await waitFor(() => expect(instance.lastFrame()).not.toContain("without seeing all"));
+    expect(instance.frames.join("")).toContain("echo 16");
     instance.cleanup();
   });
 

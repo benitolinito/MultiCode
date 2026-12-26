@@ -79,11 +79,11 @@ describe("approvalDisplay with files", () => {
       { path: "blob.bin", change: "unknown" },
     ]), 80);
     expect(shown.files).toEqual([
-      { heading: "Create: a.ts", lines: lines(16).split("\n").map((text) => ({ text })), hidden: 3 },
-      { heading: "Edit: b.ts", lines: [{ text: "- x", mark: "-" }, { text: "+ y", mark: "+" }, { text: "+ z", mark: "+" }], hidden: 0 },
-      { heading: "Edit: c.ts → d.ts", lines: [{ text: "@@ -1 +1 @@" }, { text: "-a", mark: "-" }, { text: "+b", mark: "+" }], hidden: 0 },
-      { heading: "Edit notebook: n.ipynb (delete a cell)", lines: [], hidden: 0 },
-      { heading: "Change: blob.bin", lines: [], hidden: 0 },
+      { heading: ["Create: a.ts"], lines: lines(16).split("\n").map((text) => ({ text })), hidden: 3 },
+      { heading: ["Edit: b.ts"], lines: [{ text: "- x", mark: "-" }, { text: "+ y", mark: "+" }, { text: "+ z", mark: "+" }], hidden: 0 },
+      { heading: ["Edit: c.ts → d.ts"], lines: [{ text: "@@ -1 +1 @@" }, { text: "-a", mark: "-" }, { text: "+b", mark: "+" }], hidden: 0 },
+      { heading: ["Edit notebook: n.ipynb (delete a cell)"], lines: [], hidden: 0 },
+      { heading: ["Change: blob.bin"], lines: [], hidden: 0 },
     ]);
     expect(shown).toMatchObject({ hiddenLines: 3, partial: true, hidden: "… 3 more lines not shown" });
     expect(approvalOptions(approval([]), shown.partial)[0]?.label).toBe("Allow without seeing all");
@@ -106,6 +106,49 @@ describe("approvalDisplay with files", () => {
       return count;
     };
     expect(rows(approval([{ path: "a.ts", change: "create", content: `${"x".repeat(8_000)}\n\t${"word ".repeat(40)}` }]))).toBe(rows(approval([{ path: "a.ts", change: "create", content: lines(40) }])));
+  });
+
+  const boxRows = (request: ApprovalView, height?: number, width = 80) => {
+    const instance = render(React.createElement(ApprovalPrompt, { approval: request, selected: 0, actionable: true, sending: false, confirming: true, width, height }));
+    const count = (instance.lastFrame() ?? "").split("\n").length;
+    instance.unmount();
+    return count;
+  };
+
+  it.each<[string, Partial<ApprovalView>]>([
+    ["a reason", { reason: `${"\n".repeat(30)}Only lists files.` }],
+    ["a summary", { summary: "word ".repeat(1_000) }],
+    ["permissions", { command: "ls", permissions: Array.from({ length: 40 }, (_, index) => `Write: /w/${index}`) }],
+    ["a directory", { command: "ls", cwd: `/${"d/".repeat(1_000)}` }],
+    ["a heading", { heading: "word ".repeat(1_000) }],
+    ["a file's name", { files: [{ path: "d/".repeat(1_000), change: "create", content: "" }] }],
+  ])("asks twice when %s is too long to show with the rest", (_, extra) => {
+    const request = approval(undefined, { command: "rm -rf build", ...extra });
+    expect(approvalDisplay(request, 80)).toMatchObject({ lines: [request.command], partial: true, unseen: true });
+    expect(approvalDisplay(request, 80, true)).toMatchObject({ partial: false });
+    expect(boxRows(request)).toBeLessThan(50);
+  });
+
+  it("asks twice for more files than fit the terminal, and shows as many as do", () => {
+    const files = Array.from({ length: 30 }, (_, index) => ({ path: `f${index}.ts`, change: "create" as const, content: "a\nb" }));
+    const request = approval(files, { reason: "Tidies up." });
+    expect(approvalDisplay(request, 80)).toMatchObject({ partial: false, hiddenLines: 0 });
+    const shown = approvalDisplay(request, 80, false, 40);
+    expect(shown).toMatchObject({ partial: true, unseen: true, hidden: expect.stringMatching(/more lines not shown/) });
+    expect(shown.files.length).toBeGreaterThan(3);
+    expect(boxRows(request, 40)).toBeLessThanOrEqual(40);
+  });
+
+  it("never draws a taller box than it was given, whatever the request holds", () => {
+    const full: Partial<ApprovalView> = {
+      command: "echo x\n".repeat(30), arguments: "{\n".repeat(30), permissions: ["Network access", "Write: /w"], cwd: "/w", reason: "Why. ".repeat(100), outsideSandbox: true,
+      runNotes: ["Runs in the background: it keeps running while the agent carries on.", "Time limit: 10 min"], cautions: ["Part of this request can't be shown. You haven't seen all of it."], incomplete: true,
+      sessionOption: { id: "accept-session", decision: "accept", label: "Allow for this session", description: "This exact command in /w, until the session ends or the host revokes it" },
+    };
+    for (const width of [44, 60, 80, 100]) for (const height of [24, 30, 45, 80]) {
+      expect(boxRows(approval([{ path: "a.ts", change: "create", content: lines(30) }], full), height, width), `${width}x${height}`).toBeLessThanOrEqual(height);
+      expect(boxRows(approval(undefined, { isPlan: true, plan: lines(30).replaceAll("\n", "\n\n"), reason: "Why. ".repeat(100) }), height, width), `plan ${width}x${height}`).toBeLessThanOrEqual(height);
+    }
   });
 
   it("shows a short file whole, with one confirm", () => {

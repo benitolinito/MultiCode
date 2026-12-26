@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, Static, render, useApp, useInput, usePaste, useWindowSize, type Key } from "ink";
 import { agentModesOf, canRun, decisionKey, extractInvite, hostFeature, joinInviteEnv, maxPlanFeedbackChars, maxPromptImages, type AgentLogin, type AgentProvider, type RoomAlert } from "@multicode/protocol";
 import { can, canRewindConversation, isWorking, livePlan, type PendingQuestion } from "@multicode/protocol/room-reducer";
-import { append, approvalModeLabel, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
+import { append, approvalModeLabel, availableCommands, discardChoices, findInTranscript, hostOffers, initialSession, latestThinking, liveThinking, policyNotice, rewindChoices, rewindRefusal, undoRequest, type SessionState, type SlashCommand } from "../session-model.js";
 import { Composer, QueueTray, StatusLine, Suggestions, editDraft, emptyDraft, insertText, verticalCursor, type Draft } from "./composer.js";
 import { ApprovalPrompt, QuestionPrompt, approvalDisplay, approvalOptions, freshProgress, questionNavigation, questionSubmit, type QuestionProgress } from "./decisions.js";
 import { CheckingLogin, ConversationPicker, JoinPrompt, Launcher, PlanConsent, defaultAcceptPlan, defaultCheckLogin, defaultFindAgents, defaultFindPausedRoom, defaultListConversations, initialChoice, launcherChoices, type AcceptPlan, type CheckLogin, type FindAgents, type FindPausedRoom, type ListConversations, type PausedRoom, type Screen, type SessionChoice } from "./launcher.js";
@@ -149,6 +149,8 @@ export function InteractiveCli({
   const shownDigest = approval ? session.decisionDigests[decisionKey({ type: "approval.requested", requestId: approval.requestId })] : pendingQuestion ? session.decisionDigests[decisionKey(pendingQuestion.event)] : undefined;
   const shown = shownDigest ? ` --shown=${shownDigest}` : "";
   const viewKey = approval ? `${String(approval.requestId)}${shown}` : undefined, viewed = viewKey !== undefined && viewedApproval === viewKey;
+  /** The rows an approval's box may take: those above the status line, which is a few itself, and more with a policy notice. */
+  const approvalHeight = rows - 4 - Math.ceil((policyNotice(session)?.length ?? 0) / Math.max(1, width - 4));
   const questionId = pendingQuestion && `${pendingQuestion.requestId}${shown}`;
   const question = questionState.requestId === questionId ? questionState.progress : freshProgress;
   const setQuestion = (next: QuestionProgress | ((current: QuestionProgress) => QuestionProgress)): void => setQuestionState((state) => {
@@ -648,7 +650,7 @@ export function InteractiveCli({
     }
 
     if (approval && canApprove) {
-      const { partial, unseen, hiddenLines } = approvalDisplay(approval, width, viewed);
+      const { partial, unseen, hiddenLines } = approvalDisplay(approval, width, viewed, approvalHeight);
       const options = approvalOptions(approval, partial, unseen, offerChanges);
       const confirming = confirmingApproval === approval.requestId;
       const decide = (index: number): void => {
@@ -825,11 +827,11 @@ export function InteractiveCli({
               <AgentReply key={message.itemId} text={message.text} width={width - 2} />
             ))}
             <LiveTools tools={session.room.tools} outputs={session.outputs} />
-            {approval ? <ApprovalPrompt approval={approval} viewed={viewed} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} changes={offerChanges} writing={writingChanges} /> : null}
+            {approval ? <ApprovalPrompt approval={approval} viewed={viewed} selected={approvalChoice} actionable={canApprove} sending={sentDecisions.current.has(`approval:${String(approval.requestId)}`)} confirming={confirmingApproval === approval.requestId} width={width} height={approvalHeight} changes={offerChanges} writing={writingChanges} /> : null}
             {pendingQuestion ? <QuestionPrompt pending={pendingQuestion} progress={question} actionable={canPrompt} agentName={agent} /> : null}
             {working && !decisionOpen ? <WorkingLine state={session} canStop={canPrompt} width={width - 2} thinking={thinking} /> : null}
             {working && !decisionOpen && plan ? <Box paddingLeft={2}><Result><PlanList items={plan} width={width - 8} /></Result></Box> : null}
-            <QueueTray state={session} width={width - 2} />
+            {approval ? null : <QueueTray state={session} width={width - 2} />}
           </Box>
           {!decisionOpen && picker ? <Box flexDirection="column" paddingX={1}><PickerPanel picker={picker} agent={agent} width={width - 2} /></Box> : null}
           {showComposer ? (
