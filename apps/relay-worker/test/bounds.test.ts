@@ -41,6 +41,8 @@ describe("Cloudflare Worker relay bounds", { timeout: 90_000 }, () => {
       peer.send({ t: "resume", code, resumeToken: "wrong" });
       idle.push(peer);
     }
+    // A participant counts once the relay has dropped it, which it tells the host; a host counts from the start.
+    await expect.poll(() => host.log.filter((control) => (control as RelayControl).t === "close").length, { timeout: 20_000 }).toBe(64);
     const busy = { code: closeCode.busy, reason: "The relay is still clearing this room's old connections" };
     expect(await (await open(worker, `/v3/host?room=${code}`, "198.51.100.1")).closed).toEqual(busy);
     expect(await (await open(worker, `/v3/rooms/${code}`, "198.51.100.1")).closed).toEqual(busy);
