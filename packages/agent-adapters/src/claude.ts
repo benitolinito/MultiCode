@@ -243,12 +243,25 @@ export interface ClaudeAgentAdapterOptions {
  * other services through them. A command that needs more asks to run outside
  * the sandbox, which goes to the room.
  */
-function claudeSandboxSettings(policy: AgentPolicy, allowedDomains: readonly string[] = []): SandboxSettings {
+function claudeSandboxSettings(policy: AgentPolicy, environment: NodeJS.ProcessEnv, allowedDomains: readonly string[] = []): SandboxSettings {
   return {
     enabled: true, failIfUnavailable: false, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: true,
     network: { allowedDomains: [...allowedDomains], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false },
     filesystem: { denyRead: policy.sandboxDenyRead() },
+    credentials: { envVars: secretVariables(environment).map((name) => ({ name, mode: "deny" as const })) },
   };
+}
+
+const secretVariableName = /(?:token|secret|password|passwd|passphrase|credential|api_?key|access_?key|private_?key)s?(?=_|$)|_(?:pass|pwd)$/i;
+
+/**
+ * The variables of `environment` that hold a secret by their name, or a password in a URL. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+ * removes only the ones Claude Code knows, so `GITHUB_TOKEN` and the like would reach every command. Not the proxy
+ * settings, which the sandbox replaces with its own.
+ */
+export function secretVariables(environment: NodeJS.ProcessEnv): string[] {
+  return Object.entries(environment).flatMap(([name, value]) =>
+    value && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/_proxy$/i.test(name) && (secretVariableName.test(name) || /:\/\/[^/\s:@]*:[^/\s@]+@/.test(value)) ? [name] : []);
 }
 
 /**
@@ -680,7 +693,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // Passed even when the probe found no sandbox, in case Claude Code can start it after all; the statement stays partial.
       // Not where bubblewrap can't nest: Claude Code would start the sandbox and every command in it would fail, so
       // approved commands run without it, as the host and the statement are told.
-      ...(this.sandbox !== "off" && !this.sandboxCantNest ? { sandbox: claudeSandboxSettings(policy, this.sandboxDomains) } : {}),
+      ...(this.sandbox !== "off" && !this.sandboxCantNest ? { sandbox: claudeSandboxSettings(policy, environment, this.sandboxDomains) } : {}),
       ...(this.options.executablePath ? { pathToClaudeCodeExecutable: claudeCodeExecutable(this.options.executablePath, environment, policy.platform) } : {}),
       // Claude Code's stderr is for the host's log, never the room.
       stderr: (data) => this.logStderr(data),

@@ -19,6 +19,7 @@ import {
   claudePlanFeedbackMessage,
   type ClaudePermissionMode,
   claudeSandboxUnavailableReason,
+  secretVariables,
   claudeSkillShellApprovalRequest,
   claudeSkillShellHookSince,
   claudeToolAccesses,
@@ -2469,7 +2470,7 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     const adapter = new ClaudeAgentAdapter({
       queryFactory: fake.factory,
       onDiagnostic: (entry) => { diagnostics.push(entry); },
-      environment: { PATH: bin },
+      environment: { PATH: bin, GITHUB_TOKEN: "ghp-canary" },
       policy: {
         dataDirectory, hostControlPaths: [storage], home: base, platform: options.platform ?? "linux",
         ...(options.claudeSandbox === false ? {} : { claudeSandbox: true }),
@@ -2495,6 +2496,7 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     // No network: a deterministic refusal (strictAllowlist), no listening ports and no unix sockets.
     expect(sandbox?.network).toEqual({ allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, allowUnixSockets: [], allowAllUnixSockets: false });
     expect(sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining([dataDirectory, storage, path.join(base, ".ssh"), path.join(base, ".claude", ".credentials.json")]));
+    expect(sandbox?.credentials).toEqual({ envVars: [{ name: "GITHUB_TOKEN", mode: "deny" }] });
     expect(new Set(sandbox?.filesystem?.denyRead).size).toBe(sandbox?.filesystem?.denyRead?.length);
     expect(adapter.sandboxStatus()).toBe("on");
     const policy = adapter.configuration().policy;
@@ -2596,6 +2598,14 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     expect(adapter.configuration().policy?.warnings).toEqual([claudeSandboxUnavailableWarning]);
     expect(diagnostics.filter((entry) => entry.level === "notice")).toEqual([{ level: "notice", text: expect.stringMatching(/Claude Code reported: sandbox is enabled but dependencies are missing/) }]);
     await adapter.stop();
+  });
+
+  it("keeps the secrets in the host's environment from sandboxed commands", () => {
+    expect(secretVariables({
+      GITHUB_TOKEN: "t", NPM_TOKEN: "t", npm_config_authToken: "t", OPENAI_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "s", DB_PASSWORD: "p", MYSQL_PWD: "p", PGPASSWORD: "p", GOOGLE_APPLICATION_CREDENTIALS: "/x.json",
+      DATABASE_URL: "postgres://app:pw@db/app", REDIS_URL: "redis://:pw@cache",
+      PATH: "/bin", PWD: "/w", OLDPWD: "/", HOME: "/h", SSH_AUTH_SOCK: "/s", GIT_ASKPASS: "/g", TOKENIZERS_PARALLELISM: "false", KEYBOARD: "us", API_URL: "https://example.invalid/a:b@c", HTTPS_PROXY: "http://u:p@proxy", EMPTY_TOKEN: "", "npm_config_//registry/:_authToken": "t",
+    })).toEqual(["GITHUB_TOKEN", "NPM_TOKEN", "npm_config_authToken", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "MYSQL_PWD", "PGPASSWORD", "GOOGLE_APPLICATION_CREDENTIALS", "DATABASE_URL", "REDIS_URL"]);
   });
 
   it("probes the platform for what the sandbox needs", async () => {
