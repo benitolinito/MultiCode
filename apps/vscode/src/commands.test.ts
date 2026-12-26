@@ -174,7 +174,8 @@ describe("saveTranscript", () => {
       expect(options.filters).toEqual({ HTML: ["html"] });
       return { scheme: "file", fsPath: "/home/ada/Downloads/room" };
     });
-    await saveTranscript({ state: { mode: "host", roomCode: "K7MNP-4XQ2R" }, actions: { shareExport } } as unknown as MultiCodeController);
+    // The invite's secret is not in the file's name, which goes wherever the file does.
+    await saveTranscript({ state: { mode: "host", roomCode: "K7MNP-4XQ2R.c2VjcmV0LXNlY3JldA" }, actions: { shareExport } } as unknown as MultiCodeController);
     expect(shareExport).toHaveBeenCalledExactlyOnceWith("/home/ada/Downloads/room.html", expect.objectContaining({ patches: true, anonymize: false }));
     expect(showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("Saved a read-only transcript."), "Open", "Reveal");
   });

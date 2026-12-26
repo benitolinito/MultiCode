@@ -397,10 +397,12 @@ export async function saveTranscript(c: MultiCodeController): Promise<void> {
   const choice = await vscode.window.showQuickPick(choices, { title: "Save Read-Only Transcript", placeHolder: "Anyone with the file can read it, and it can't be revoked." });
   if (!choice || c.state.roomCode !== roomCode) return;
   const day = new Date().toISOString().slice(0, 10);
+  // `roomCode` is the whole invite: only its public part may go into the name of a file made to be shared.
+  const publicCode = roomCode.split(".")[0] as string;
   const target = await vscode.window.showSaveDialog({
     title: "Save Read-Only Transcript",
     saveLabel: "Save Transcript",
-    defaultUri: vscode.Uri.file(path.join(homedir(), "Downloads", `multicode-${roomCode}-${day}.html`)),
+    defaultUri: vscode.Uri.file(path.join(homedir(), "Downloads", `multicode-${publicCode}-${day}.html`)),
     filters: { HTML: ["html"] },
   });
   if (!target || c.state.roomCode !== roomCode) return;
