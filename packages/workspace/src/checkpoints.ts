@@ -5,7 +5,8 @@ import path from "node:path";
 import { createInflate, inflateSync } from "node:zlib";
 import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
 import { replaceFile, sanitizeSessionId } from "@multicode/session-core";
-import { addWorkingTree, committedAttributesArgs, git, gitRaw, gitStatusArgs, gitStream, gitWithEnv, inspectRepository, utf8Name } from "./git.js";
+import { addWorkingTree, changedPaths, committedAttributesArgs, git, gitRaw, gitStatusArgs, gitStream, gitWithEnv, inspectRepository, utf8Name, type ChangedPath } from "./git.js";
+import { SharedSensitiveFiles } from "./shared-sensitive.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
 /** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
@@ -78,7 +79,8 @@ export async function commitWorkspaceTree(options: {
 /**
  * The room's consent to share sensitive files: those already tracked at the
  * base commit, which the host confirmed with --include-sensitive (a room
- * refuses to start with them otherwise).
+ * refuses to start with them otherwise). By name only; a hosted room uses
+ * SharedSensitiveFiles, which goes by the files themselves.
  */
 export async function egressConsent(root: string, baseCommit: string): Promise<EgressConsent> {
   const tracked = (await gitRaw(root, ["ls-tree", "-r", "-z", "--name-only", baseCommit])).split("\0").filter(Boolean);
@@ -100,23 +102,41 @@ export function egressTreeFilter(options: {
   /** Called with the paths held back, whenever there are any. */
   onWithheld?: (paths: string[]) => void;
 }): MirrorTreeFilter {
+  const { point, consent, reference } = options;
+  const allowed = (change: ChangedPath) => mayLeaveHost(point, change.name, consent);
   return async (root, tree) => {
-    // Paths as latin1, one character per byte: on Linux a name need not be UTF-8, and git has to be given the same bytes back.
-    const heldBack = async (candidate: string) => (await gitRaw(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", options.reference, candidate], { encoding: "latin1" }))
-      .split("\0").filter((file) => file && !mayLeaveHost(options.point, utf8Name(file), options.consent));
-    const withheld = await heldBack(tree);
-    if (!withheld.length) return tree;
+    const changes = await changedPaths(root, reference, tree);
+    const withheld = changes.filter((change) => !allowed(change)).map((change) => change.raw);
+    /** Files the host agreed to share, with the content that agreement covers (see SharedSensitiveFiles). */
+    const agreed = new Map<string, string>();
+    if (consent instanceof SharedSensitiveFiles) {
+      const contents = await consent.contents(changes.filter((change) => change.status !== "D" && consent.sharedSensitive.has(change.name)).map((change) => change.name));
+      for (const change of changes) {
+        if (!contents.has(change.name)) continue;
+        const object = change.mode.startsWith("100") ? contents.get(change.name) : undefined;
+        if (object) agreed.set(change.raw, object); else withheld.push(change.raw);
+      }
+    }
+    /** Whether `candidate` holds something that may not leave. */
+    const holdsMore = async (candidate: string) => (await changedPaths(root, reference, candidate)).some((change) => !allowed(change) || withheld.includes(change.raw) || (agreed.get(change.raw) ?? change.object) !== change.object);
+    const corrected = changes.filter((change) => (agreed.get(change.raw) ?? change.object) !== change.object);
+    if (!withheld.length && !corrected.length) return tree;
     const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-egress-"));
     try {
       const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
       const pathspecs = path.join(temporaryDirectory, "pathspecs");
-      await writeFile(pathspecs, `${withheld.join("\0")}\0`, "latin1");
       await gitWithEnv(root, ["read-tree", tree], environment);
-      await gitWithEnv(root, ["--literal-pathspecs", "reset", "-q", options.reference, `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"], environment);
+      if (withheld.length) {
+        await writeFile(pathspecs, `${withheld.join("\0")}\0`, "latin1");
+        await gitWithEnv(root, ["--literal-pathspecs", "reset", "-q", reference, `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"], environment);
+      }
+      // Written to since the tree was made: what was read when it was checked goes out.
+      const entries = corrected.map((change) => `${change.mode} ${agreed.get(change.raw)}\t${change.raw}\0`).join("");
+      if (entries) await gitRaw(root, ["update-index", "-z", "--index-info"], { env: environment, input: Buffer.from(entries, "latin1") });
       const filtered = await gitWithEnv(root, ["write-tree"], environment);
       // git says nothing about a path it doesn't find, so look: nothing leaves when one is still there.
-      if ((await heldBack(filtered)).length) throw new Error("Some files that may not leave this computer could not be left out, so nothing was shared");
-      options.onWithheld?.(withheld.map(utf8Name));
+      if (await holdsMore(filtered)) throw new Error("Some files that may not leave this computer could not be left out, so nothing was shared");
+      if (withheld.length) options.onWithheld?.(withheld.map(utf8Name));
       return filtered;
     } finally {
       await rm(temporaryDirectory, { recursive: true, force: true });
@@ -436,15 +456,22 @@ async function inflatePackEntry(data: Buffer, size: number): Promise<{ consumed:
  * the objects of their two trees: each a root tree and, once the trees pass
  * the checkout check, at most `maxEntries` more objects. A pack whose header
  * counts more entries than that is refused before any of them is read.
+ *
+ * Returns what the bundle's header says: the refs it lists, and how long its hashes are.
  */
-export async function assertBundleWithinLimits(bundle: Buffer, limits: { maxEntries: number; maxPackBytes: number }): Promise<void> {
+export async function assertBundleWithinLimits(bundle: Buffer, limits: { maxEntries: number; maxPackBytes: number }): Promise<{ refs: string[]; hashBytes: number }> {
   const maxBytes = limits.maxPackBytes;
   // Signature, then capabilities (v3), prerequisites and references, one per line, then an empty line and the pack.
   const headerEnd = bundle.indexOf("\n\n");
   if (headerEnd === -1) throw unreadableBundle();
-  const header = bundle.toString("utf8", 0, headerEnd).split("\n");
-  if (header[0] !== "# v2 git bundle" && header[0] !== "# v3 git bundle") throw unreadableBundle();
-  const hashBytes = header.includes("@object-format=sha256") ? 32 : 20;
+  const [signature, ...header] = bundle.toString("utf8", 0, headerEnd).split("\n");
+  if (signature !== "# v2 git bundle" && signature !== "# v3 git bundle") throw unreadableBundle();
+  // One hash format, in the only place git writes it: with two, git and this scan could each go by another one.
+  const format = signature === "# v3 git bundle" && header[0]?.startsWith("@") ? header.shift() : undefined;
+  if (format !== undefined && format !== "@object-format=sha1" && format !== "@object-format=sha256") throw unreadableBundle();
+  if (header.some((line) => line.startsWith("@"))) throw unreadableBundle();
+  const hashBytes = format === "@object-format=sha256" ? 32 : 20;
+  const refs = header.filter((line) => !line.startsWith("-")).map((line) => line.slice(line.indexOf(" ") + 1));
   let offset = headerEnd + 2;
   const byteAt = (at: number) => {
     const value = bundle[at];
@@ -512,6 +539,18 @@ export async function assertBundleWithinLimits(bundle: Buffer, limits: { maxEntr
   }
   // Only the pack's checksum follows its last entry.
   if (offset + hashBytes !== bundle.length) throw unreadableBundle();
+  return { refs, hashBytes };
+}
+
+/**
+ * Check a received bundle before git reads it: its size (see `assertBundleWithinLimits`), and that its hashes are the
+ * kind the repository at `root` has, since git reads the pack by the repository's. Returns the refs it lists.
+ */
+export async function assertReceivedBundle(root: string, bundle: Buffer, limits: { maxEntries: number; maxPackBytes: number }): Promise<string[]> {
+  const { refs, hashBytes } = await assertBundleWithinLimits(bundle, limits);
+  const ownHash = (await gitRaw(root, ["hash-object", "--stdin"], { input: "" })).trim();
+  if (ownHash.length !== 2 * hashBytes) throw new Error("The received files use another git hash format than the repository here");
+  return refs;
 }
 
 /**
@@ -725,7 +764,11 @@ export async function applyPortableWorkspaceCheckpoint(options: {
       await git(workspacePath, ["init"]);
     }
     // The mirror sits deep in the user's data folder, so paths that fit on the host can pass Windows' 260 characters here.
-    if (process.platform === "win32") await git(workspacePath, ["config", "core.longpaths", "true"]);
+    // Links become files holding their target: VS Code opens the mirror by itself, and Windows signs in to a server a link names.
+    if (process.platform === "win32") {
+      await git(workspacePath, ["config", "core.longpaths", "true"]);
+      await git(workspacePath, ["config", "core.symlinks", "false"]);
+    }
     if (prerequisite !== undefined) {
       const present = await git(workspacePath, ["cat-file", "-e", `${prerequisite}^{tree}`]).then(() => true, () => false);
       if (!present) throw new MirrorPrerequisiteMissingError(prerequisite);
@@ -743,14 +786,15 @@ export async function applyPortableWorkspaceCheckpoint(options: {
 
     const limits = options.checkoutLimits ?? mirrorCheckoutLimits;
     const bundle = Buffer.from(options.checkpoint.bundle, "base64");
-    await assertBundleWithinLimits(bundle, { maxEntries: limits.maxEntries, maxPackBytes: limits.maxPackBytes ?? mirrorCheckoutLimits.maxPackBytes });
+    const refs = await assertReceivedBundle(workspacePath, bundle, { maxEntries: limits.maxEntries, maxPackBytes: limits.maxPackBytes ?? mirrorCheckoutLimits.maxPackBytes });
+    if (refs.length !== 1 || refs[0] !== options.checkpoint.ref) throw new Error("Received workspace checkpoint holds more than the shared workspace");
     await writeFile(bundlePath, bundle);
     await git(workspacePath, ["bundle", "verify", bundlePath]);
     const localRef = `refs/multicode/received/${roomId}`;
     // The received ref is what keeps marker.commit reachable; a refused checkpoint puts it back.
     const previousReceived = await git(workspacePath, ["rev-parse", "-q", "--verify", localRef]).catch(() => "");
     // The pack was measured above; one indexing thread and a time limit bound what is left of git's work on it.
-    await gitRaw(workspacePath, ["-c", "pack.threads=1", "fetch", "--no-recurse-submodules", bundlePath, `+${options.checkpoint.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
+    await gitRaw(workspacePath, ["-c", "pack.threads=1", "fetch", "--no-recurse-submodules", "--no-tags", "--no-prune", bundlePath, `+${options.checkpoint.ref}:${localRef}`], { timeoutMs: receiveTimeoutMs });
     let receivedCommit: string;
     let receivedBaseCommit: string;
     try {

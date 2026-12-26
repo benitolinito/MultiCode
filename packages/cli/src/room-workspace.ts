@@ -4,8 +4,8 @@ import path from "node:path";
 import { open, realpath } from "node:fs/promises";
 import { openedTarget } from "@multicode/agent-adapters";
 import { loadOrCreateRoomSecret } from "@multicode/session-core";
-import { isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffCommits, type WorkspaceDiffFile } from "@multicode/protocol";
-import { committedAttributesArgs, egressConsent, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, gitStatusArgs, registerConfigGuard, RepositoryConfigGuard, type MirrorTreeFilter } from "@multicode/workspace";
+import { diffHeaderPath, isSensitiveWorkspacePath, mayLeaveHost, roomContentKeys, sealContent, truncateUtf8, type CollaborationEvent, type EgressConsent, type WorkspaceDiff, type WorkspaceDiffCommits, type WorkspaceDiffFile } from "@multicode/protocol";
+import { committedAttributesArgs, egressTreeFilter, GitConfigChangedError, gitDiffArgs, gitRaw, gitStatusArgs, listForMessage, registerConfigGuard, RepositoryConfigGuard, SharedSensitiveFiles, type MirrorTreeFilter } from "@multicode/workspace";
 import { parseWorkspaceNumstat } from "./workspace-diff.js";
 import { err } from "./output.js";
 
@@ -90,6 +90,14 @@ function parseStatus(text: string): StatusEntry[] {
 const shownPath = (file: string) => /[\s"\\\x00-\x1f\x7f]/.test(file) ? JSON.stringify(file) : file;
 
 /**
+ * The parts of a diff that are of `files`. A path given to git also stands for everything below a folder of that name, and
+ * a file can become such a folder at any time.
+ */
+function diffOf(files: ReadonlySet<string>, diff: string): string {
+  return diff.split(/^(?=diff --git )/m).filter((part) => files.has(diffHeaderPath(part.split("\n", 1)[0] as string) ?? "")).join("");
+}
+
+/**
  * The preview of the host workspace sent to the room. Paths are listed first
  * and those that may not leave the host (mayLeaveHost "preview") are dropped
  * from the status, the file list and the diff; untracked sensitive files are
@@ -109,28 +117,32 @@ export async function readWorkspaceDiff(cwd: string, revision: string, consent: 
       gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", ...gitDiffArgs(["--numstat", "-z", "HEAD", "--"])], { maxBuffer: 4 * 1024 * 1024 }),
       gitRaw(cwd, ["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"], { maxBuffer: 2 * 1024 * 1024 }),
     ]);
-    const allowed = (file: string) => mayLeaveHost("preview", file.replace(/\/$/, ""), consent);
     const isTracked = (entry: StatusEntry) => entry.code !== "??" && entry.code !== "!!";
+    const entries = parseStatus(status);
+    // Sensitive files the host agreed to share are shown as they were read when that was checked, not as git finds them.
+    const agreed = new Set(consent instanceof SharedSensitiveFiles ? entries.filter(isTracked).flatMap((entry) => [entry.path, entry.from ?? ""]).filter((file) => consent.sharedSensitive.has(file)) : []);
+    const shared = consent instanceof SharedSensitiveFiles ? await consent.diff([...agreed]) : { text: "", withheld: new Set<string>() };
+    const allowed = (file: string) => mayLeaveHost("preview", file.replace(/\/$/, ""), consent) && !shared.withheld.has(file);
     const withheld = new Set<string>();
     const kept: StatusEntry[] = [];
-    for (const entry of parseStatus(status)) {
+    for (const entry of entries) {
       if (allowed(entry.path) && (entry.from === undefined || allowed(entry.from))) { kept.push(entry); continue; }
       for (const file of [entry.path, entry.from]) if (file !== undefined) withheld.add(file);
     }
-    // Only the kept tracked paths are ever diffed, so a secret `git add`-ed before or since the status never reaches the text.
+    // Only the kept tracked paths are ever diffed and shown, so a secret `git add`-ed before or since the status never reaches the text.
     const diffPaths: string[] = [];
     let pathBytes = 0;
     for (const { path: file, from } of kept.filter(isTracked)) {
-      const names = from === undefined ? [file] : [file, from];
+      const names = (from === undefined ? [file] : [file, from]).filter((name) => !agreed.has(name));
       pathBytes += names.reduce((bytes, name) => bytes + Buffer.byteLength(name) + 3, 0);
       if (pathBytes > maxPathspecBytes) { cut = true; break; }
       diffPaths.push(...names);
     }
     const diff = diffPaths.length
-      ? await gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", "--literal-pathspecs", ...gitDiffArgs(["--unified=3", "HEAD", "--", ...diffPaths])])
+      ? diffOf(new Set(diffPaths), await gitRaw(cwd, [...committedAttributesArgs, "--no-optional-locks", "--literal-pathspecs", ...gitDiffArgs(["--unified=3", "HEAD", "--", ...diffPaths])]))
       : "";
     const statusText = kept.map((entry) => `${entry.code} ${entry.from === undefined ? "" : `${shownPath(entry.from)} -> `}${shownPath(entry.path)}`).join("\n");
-    combined = [`Status:\n${statusText || "(clean)"}`, diff.trim()].filter(Boolean).join("\n\n");
+    combined = [`Status:\n${statusText || "(clean)"}`, diff.trim(), shared.text.trim()].filter(Boolean).join("\n\n");
     files = parseWorkspaceNumstat(numstat).filter((file) => file.path.length <= 2_048 && allowed(file.path) && !withheld.has(file.path)).slice(0, 64);
     const trackedPaths = new Set(files.map((file) => file.path));
     const untrackedPaths = untracked.split("\0").filter((file) => file && file.length <= 2_048 && !trackedPaths.has(file) && allowed(file)).slice(0, 64 - files.length);
@@ -185,6 +197,8 @@ export function safeRoomFile(root: string, file: string): { fileId: string; targ
   return { fileId: normalized, target };
 }
 
+const howToShare = "To share them as they are now, pause the room and run multicode host --resume --include-sensitive.";
+
 /**
  * The host's git safety for one room: the local git config tripwire, with one
  * host-only alert while it is tripped, and the room's consent to share
@@ -195,12 +209,15 @@ export class HostGitSafety {
   private paused = false;
   private readonly announced = new Set<string>();
 
-  private constructor(readonly consent: EgressConsent, baseCommit: string, private readonly unregister: () => void) {
+  private constructor(readonly consent: SharedSensitiveFiles, baseCommit: string, private readonly unregister: () => void, private readonly handedOver: boolean) {
     this.checkpointFilter = egressTreeFilter({ point: "checkpoint", consent, reference: baseCommit, onWithheld: (paths) => this.announce(paths) });
   }
 
-  /** Call as the first git work once the room's checkout is prepared or resumed: a restart re-baselines the tripwire. */
-  static async start(workspacePath: string, baseCommit: string): Promise<HostGitSafety> {
+  /**
+   * Call as the first git work once the room's checkout is prepared or resumed: a restart re-baselines the tripwire. `share`
+   * says what the host agreed to (see SharedSensitiveFiles.start): by default, just now, to the checkout as it is.
+   */
+  static async start(workspacePath: string, baseCommit: string, share: { confirmed: boolean; sharedIn?: string; handedOver?: boolean } = { confirmed: true }): Promise<HostGitSafety> {
     let unregister = () => undefined as void;
     try {
       const guard = await RepositoryConfigGuard.snapshot(workspacePath);
@@ -210,7 +227,10 @@ export class HostGitSafety {
     } catch (error) {
       console.error(err.warning(`Could not read the repository's git config, so changes to it will not pause the room: ${error instanceof Error ? error.message : String(error)}`));
     }
-    return new HostGitSafety(await egressConsent(workspacePath, baseCommit), baseCommit, unregister);
+    const consent = await SharedSensitiveFiles.start(workspacePath, baseCommit, share);
+    const handedOver = share.handedOver === true && !share.confirmed;
+    if (handedOver && consent.sharedSensitive.size) console.error(err.info("◆", `This room came from another host, so your changes to ${listForMessage([...consent.sharedSensitive])} stay on this machine: they look like secrets. ${howToShare}`));
+    return new HostGitSafety(consent, baseCommit, unregister, handedOver);
   }
 
   /** True, after alerting the host once, when `error` is the tripwire; any other error is the caller's. */
@@ -233,6 +253,9 @@ export class HostGitSafety {
     const fresh = paths.filter((file) => !this.announced.has(file));
     for (const file of fresh) this.announced.add(file);
     if (fresh.length) console.error(err.info("◆", `Not sharing ${fresh.length === 1 ? "a sensitive file" : `${fresh.length} sensitive files`} with the room: ${fresh.slice(0, 5).join(", ")}${fresh.length > 5 ? ", …" : ""}`));
+    // Said when the room started if it came from another host.
+    const replaced = this.handedOver ? [] : fresh.filter((file) => this.consent.sharedSensitive.has(file));
+    if (replaced.length) console.error(err.info("◆", `You agreed to share ${listForMessage(replaced)}, but what is there now didn't get there by changing it, so it may be another file. ${howToShare}`));
   }
 }
 

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -46,6 +46,38 @@ describe("changedPathsBetween", () => {
     await execFileAsync("git", ["-C", repository, "add", "-A"]);
     await execFileAsync("git", ["-C", repository, "commit", "-qm", "files"]);
     expect(await changedPathsBetween(repository, from, "HEAD")).toEqual([" notes.txt", "notes.txt"]);
+  });
+});
+
+describe("deleting files", () => {
+  it("never deletes through a link that took a folder's place", async () => {
+    const { host } = await initHostRepository("multicode-linked-folder-");
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-linked-outside-"));
+    await writeFile(path.join(outside, "name"), "not the room's\n");
+    await mkdir(path.join(host, "d"));
+    await writeFile(path.join(host, "d", "name"), "the room's\n");
+    await execFileAsync("git", ["-C", host, "add", "-A"]);
+    await rm(path.join(host, "d"), { recursive: true });
+    await symlink(outside, path.join(host, "d"), "junction");
+    await expect(restoreWorkspacePaths(host, "HEAD", ["d/name"])).rejects.toThrow(/d is a link now/);
+    await expect(discardFileChanges(host, "d/name")).rejects.toThrow();
+    expect(await readFile(path.join(outside, "name"), "utf8")).toBe("not the room's\n");
+  });
+
+  it("puts a file back where a folder is now, and a folder where a file is", async () => {
+    const { host } = await initHostRepository("multicode-swapped-", { file: "file\n", other: "other\n" });
+    await mkdir(path.join(host, "folder"));
+    await writeFile(path.join(host, "folder", "inner"), "inner\n");
+    await execFileAsync("git", ["-C", host, "add", "-A"]);
+    const before = (await execFileAsync("git", ["-C", host, "write-tree"])).stdout.trim();
+    await rm(path.join(host, "file"));
+    await mkdir(path.join(host, "file"));
+    await writeFile(path.join(host, "file", "new"), "new\n");
+    await rm(path.join(host, "folder"), { recursive: true });
+    await writeFile(path.join(host, "folder"), "a file\n");
+    await restoreWorkspacePaths(host, before, ["file", "file/new", "folder", "folder/inner"]);
+    expect(await readFile(path.join(host, "file"), "utf8")).toBe("file\n");
+    expect(await readFile(path.join(host, "folder", "inner"), "utf8")).toBe("inner\n");
   });
 });
 

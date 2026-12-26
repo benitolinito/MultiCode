@@ -4,6 +4,7 @@ import { Command } from "commander";
 import { type AgentPermissionMode, formatSpendLimit, type GrantableCapability, type HostCommand, isApprovalDecision, joinInviteEnv, parseApprovalRequestId, productVersion, sessionErrorMaxLength } from "@multicode/protocol";
 import { emitSessionStatus } from "./ui-events.js";
 import { relayDefaults } from "@multicode/protocol/limits";
+import { leaveWorkspaceOutOfPath } from "@multicode/protocol/search-path";
 import { skipCurrentDirectoryForPrograms } from "@multicode/protocol/windows-command";
 import { workspaceActionSummary } from "@multicode/protocol/room-reducer";
 import { HostControlClient } from "@multicode/session-core";
@@ -26,6 +27,9 @@ guardConsole();
 // Before anything is spawned: on Windows, a program named without a path (git, gh, node, an agent) is otherwise looked
 // for first in the folder it runs in, which is the room's workspace or a mirror another person's host writes.
 skipCurrentDirectoryForPrograms();
+// And everywhere, in folders of this checkout that npx, an npm script or the shell put on PATH: whoever may prompt can
+// have programs written there. The agent, its commands and MCP servers, git and the terminal UI's room get this PATH.
+leaveWorkspaceOutOfPath();
 
 const program = new Command()
   .name("multicode")

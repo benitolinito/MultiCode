@@ -1,12 +1,14 @@
 // Images pasted into the terminal prompt with Ctrl+V, as Claude Code's CLI takes them. A terminal can't paste an image,
 // so the clipboard is read with the platform's own tool: fixed programs with fixed arguments, never text from anyone.
+// Those the system comes with are named by their full path; Linux's are found on PATH, which has no folder of the project.
 // A prompt's images must fit one encrypted frame together; on macOS `sips` shrinks one that doesn't, elsewhere it is
 // refused.
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { imageMatchesType, promptImageBudgetBytes, type PromptImage } from "@multicode/protocol";
+import { windowsEnvironmentValue } from "@multicode/protocol/windows-command";
 
 /** A PNG read from the clipboard, as it was there. */
 export type ReadClipboardImage = () => Promise<Buffer | undefined>;
@@ -26,6 +28,12 @@ function run(file: string, args: readonly string[]): Promise<Buffer> {
     execFile(file, args, { encoding: "buffer", maxBuffer: maxOutputBytes, timeout: 15_000, windowsHide: true }, (error, stdout) => error ? reject(error) : resolve(stdout));
   });
 }
+
+/** Windows' own PowerShell, which PATH, a folder in it or another PowerShell can't stand in for. */
+const powershell = (): string => {
+  const root = windowsEnvironmentValue(process.env, "SystemRoot");
+  return root ? win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
+};
 
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 const isPng = (bytes: Buffer): boolean => imageMatchesType({ mediaType: "image/png", data: bytes.subarray(0, 16).toString("base64") });
@@ -52,9 +60,9 @@ export const readClipboardImage: ReadClipboardImage = async () => {
   let bytes: Buffer | undefined;
   if (process.platform === "darwin") {
     // Fails when the clipboard holds no picture.
-    bytes = await run("osascript", ["-e", "the clipboard as «class PNGf»"]).then((output) => parseAppleScriptPng(output.toString("utf8")), () => undefined);
+    bytes = await run("/usr/bin/osascript", ["-e", "the clipboard as «class PNGf»"]).then((output) => parseAppleScriptPng(output.toString("utf8")), () => undefined);
   } else if (process.platform === "win32") {
-    bytes = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", windowsScript]).then((output) => {
+    bytes = await run(powershell(), ["-NoProfile", "-NonInteractive", "-STA", "-Command", windowsScript]).then((output) => {
       const text = output.toString("latin1").trim();
       return text ? Buffer.from(text, "base64") : undefined;
     }, () => undefined);
@@ -92,7 +100,7 @@ export const sipsShrink: ShrinkImage = async (png, budget) => {
     const size = pngSize(png), longest = size ? Math.max(size.width, size.height) : maxSide;
     for (const [side, quality] of shrinkSteps) {
       // -Z would enlarge a smaller picture. A picture sips can't read can't be shrunk.
-      const converted = await run("sips", ["-s", "format", "jpeg", "-s", "formatOptions", String(quality), "-Z", String(Math.min(side, longest)), source, "--out", target]).then(() => true, () => false);
+      const converted = await run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", String(quality), "-Z", String(Math.min(side, longest)), source, "--out", target]).then(() => true, () => false);
       if (!converted) return undefined;
       const data = (await readFile(target)).toString("base64");
       if (data.length <= budget) return { mediaType: "image/jpeg", data };

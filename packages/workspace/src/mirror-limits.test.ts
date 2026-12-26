@@ -292,4 +292,35 @@ describe("mirror checkout and pack limits", () => {
     const third = await mirrorVersion(room.host, room.baseCommit, room.roomId, 3);
     await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: third.checkpoint(third.full) })).resolves.toMatchObject({ sequence: 3 });
   }, 30_000);
+
+  it("refuses a bundle whose header names more than one hash format, or another than the mirror's", async () => {
+    const room = await roomWithMirror("bundle-header");
+    await writeFile(path.join(room.host, "file.txt"), "two\n");
+    const next = await mirrorVersion(room.host, room.baseCommit, room.roomId, 2);
+    const body = next.full.subarray(next.full.indexOf("\n") + 1);
+    const apply = (header: string) => applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: next.checkpoint(Buffer.concat([Buffer.from(header), body])) });
+    for (const header of [
+      "# v3 git bundle\n@object-format=sha256\n@object-format=sha1\n",
+      "# v3 git bundle\n@object-format=sha1\n@object-format=sha1\n",
+      "# v3 git bundle\n@filter=blob:none\n",
+      "# v2 git bundle\n@object-format=sha1\n",
+    ]) await expect(apply(header)).rejects.toThrow(/unreadable bundle/);
+    // A pack of nothing, which is as long as its header and checksum either way.
+    const empty = Buffer.concat([Buffer.from("PACK"), Buffer.from([0, 0, 0, 2, 0, 0, 0, 0]), Buffer.alloc(32)]);
+    const sha256 = Buffer.concat([Buffer.from(`# v3 git bundle\n@object-format=sha256\n${"0".repeat(64)} refs/multicode/mirrors/${room.roomId}\n\n`), empty]);
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: next.checkpoint(sha256) })).rejects.toThrow(/another git hash format/);
+    await expect(apply("# v3 git bundle\n@object-format=sha1\n")).resolves.toMatchObject({ sequence: 2 });
+  }, 30_000);
+
+  it("takes only the room's own ref from a bundle, and no tags", async () => {
+    const room = await roomWithMirror("bundle-refs");
+    await writeFile(path.join(room.host, "file.txt"), "two\n");
+    const next = await mirrorVersion(room.host, room.baseCommit, room.roomId, 2);
+    await execFileAsync("git", ["-C", room.host, "tag", "extra", next.commit]);
+    const file = path.join(room.host, ".git", "tagged.bundle");
+    await execFileAsync("git", ["-C", room.host, "bundle", "create", file, `refs/multicode/mirrors/${room.roomId}`, "refs/tags/extra"]);
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: next.checkpoint(await readFile(file)) })).rejects.toThrow(/more than the shared workspace/);
+    expect(await gitOutput(room.root, ["tag"])).toBe("");
+    await expect(applyPortableWorkspaceCheckpoint({ checkpointKey, origin, dataDirectory: room.dataDirectory, roomId: room.roomId, checkpoint: next.checkpoint(next.full) })).resolves.toMatchObject({ sequence: 2 });
+  }, 30_000);
 });

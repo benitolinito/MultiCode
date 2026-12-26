@@ -299,6 +299,38 @@ export const gitlinkMode = "160000";
 /** A path read from git as `latin1`, one character per byte, as text: for judging, showing and the file system. */
 export const utf8Name = (raw: string): string => Buffer.from(raw, "latin1").toString("utf8");
 
+/** A name as git stores it, one character per byte: the reverse of `utf8Name`. */
+export const rawName = (name: string): string => Buffer.from(name).toString("latin1");
+
+/** Room for a listing of every path in a large repository. */
+export const listingBuffer = 256 * 1024 * 1024;
+
+export interface ChangedPath {
+  /** As git stores it, one character per byte, so a name that isn't UTF-8 goes back to git unchanged. */
+  raw: string;
+  /** For judging and showing. */
+  name: string;
+  status: string;
+  /** The mode it had before ("000000" when it is new). */
+  oldMode: string;
+  /** The mode it has afterwards ("000000" when it is gone). */
+  mode: string;
+  /** What it holds afterwards, as a git object. */
+  object: string;
+}
+
+/** The files that differ between two commits or trees. */
+export async function changedPaths(root: string, from: string, to: string): Promise<ChangedPath[]> {
+  const fields = (await gitRaw(root, ["diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z", from, to], { encoding: "latin1", maxBuffer: listingBuffer })).split("\0");
+  const changes: ChangedPath[] = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const [oldMode = "", mode = "", , object = "", status = ""] = (fields[index] as string).replace(/^:/, "").split(" ");
+    const raw = fields[index + 1] as string;
+    changes.push({ raw, name: utf8Name(raw), status, oldMode, mode, object });
+  }
+  return changes;
+}
+
 /**
  * `git add -A` for the whole working tree, or for one `file`, that never runs git inside a submodule: `add` has no flag
  * against it, and would run the submodule's own filters there (see `gitStatusArgs`). So submodules are left out of the
@@ -355,8 +387,14 @@ async function excluding(root: string, file: string, bracketed: readonly string[
 /** The path of `file`, which has one character per byte, in `root`. */
 const inRoot = (root: string, file: string): Buffer => Buffer.concat([Buffer.from(`${root}/`), Buffer.from(file, "latin1")]);
 
+/** The same for the file system: as text when the name is UTF-8 (Windows takes long paths only that way), else its bytes. */
+export function onDisk(root: string, file: string): string | Buffer {
+  const name = utf8Name(file);
+  return rawName(name) === file ? path.join(root, name) : inRoot(root, file);
+}
+
 /** Whether every folder on the way to `file` is a folder, not a link to one. */
-async function inRealFolders(root: string, file: string): Promise<boolean> {
+export async function inRealFolders(root: string, file: string): Promise<boolean> {
   const names = file.split("/");
   for (let depth = 1; depth < names.length; depth += 1) {
     if (!(await lstat(inRoot(root, names.slice(0, depth).join("/"))).then((entry) => entry.isDirectory(), () => false))) return false;

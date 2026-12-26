@@ -199,7 +199,7 @@ export class HostedRoom implements HostEngine {
     const hosted = this.hosted = saved ? await resumeDirectHostedWorkspace({ cwd: process.cwd(), roomId, baseCommit: saved.baseCommit }) : await prepareHostedWorkspace(roomId);
     if (saved) reporter.status({ kind: "workspace", path: hosted.workspacePath, sessionId: hosted.roomId });
     const { workspacePath, baseCommit } = hosted;
-    const safety = this.safety = await HostGitSafety.start(workspacePath, baseCommit);
+    const safety = this.safety = await HostGitSafety.start(workspacePath, baseCommit, { confirmed: !saved || options.includeSensitive === true, ...(saved ? { sharedIn: saved.checkpoint.parent } : {}), handedOver: hosted.handedOver === true });
     // Mentions and file actions follow the agents' file policy, so a symlink cannot reach outside the workspace.
     const filePolicy = agentPolicyOptions(workspacePath).then((policy) => AgentPolicy.create({ workspace: workspacePath, ...policy }));
     filePolicy.catch(() => undefined);

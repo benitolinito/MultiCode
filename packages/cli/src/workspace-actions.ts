@@ -11,6 +11,7 @@ import {
   restoreWorkspacePaths,
   stageFile,
   treeEntries,
+  utf8Name,
 } from "@multicode/workspace";
 import { mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceAction, type WorkspaceActionAppliedEvent } from "@multicode/protocol";
 import { safeRoomFile } from "./room-workspace.js";
@@ -19,8 +20,9 @@ const noConsent: EgressConsent = { sharedSensitive: new Set() };
 /**
  * Whether an undo may change a file and name it to the room: the rule for one file a member picks, and the preview's,
  * which keeps back the name of a changed credential file too. The host may have saved a secret there while the turn ran.
+ * `file` is as `changedPathsBetween` gives it.
  */
-const undoable = (file: string): boolean => mayLeaveHost("workspace-action", file, noConsent) && mayLeaveHost("preview", file, noConsent);
+const undoable = (file: string): boolean => (["workspace-action", "preview"] as const).every((point) => mayLeaveHost(point, utf8Name(file), noConsent));
 
 /**
  * Resolve a workspace-relative path for a room member's request through the
@@ -259,7 +261,7 @@ export class TurnHistory {
   /** Put back the files `record`'s turn changed, except those changed since and those that aren't `undoable`, and mark it undone. */
   private async revertTurn(record: TurnRecord): Promise<{ restored: string[]; skipped: string[]; withheld: string[] }> {
     const files = await changedPathsBetween(this.cwd, record.before, record.after as string);
-    const changed = files.filter(undoable), withheld = files.filter((file) => !undoable(file));
+    const changed = files.filter(undoable), withheld = files.filter((file) => !undoable(file)).map(utf8Name);
     if (!changed.length) { record.undone ||= withheld.length > 0; return { restored: [], skipped: [], withheld }; }
     // Leave alone any file someone edited after the turn ended.
     const current = await this.capture();
@@ -268,7 +270,7 @@ export class TurnHistory {
     const skipped = changed.filter((file) => afterEntries.get(file) !== currentEntries.get(file));
     await restoreWorkspacePaths(this.cwd, record.before, restored);
     record.undone = true;
-    return { restored, skipped, withheld };
+    return { restored: restored.map(utf8Name), skipped: skipped.map(utf8Name), withheld };
   }
 }
 

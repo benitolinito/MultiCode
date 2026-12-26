@@ -40,6 +40,8 @@ export interface DirectHostedWorkspace {
   checkpointCommit: string;
   sessionDirectory: string;
   lease: DirectCheckoutLease;
+  /** The room came from another host, who agreed to what it shares (see SharedSensitiveFiles). */
+  handedOver?: boolean;
 }
 
 export interface DirectParticipantWorkspaceState {

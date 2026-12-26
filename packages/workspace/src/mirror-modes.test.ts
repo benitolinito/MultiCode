@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -54,5 +54,21 @@ describe("mirrors where git can't read file modes or make links", () => {
     await git("add", "-A");
     const { root } = await sync();
     expect((await execFileAsync("git", ["-C", root, "ls-files", "--others", "--exclude-standard"])).stdout.trim()).toBe(file);
+  });
+
+  it.runIf(process.platform === "win32")("writes a link as a file on Windows, also where git can make links", async () => {
+    const { host, git, sync } = await room("no-links");
+    const { root } = await sync();
+    // As git config looks where Git for Windows was installed with symbolic links on.
+    await execFileAsync("git", ["-C", root, "config", "core.symlinks", "true"]);
+    await writeFile(path.join(host, "target"), "file.txt");
+    await git("update-index", "--add", "--cacheinfo", `120000,${await git("hash-object", "-w", "target")},link`);
+    await sync();
+    expect((await lstat(path.join(root, "link"))).isFile()).toBe(true);
+    expect(await readFile(path.join(root, "link"), "utf8")).toBe("file.txt");
+    await writeFile(path.join(host, "later.txt"), "later\n");
+    await git("add", "later.txt");
+    await expect(sync()).resolves.toMatchObject({ sequence: 3 });
+    expect(await gitOutput(root, ["config", "core.symlinks"])).toBe("false");
   });
 });

@@ -5,7 +5,7 @@ import chalk from "chalk";
 import { type AgentVersionCheck, CodexAppServerAdapter, type LinuxSandboxProblem, agentVersionContracts, linuxSandboxBlocks, linuxSandboxFix, linuxSandboxProblem, systemLinuxSandboxProbe } from "@multicode/agent-adapters";
 import { type AgentProvider, productVersion } from "@multicode/protocol";
 import { git, hostingBlockers, inspectHosting, sensitiveFilesSummary } from "@multicode/workspace";
-import { detectAgentLogin, hasPlanConsent, loginFolder, planConsentText, rememberPlanConsent } from "./agent-login.js";
+import { detectAgentLogin, hasPlanConsent, loginFolder, onlyInProject, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import { claudeAuthDetail, claudeEnvironment, explicitClaudeAuthMode, readClaudeAuthStatus, resolveClaudeApiKeySource } from "./claude-auth.js";
 import { agentExecutable, agentPolicyOptions, agentProvider, agentVersionCheck, versionOf } from "./agent.js";
 import { agentLogPath } from "./agent-log.js";
@@ -62,8 +62,9 @@ function agentCliCheck(provider: AgentProvider, executable: string, check: (Agen
   const contract = agentVersionContracts[provider];
   if (!check) {
     const install = provider === "claude" ? "Install Claude Code (see https://code.claude.com/docs/en/setup)" : `Install Codex with ${contract.update}`;
+    const project = onlyInProject(executable);
     // Hosting needs one agent, and joining none: say so rather than leave a bare ✗.
-    return { name, ok: false, detail: `not found (${executable})`, hint: `${install}${picked ? ", or Claude Code (then run multicode doctor --agent claude)" : ""}. Only the host needs an agent; joining a room doesn't.` };
+    return { name, ok: false, detail: `not found (${executable})`, hint: `${project ? `${project} ` : ""}${install}${picked ? ", or Claude Code (then run multicode doctor --agent claude)" : ""}. Only the host needs an agent; joining a room doesn't.` };
   }
   if (check.status === "older") return { name, ok: true, warn: true, detail: `${check.output} · ${chalk.yellow(`older than supported (min ${contract.minimum})`)}`, ...(check.message ? { hint: check.message } : {}) };
   if (check.status === "newer") return { name, ok: true, detail: `${check.output} · newer than tested (≤ ${contract.testedThrough})` };

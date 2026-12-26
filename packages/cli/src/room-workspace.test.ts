@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
-import { access, chmod, link, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GitConfigChangedError, registerConfigGuard, RepositoryConfigGuard } from "@multicode/workspace";
+import { GitConfigChangedError, registerConfigGuard, RepositoryConfigGuard, SharedSensitiveFiles } from "@multicode/workspace";
 import { EventEmitter } from "node:events";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, commitsSince, readTurnStart, readWorkspaceDiff, WorkspaceWatch, type WatchFactory } from "./room-workspace.js";
 
@@ -235,7 +236,10 @@ async function repository(files: Record<string, string> = { "a.txt": "one\n" }):
   const root = await mkdtemp(path.join(tmpdir(), "multicode-preview-egress-"));
   roots.push(root);
   for (const args of [["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"]]) await run("git", args, { cwd: root });
-  for (const [name, content] of Object.entries(files)) await writeFile(path.join(root, name), content);
+  for (const [name, content] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(root, name)), { recursive: true });
+    await writeFile(path.join(root, name), content);
+  }
   await run("git", ["add", "."], { cwd: root });
   await run("git", ["commit", "-qm", "base"], { cwd: root });
   return root;
@@ -335,6 +339,48 @@ describe("readWorkspaceDiff", () => {
     } finally { gitSpy.beforeDiff = undefined; }
   });
 
+  it("shows a shared sensitive file as it was checked, and not another one in its place", async () => {
+    const root = await repository({ "web/.env": "SHARED=1\n", ".gitignore": "/api/\n" });
+    await mkdir(path.join(root, "api"));
+    await writeFile(path.join(root, "api", ".env"), "SECRET=1\n");
+    await sleep(1_500);
+    const consent = await SharedSensitiveFiles.start(root, "HEAD", { confirmed: true });
+    await writeFile(path.join(root, "web", ".env"), "SHARED=2\n");
+    const shown = await readWorkspaceDiff(root, "r1", consent);
+    expect(shown.text).toMatch(/diff --git a\/web\/\.env b\/web\/\.env[^]*-SHARED=1\n\+SHARED=2/);
+    expect(shown.files).toEqual([{ path: "web/.env", additions: 1, deletions: 1 }]);
+    const swap = async () => { await rename(path.join(root, "web"), path.join(root, "t")); await rename(path.join(root, "api"), path.join(root, "web")); };
+    // Between the look at what changed and the diff.
+    gitSpy.beforeDiff = async () => { gitSpy.beforeDiff = undefined; await swap(); };
+    await writeFile(path.join(root, ".gitignore"), "/api/\n/t/\n");
+    expect((await readWorkspaceDiff(root, "r2", consent)).text).not.toContain("SECRET");
+    const swapped = await readWorkspaceDiff(root, "r3", consent);
+    expect(swapped.text).toContain("+/t/");
+    expect(swapped.text).not.toMatch(/SECRET|\.env/);
+    expect((swapped.files ?? []).map((file) => file.path)).toEqual([".gitignore"]);
+    await rm(path.join(root, "web"), { recursive: true });
+    expect((await readWorkspaceDiff(root, "r4", consent)).text).toContain("-SHARED=1");
+  });
+
+  it("doesn't show a sensitive file in a folder that took a changed file's place", async () => {
+    const root = await repository({ config: "one\n", "a.txt": "one\n" });
+    const becomesFolder = async () => {
+      await rm(path.join(root, "config"));
+      await mkdir(path.join(root, "config"));
+      await writeFile(path.join(root, "config", ".env"), "SECRET=1\n");
+      await run("git", ["add", "-A"], { cwd: root });
+    };
+    await writeFile(path.join(root, "config"), "two\n");
+    await writeFile(path.join(root, "a.txt"), "two\n");
+    gitSpy.beforeDiff = async () => { gitSpy.beforeDiff = undefined; await becomesFolder(); };
+    for (const revision of ["r1", "r2"]) {
+      const diff = await readWorkspaceDiff(root, revision);
+      expect(diff.text).toContain("+two");
+      expect(diff.text).toContain("-one");
+      expect(diff.text).not.toMatch(/SECRET|\.env/);
+    }
+  });
+
   it("says the diff is cut when there are more changed files than a command line can name", async () => {
     const names = Array.from({ length: 200 }, (_, index) => `${"long-name-".repeat(15)}${index}.txt`);
     const root = await repository(Object.fromEntries(names.map((name) => [name, "one\n"])));
@@ -424,6 +470,24 @@ describe("readWorkspaceDiff", () => {
 });
 
 describe("HostGitSafety", () => {
+  it("tells the host how to share a sensitive file it holds back", async () => {
+    const root = await repository({ ".env": "SHARED=1\n" });
+    const head = (await run("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const safety = await HostGitSafety.start(root, head, { confirmed: false, sharedIn: head, handedOver: true });
+    try {
+      expect(errors.mock.calls.flat().join("\n")).toMatch(/came from another host.*\.env.*--resume --include-sensitive/);
+      await writeFile(path.join(root, ".env"), "SECRET=1\n");
+      await run("git", ["add", ".env"], { cwd: root });
+      const tree = (await run("git", ["write-tree"], { cwd: root })).stdout.trim();
+      expect(await safety.checkpointFilter(root, tree)).toBe((await run("git", ["rev-parse", "HEAD^{tree}"], { cwd: root })).stdout.trim());
+      expect(errors.mock.calls.flat().join("\n")).toMatch(/Not sharing a sensitive file with the room: \.env/);
+    } finally {
+      safety.close();
+      errors.mockRestore();
+    }
+  });
+
   it("alerts the host once while the tripwire is tripped and again after it recovers", async () => {
     const root = await repository();
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);

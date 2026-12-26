@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { type Interface } from "node:readline";
 import type { HostCommandResult } from "@multicode/protocol";
+import { foldersLeftOut } from "@multicode/protocol/search-path";
 import { HostControlClient, sanitizeSessionId } from "@multicode/session-core";
-import { closeDirectHostedWorkspace, gitProcessesExited, runningGitProcesses } from "@multicode/workspace";
+import { closeDirectHostedWorkspace, gitProcessesExited, listForMessage, runningGitProcesses } from "@multicode/workspace";
 import { type AgentLaunchOptions, adapterFor, agentProvider, chooseHostAgent, preflightAgentAuthentication, resolveAgentMode, startAgentVersionWarning } from "./agent.js";
 import { err, out, partialRefusal, printAgentEvent } from "./output.js";
 import { type HostRoomOptions, ignoreBrokenPipes, installStopHandlers, prepareHostedWorkspace, prepareRoom, promptInput } from "./room-common.js";
@@ -139,6 +141,10 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
     if (!prepared.workspacePath || !prepared.baseCommit) return;
     if (notResumed && !uiEventsEnabled()) console.error(err.info("◆", `Starting a new room: ${notResumed}.`));
   }
+
+  // npx and npm add node_modules/.bin themselves; another folder is one the person put there, a virtual environment say.
+  const leftOut = foldersLeftOut().filter((folder) => path.basename(folder) !== ".bin");
+  if (leftOut.length) console.error(err.info("◆", `Left ${listForMessage(leftOut)} out of PATH for this room: people in it can have files in the project changed. The agent can still run a program there by its path.`));
 
   // The start and stop invariants are written down on HostedRoom.
   const room = await HostedRoom.open(saved, options, { store, reporter });

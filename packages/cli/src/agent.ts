@@ -22,7 +22,7 @@ import { createInterface } from "node:readline/promises";
 import { committedFileCheck, repositoryConfigFiles, repositoryControlFiles, repositoryGitDirectories } from "@multicode/workspace";
 import { execAgentFile } from "./agent-exec.js";
 import { agentDiagnostics } from "./agent-log.js";
-import { agentRunError, detectAgentLogin, hasPlanConsent, loginFolder, planConsentText, rememberPlanConsent } from "./agent-login.js";
+import { agentRunError, detectAgentLogin, hasPlanConsent, loginFolder, onlyInProject, planConsentText, rememberPlanConsent } from "./agent-login.js";
 import {
   claudeAuthDetail,
   claudeAuthMode,
@@ -90,7 +90,8 @@ export async function chooseHostAgent(requested: { agent?: string | undefined; a
   if (requested.agentExecutable?.trim()) return "codex";
   const [installed] = await installedAgents(environment);
   if (installed) return installed;
-  throw new Error("Neither Codex nor Claude Code is installed. Install one and sign in, or pass --agent and --agent-executable <path>.");
+  const project = onlyInProject(agentExecutable("codex"), environment) ?? onlyInProject(agentExecutable("claude"), environment);
+  throw new Error(`Neither Codex nor Claude Code is installed. ${project ? `${project} ` : ""}Install one and sign in, or pass --agent and --agent-executable <path>.`);
 }
 
 /** The agent binary's version against the contract; undefined when it cannot be run. */

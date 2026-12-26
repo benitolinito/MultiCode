@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,7 @@ const { settings, files, workspace, showWarningMessage, executeCommand } = vi.ho
   // Workspace settings files by path. VS Code drops machine-scoped keys from
   // workspace settings, so the notice has to find them in these files.
   files: new Map<string, string>(),
-  workspace: { folders: [] as { uri: { path: string } }[], file: undefined as { path: string; scheme: string } | undefined },
+  workspace: { folders: [] as { uri: { path: string; scheme?: string; fsPath?: string } }[], file: undefined as { path: string; scheme: string } | undefined },
   showWarningMessage: vi.fn((..._args: unknown[]) => Promise.resolve<string | undefined>(undefined)),
   executeCommand: vi.fn((..._args: unknown[]) => Promise.resolve(undefined)),
 }));
@@ -155,6 +155,31 @@ describe("command", () => {
       expect(new MultiCodeCli(extension, output, [], { platform: "darwin" }).environment().NoDefaultCurrentDirectoryInExePath).toBeUndefined();
     } finally {
       if (inherited !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = inherited;
+    }
+  });
+});
+
+describe("the open project's folders on PATH", () => {
+  it("are left out of the CLI's environment, and never have the node that runs it", () => {
+    const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), "multicode-vscode-path-")));
+    const bin = path.join(base, "repo", "node_modules", ".bin"), system = path.join(base, "system"), extension = path.join(base, "extension");
+    for (const directory of [bin, system, path.join(base, "repo", ".git"), path.join(extension, "dist")]) mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(base, "repo", ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(path.join(extension, "dist", "multicode-cli.mjs"), "");
+    for (const directory of [bin, system]) writeFileSync(path.join(directory, "node.exe"), "");
+    const before = process.env.PATH;
+    process.env.PATH = [bin, system].join(path.delimiter);
+    workspace.folders = [{ uri: { path: "/virtual", scheme: "vscode-vfs" } }, { uri: { path: "", scheme: "file", fsPath: path.join(base, "repo") } }];
+    try {
+      const cli = new MultiCodeCli(extension, output);
+      const environment = cli.environment();
+      expect(Object.entries(environment).find(([key]) => key.toUpperCase() === "PATH")?.[1]).toBe(system);
+      if (process.platform === "win32") expect(cli.command().executable).toBe(path.join(system, "node.exe"));
+      // Every other extension shares this one.
+      expect(process.env.PATH).toBe([bin, system].join(path.delimiter));
+    } finally {
+      process.env.PATH = before;
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });

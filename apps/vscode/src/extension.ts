@@ -602,7 +602,8 @@ export class MultiCodeController implements vscode.Disposable {
     if (!setting("creditInPullRequests", true)) { this.collaboration.setAuthor(undefined); return; }
     const cwd = this.workspaceDirectory();
     // git from PATH only: the folder may be untrusted, or a room's mirror, and on Windows a git.exe in it would run instead.
-    const read = (key: string) => new Promise<string>((resolve) => execFile(programPath("git"), ["config", key], { cwd, timeout: 5_000 }, (error, stdout) => resolve(error ? "" : String(stdout).trim()))).catch(() => "");
+    const env = this.cli.environment();
+    const read = (key: string) => new Promise<string>((resolve) => execFile(programPath("git", { environment: env }), ["config", key], { cwd, env, timeout: 5_000 }, (error, stdout) => resolve(error ? "" : String(stdout).trim()))).catch(() => "");
     const [name, email] = await Promise.all([read("user.name"), read("user.email")]);
     this.collaboration.setAuthor(name && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) ? { name: name.slice(0, 128), email: email.slice(0, 256) } : undefined);
   }
