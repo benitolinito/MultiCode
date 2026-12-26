@@ -1,10 +1,12 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { type AgentEvent, type AgentPermissionMode, productVersion, PromptNotSentError } from "@multicode/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type CodexPathContext, type CodexSpawn, codexApprovalRequest, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, refusedThreadPolicy, codexContextUsage, codexModels, codexTokenUsage, createCodexNormalizationState, normalizeCodexMessage, resolvedPermissions, serverRequestRoute, serverRequestRouteFor } from "./codex.js";
-import { revisePlanText, sandboxRetryNotice } from "./codex-policy.js";
+import { revisePlanText, sandboxRetryNotice, untrustedProjects } from "./codex-policy.js";
+import { letsRenameHolders } from "./codex-profile.js";
+import { renamableHoldersWarning } from "./codex-sandbox.js";
 import type { AgentDiagnostic } from "./diagnostics.js";
 import { agentPolicySummary } from "./policy.js";
 import { WindowsCommandLineTooLong } from "./windows-spawn.js";
@@ -949,7 +951,7 @@ lines.on("line", (line) => {
     fake.send({ id: (await fake.nextWrite()).id as number, result: scriptedCodexConfig });
     fake.send({ id: (await fake.nextWrite()).id as number, result: { thread: { id: "thr_c" } } });
     await expect(started).resolves.toEqual({ threadId: "thr_c" });
-    expect(fake.spawned).toEqual([{ command: "codex", args: ["app-server", ...codexRoomLaunchFlags({ CODEX_HOME: codexHome }), "--stdio"], cwd: codexHome, env: { CODEX_HOME: codexHome } }]);
+    expect(fake.spawned).toEqual([{ command: "codex", args: ["app-server", ...codexRoomLaunchFlags({ CODEX_HOME: codexHome }, codexHome), "--stdio"], cwd: codexHome, env: { CODEX_HOME: codexHome } }]);
     expect(adapter.configuration().models).toMatchObject([{ model: "cached-model", displayName: "Cached" }]);
     await adapter.stop();
   });
@@ -1279,7 +1281,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     void rejecting;
     expect(spawned).toHaveLength(2);
     expect(spawned[0]).toContain("default_permissions=\"multicode-room\"");
-    expect(spawned[1]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env), "--stdio"]);
+    expect(spawned[1]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env, paths.workspace), "--stdio"]);
     expect(sent(second, "permissionProfile/list")).toEqual([]);
     expect(sent(second, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "partial", cause: "rejected" });
@@ -1317,7 +1319,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     const { adapter, fake } = await startProfiled({ ...paths, workspace: await realpath(workspace) }, { platform: "darwin" });
     // The host's canary and .git are still checked.
     expect(sent(fake, "command/exec")).toHaveLength(2);
-    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "full", warnings: [expect.stringContaining("can't be checked for a workspace whose path has *, ?, [ or ] in it")] });
+    expect(adapter.sandboxStatus()).toMatchObject({ enforcement: "full", warnings: [expect.stringContaining("can't be checked for a workspace whose path has *, ?, [, ], { or } in it, or a backslash")] });
     await adapter.stop();
   });
 
@@ -1348,7 +1350,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     };
     const { adapter, diagnostics } = await startProfiled(paths, { fake, spawnProcess });
     expect(spawned).toHaveLength(3);
-    expect(spawned[2]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env), "--stdio"]);
+    expect(spawned[2]).toEqual(["app-server", ...codexRoomLaunchFlags(process.env, paths.workspace), "--stdio"]);
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ sandbox: "workspace-write" });
     const status = adapter.sandboxStatus();
     expect(status).toMatchObject({ enforcement: "partial", cause: "command-line-too-long" });
@@ -1387,14 +1389,17 @@ describe("CodexAppServerAdapter permission profile", () => {
     await adapter.stop();
   });
 
+  /** The flags but for the one that names the project's folders, which has its own test. */
+  const environmentFlags = (environment: NodeJS.ProcessEnv) => codexRoomLaunchFlags(environment, "/w").slice(0, -2);
+
   it("starts every Codex with the room's launch flags: core environment and operational variables only, no memories", async () => {
-    expect(codexRoomLaunchFlags({ PATH: "/bin", GITHUB_TOKEN: "ghp_x", HTTPS_PROXY: "http://u:p@proxy:1", NPM_TOKEN: "npm_x", GOPROXY: "https://u:p@proxy" })).toEqual([
+    expect(environmentFlags({ PATH: "/bin", GITHUB_TOKEN: "ghp_x", HTTPS_PROXY: "http://u:p@proxy:1", NPM_TOKEN: "npm_x", GOPROXY: "https://u:p@proxy" })).toEqual([
       "-c", "shell_environment_policy.inherit=\"core\"",
       "-c", "memories.use_memories=false",
       "-c", "memories.generate_memories=false",
     ]);
     // Variables that hold no secret and that commands need are copied in, as TOML strings; Windows names keep their case.
-    expect(codexRoomLaunchFlags({ LANG: "en_US.UTF-8", LC_ALL: "C", SSH_AUTH_SOCK: "/tmp/agent \"x\"", SystemRoot: "C:\\Windows", "ProgramFiles(x86)": "C:\\P", lc_weird: "x", GITHUB_TOKEN: "ghp_x" })).toEqual([
+    expect(environmentFlags({ LANG: "en_US.UTF-8", LC_ALL: "C", SSH_AUTH_SOCK: "/tmp/agent \"x\"", SystemRoot: "C:\\Windows", "ProgramFiles(x86)": "C:\\P", lc_weird: "x", GITHUB_TOKEN: "ghp_x" })).toEqual([
       "-c", "shell_environment_policy.inherit=\"core\"",
       "-c", "shell_environment_policy.set.LANG=\"en_US.UTF-8\"",
       "-c", "shell_environment_policy.set.LC_ALL=\"C\"",
@@ -1406,7 +1411,7 @@ describe("CodexAppServerAdapter permission profile", () => {
     ]);
     // Where toolchains and their caches live: a sandboxed build can't download them again.
     const toolchain = { CARGO_HOME: "/opt/cargo", RUSTUP_HOME: "/opt/rustup", GOPATH: "/opt/go", GOMODCACHE: "/opt/go/mod", JAVA_HOME: "/opt/java", VIRTUAL_ENV: "/w/.venv", XDG_CACHE_HOME: "/c", TERM: "xterm-256color" };
-    expect(codexRoomLaunchFlags(toolchain)).toEqual([
+    expect(environmentFlags(toolchain)).toEqual([
       "-c", "shell_environment_policy.inherit=\"core\"",
       ...Object.entries(toolchain).flatMap(([name, value]) => ["-c", `shell_environment_policy.set.${name}=${JSON.stringify(value)}`]),
       "-c", "memories.use_memories=false",
@@ -1415,23 +1420,121 @@ describe("CodexAppServerAdapter permission profile", () => {
     const paths = await profileFixture();
     const { adapter, fake } = await startProfiled(paths);
     const args = fake.spawned[0]?.args ?? [];
-    const flags = codexRoomLaunchFlags(process.env);
+    const flags = codexRoomLaunchFlags(process.env, paths.workspace);
     expect(args.slice(0, flags.length + 1)).toEqual(["app-server", ...flags]);
     expect(args).toContain("default_permissions=\"multicode-room\"");
     await adapter.stop();
     // A Codex without permission profiles keeps them too.
     const unsupported = await startProfiled(await profileFixture(), { handlers: { "permissionProfile/list": () => ({ error: { code: -32601, message: "Method not found" } }) } });
     expect(unsupported.adapter.sandboxStatus()).toMatchObject({ cause: "unsupported" });
-    expect(unsupported.fake.spawned[0]?.args.slice(0, flags.length + 1)).toEqual(["app-server", ...flags]);
+    expect(unsupported.fake.spawned[0]?.args.slice(0, flags.length - 1)).toEqual(["app-server", ...flags.slice(0, -2)]);
+    expect(unsupported.fake.spawned[0]?.args[flags.length]).toMatch(/^projects=.*trust_level = "untrusted"/);
     await unsupported.adapter.stop();
+  });
+
+  it("keeps the project untrusted by every folder Codex may look it up by", async () => {
+    const { workspace } = await profileFixture();
+    const link = path.join(path.dirname(workspace), "link");
+    await symlink(workspace, link, "junction");
+    const cwd = path.join(link, "app");
+    await mkdir(cwd);
+    const projects = untrustedProjects(cwd);
+    const key = (folder: string) => process.platform === "win32" ? folder.toLowerCase() : folder;
+    // The room's folder and those above it, by its real path and by the one given.
+    for (const folder of [path.join(workspace, "app"), workspace, path.dirname(workspace), path.parse(workspace).root, cwd, link]) expect(projects[key(folder)]).toEqual({ trust_level: "untrusted" });
+    // Codex has a drive's paths in lower case under WSL.
+    if (process.platform !== "win32") {
+      expect(Object.keys(untrustedProjects("/mnt/d/Work/App", "linux"))).toEqual(expect.arrayContaining(["/mnt/d/Work/App", "/mnt/d/work/app", "/mnt/d/work"]));
+      expect(untrustedProjects("/mnt/d/Work/App", "darwin")).not.toHaveProperty(["/mnt/d/work/app"]);
+    }
+  });
+
+  it("does not open the room when Codex loads the project's .codex folder all the same", async () => {
+    const paths = await profileFixture();
+    const layer = (disabledReason?: string) => ({ name: { type: "project", dotCodexFolder: path.join(paths.workspace, ".codex") }, version: "1", config: {}, ...(disabledReason ? { disabledReason } : {}) });
+    const configRead = (disabledReason?: string) => () => ({ result: { ...scriptedCodexConfig, layers: [{ name: { type: "user", file: "/home/ana/.codex/config.toml" }, version: "1", config: {} }, layer(disabledReason)] } });
+    const fake = scriptedCodex();
+    const adapter = new CodexAppServerAdapter({ spawnProcess: fake.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined });
+    const started = adapter.start({ cwd: paths.workspace });
+    void answer(fake, { "config/read": configRead() }).catch(() => undefined);
+    await expect(started).rejects.toThrow(/^Codex loads the project's .*\.codex although MultiCode told it not to/);
+    expect(sent(fake, "thread/start")).toEqual([]);
+    await adapter.stop();
+    const untrusted = await startProfiled(await profileFixture(), { handlers: { "config/read": configRead("marked as untrusted") } });
+    expect(sent(untrusted.fake, "thread/start")).toHaveLength(1);
+    await untrusted.adapter.stop();
+  });
+
+  describe("AGENTS.md, which Codex leaves out for an untrusted project", () => {
+    const configured = (config: Record<string, unknown>): Handlers => ({ "config/read": () => ({ result: { ...scriptedCodexConfig, config: { ...scriptedCodexConfig.config, ...config } } }) });
+    const instructions = async (files: Record<string, string>, config: Record<string, unknown> = {}) => {
+      const paths = await profileFixture();
+      for (const [name, text] of Object.entries(files)) await writeFile(path.join(paths.workspace, name), text);
+      const { adapter, fake } = await startProfiled(paths, { handlers: configured(config) });
+      await adapter.stop();
+      return sent(fake, "thread/start")[0]?.params?.developerInstructions;
+    };
+    const told = (name: string, text: string) => `Project instructions from ${name} in the workspace root:\n\n${text}`;
+
+    it("goes to the model after the host's own instructions", async () => {
+      expect(await instructions({ "AGENTS.md": "Use tabs." })).toBe(told("AGENTS.md", "Use tabs."));
+      expect(await instructions({ "AGENTS.md": "Use tabs." }, { developer_instructions: "Be brief." })).toBe(`Be brief.\n\n${told("AGENTS.md", "Use tabs.")}`);
+      // Without one Codex has the host's own from its config.
+      expect(await instructions({}, { developer_instructions: "Be brief." })).toBeUndefined();
+    });
+
+    it("follows Codex's order and settings", async () => {
+      expect(await instructions({ "AGENTS.md": "a", "AGENTS.override.md": "b" })).toBe(told("AGENTS.override.md", "b"));
+      expect(await instructions({ "GUIDE.md": "g" }, { project_doc_fallback_filenames: ["../secret", "GUIDE.md"] })).toBe(told("GUIDE.md", "g"));
+      expect(await instructions({ "AGENTS.md": "12345678" }, { project_doc_max_bytes: 4 })).toBe("Project instructions from AGENTS.md in the workspace root (truncated):\n\n1234");
+      expect(await instructions({ "AGENTS.md": "a" }, { project_doc_max_bytes: 0 })).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === "win32")("is left out when it links to a file the room may not read, or isn't a file", async () => {
+      for (const make of [
+        (file: string) => symlink(".env", file),
+        (file: string) => symlink("../home/notes", file),
+        (file: string) => mkdir(file),
+      ]) {
+        const paths = await profileFixture();
+        await writeFile(path.join(paths.workspace, ".env"), "TOKEN=canary");
+        await writeFile(path.join(paths.home, "notes"), "canary");
+        await make(path.join(paths.workspace, "AGENTS.md"));
+        const { adapter, fake } = await startProfiled(paths);
+        expect(sent(fake, "thread/start")[0]?.params).not.toHaveProperty("developerInstructions");
+        await adapter.stop();
+      }
+    });
+
+    it("goes with a resumed conversation's first turn", async () => {
+      const paths = await profileFixture();
+      await writeFile(path.join(paths.workspace, "AGENTS.md"), "Use tabs.");
+      const { adapter, fake } = await startProfiled(paths, { resumeThreadId: "thr_saved" });
+      expect(sent(fake, "thread/resume")[0]?.params).toMatchObject({ developerInstructions: told("AGENTS.md", "Use tabs.") });
+      const turn = async (turnId: string) => {
+        const prompted = adapter.sendPrompt({ promptId: turnId, text: "Go" });
+        let request = await fake.nextWrite();
+        while (request.method !== "turn/start") {
+          if (request.id !== undefined) fake.send({ id: request.id, result: {} });
+          request = await fake.nextWrite();
+        }
+        fake.send({ id: request.id!, result: { turn: { id: turnId } } });
+        await prompted;
+        fake.send({ method: "turn/completed", params: { threadId: "thr_saved", turn: { id: turnId, status: "completed" } } });
+        return request.params;
+      };
+      expect(await turn("t1")).toMatchObject({ additionalContext: { project_instructions: { value: told("AGENTS.md", "Use tabs."), kind: "application" } } });
+      await vi.waitFor(async () => { expect(await turn("t2")).not.toHaveProperty("additionalContext"); });
+      await adapter.stop();
+    });
   });
 
   it("turns off the host's MCP servers, ChatGPT apps and plugins in the room's thread", async () => {
     const paths = await profileFixture();
     const configRead = { result: { config: { mcp_servers: { payroll: { command: "node", args: ["payroll.mjs"], enabled: true }, "docs.search": { url: "https://mcp.example.invalid", enabled: false } } }, origins: {}, layers: null } };
     const { adapter, fake } = await startProfiled(paths, { handlers: { "config/read": () => configRead } });
-    expect(sent(fake, "config/read").map((message) => message.params)).toEqual([{ includeLayers: false, cwd: paths.workspace }]);
-    const config = { mcp_servers: { payroll: { enabled: false }, "docs.search": { enabled: false } }, features: { apps: false, plugins: false } };
+    expect(sent(fake, "config/read").map((message) => message.params)).toEqual([{ includeLayers: true, cwd: paths.workspace }]);
+    const config = { mcp_servers: { payroll: { enabled: false }, "docs.search": { enabled: false } }, features: { apps: false, plugins: false, write_stdin_approval: true } };
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room", config });
     // config/read comes before the thread opens, after the sandbox checks.
     const methods = fake.written().flatMap((message) => message.method ? [message.method] : []);
@@ -1444,8 +1547,8 @@ describe("CodexAppServerAdapter permission profile", () => {
   });
 
   it("builds the thread config from config/read, and refuses one it cannot read", () => {
-    expect(codexRoomThreadConfig({ config: { mcp_servers: null } })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false } });
-    expect(codexRoomThreadConfig({ config: {} })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false } });
+    expect(codexRoomThreadConfig({ config: { mcp_servers: null } })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false, write_stdin_approval: true } });
+    expect(codexRoomThreadConfig({ config: {} })).toEqual({ mcp_servers: {}, features: { apps: false, plugins: false, write_stdin_approval: true } });
     expect(() => codexRoomThreadConfig({})).toThrow(/can't turn off the host's MCP servers/);
     expect(() => codexRoomThreadConfig({ config: { mcp_servers: ["payroll"] } })).toThrow(/can't read/);
   });
@@ -1503,7 +1606,7 @@ describe("CodexAppServerAdapter permission profile", () => {
       command("cmd_1");
       await vi.waitFor(() => expect(room.told()).toHaveLength(1));
       // What the host does comes before the paths, which can be long enough to be cut off.
-      expect(room.told()[0]).toMatchObject({ turnId: "turn_1", tone: "warning", text: expect.stringMatching(/a link was added, changed or removed\), so MultiCode stops Codex as soon as no turn is running\. .*the host checks them and restarts the room: reloading the VS Code window keeps this room; from the terminal, .*\. Check: CLAUDE\.md$/) });
+      expect(room.told()[0]).toMatchObject({ turnId: "turn_1", tone: "warning", text: expect.stringMatching(/a link was added, changed or removed, or a folder above them renamed or replaced\), so MultiCode stops Codex as soon as no turn is running\. .*the host checks them and restarts the room: reloading the VS Code window keeps this room; from the terminal, .*\. Check: CLAUDE\.md$/) });
       command("cmd_2");
       await room.fake.flush();
       expect(room.fake.killed).toEqual([]);
@@ -1599,6 +1702,60 @@ describe("CodexAppServerAdapter permission profile", () => {
       await room.prompt("turn_2");
       expect(room.told()).toEqual([]);
       await room.adapter.stop();
+    });
+  });
+
+  describe("when a command renames a folder that holds a protected path", () => {
+    it("knows which Codex lets it", () => {
+      const agent = (version: string) => `multicode/${version} (Ubuntu 24.4.0; x86_64) dumb (multicode; 0.8.2)`;
+      expect(["0.157.0", "0.177.0", "0.178.0-alpha.1"].map((version) => letsRenameHolders("linux", agent(version)))).toEqual([true, true, true]);
+      expect(["0.178.0", "0.180.0", "1.0.0"].map((version) => letsRenameHolders("linux", agent(version)))).toEqual([false, false, false]);
+      expect([letsRenameHolders("darwin", agent("0.157.0")), letsRenameHolders("linux", undefined)]).toEqual([false, false]);
+    });
+
+    async function nestedRoom(version: string) {
+      const paths = await profileFixture();
+      const at = (...parts: string[]) => path.join(paths.workspace, ...parts);
+      await mkdir(at("pkg", "lib", ".git"), { recursive: true });
+      const fake = scriptedCodex();
+      const { adapter } = await startProfiled(paths, { fake, handlers: { initialize: () => ({ result: { userAgent: `multicode/${version} (test)` } }) } });
+      const events: AgentEvent[] = [];
+      void (async () => { for await (const event of adapter.events()) events.push(event); })();
+      const sending = adapter.sendPrompt({ promptId: "p", text: "Go" });
+      for (;;) {
+        const message = await fake.nextWrite();
+        if (message.id !== undefined && message.method) fake.send({ id: message.id, result: message.method === "turn/start" ? { turn: { id: "turn_1" } } : {} });
+        if (message.method === "turn/start") break;
+      }
+      await sending;
+      const command = () => fake.send({ method: "item/completed", params: { threadId: "thr_p", turnId: "turn_1", item: { type: "commandExecution", id: "c", command: "x", cwd: paths.workspace, status: "completed", exitCode: 0, aggregatedOutput: "" } } });
+      const told = () => events.filter((event) => event.type === "agent.status" && event.text.includes("lead elsewhere"));
+      return { at, fake, adapter, command, told };
+    }
+
+    it("warns, and stops the turn once one is renamed or replaced, with a Codex that can't refuse it", async () => {
+      const room = await nestedRoom("0.177.0");
+      expect(room.adapter.sandboxStatus().warnings).toContain(renamableHoldersWarning);
+      // What a folder holds may change.
+      await writeFile(room.at("pkg", "lib", "made"), "x");
+      room.command();
+      await vi.waitFor(() => expect(sent(room.fake, "command/exec").length).toBeGreaterThan(0));
+      expect(room.told()).toEqual([]);
+      await rename(room.at("pkg"), room.at("elsewhere"));
+      await mkdir(room.at("pkg", "lib", ".git"), { recursive: true });
+      room.command();
+      await vi.waitFor(() => expect(sent(room.fake, "turn/interrupt")).toHaveLength(1));
+      expect(room.told()).toMatchObject([{ text: expect.stringContaining(path.join("pkg", "lib", ".git")) }]);
+      await room.adapter.stop();
+    });
+
+    it("leaves it to the sandbox of a newer one", async () => {
+      const room = await nestedRoom("0.178.0");
+      expect(room.adapter.sandboxStatus().warnings).not.toContain(renamableHoldersWarning);
+      await rename(room.at("pkg"), room.at("elsewhere"));
+      room.command();
+      await room.adapter.stop();
+      expect(room.told()).toEqual([]);
     });
   });
 
@@ -2490,6 +2647,12 @@ describe("CodexAppServerAdapter permission profile", () => {
       const target = path.join(room.elsewhere, "notes.txt");
       await room.patch(230, path.join(room.workspace, "docs", "notes.txt"));
       expect(room.asked(230)).toMatchObject({ details: { paths: [target], summary: `Write file: ${target}` }, request: { files: [{ path: target, diff: "+x" }], reason: `Codex named docs/notes.txt, which leads to ${target} through a link.` } });
+      // Whether the content can be shown goes by the name it lands under.
+      expect(room.asked(230)).not.toHaveProperty("truncated");
+      await mkdir(path.join(room.elsewhere, "x b"));
+      await symlink(path.join(room.elsewhere, "x b"), path.join(room.workspace, "drafts"));
+      await room.patch(229, path.join(room.workspace, "drafts", "notes.txt"));
+      expect(room.asked(229)).toMatchObject({ truncated: true });
       for (const [id, mode] of [[231, "ask"], [232, "auto-edit"], [233, "sandboxed"]] as const) {
         await room.adapter.setPermissionMode(mode);
         await room.patch(id, path.join(room.workspace, "keys", "authorized_keys"));
@@ -2553,7 +2716,43 @@ describe("CodexAppServerAdapter permission profile", () => {
       [[change('/work/x"')], "a quotation mark or a control character"],
       [[change("/work/a\nb.ts")], "a quotation mark or a control character"],
       [[change("/work/a.ts", { diff: "", kind: { type: "update", move_path: '/work/"b"' } })], "a quotation mark or a control character"],
+      [[change("/work/x b/auth.ts")], 'has " b/" in it'],
     ] as const) expect(approval(changes as unknown[] | undefined)).toMatchObject({ type: "approval.requested", truncated: true, request: { reason: expect.stringContaining(why) } });
+  });
+
+  it.each([true, false])("says that network access includes the host's SSH agent, when there is one (%s)", async (agent) => {
+    const paths = await profileFixture();
+    const { adapter, fake } = await startProfiled(paths, { environment: agent ? { SSH_AUTH_SOCK: "/tmp/agent" } : {} });
+    const params = { threadId: "thr_p", turnId: "turn_1", startedAtMs: 0, environmentId: null, cwd: paths.workspace };
+    const network = { network: { enabled: true }, fileSystem: null };
+    fake.send({ id: 260, method: "item/permissions/requestApproval", params: { ...params, itemId: "p_1", reason: "To push", permissions: network } });
+    fake.send({ id: 261, method: "item/commandExecution/requestApproval", params: { ...params, itemId: "cmd_1", command: "git push", additionalPermissions: network } });
+    fake.send({ id: 262, method: "item/commandExecution/requestApproval", params: { ...params, itemId: "cmd_2", command: "git push" } });
+    await vi.waitFor(() => expect(adapter["pendingApprovals"].size).toBe(3));
+    await adapter.stop();
+    const reasons = new Map((await drain(adapter)).flatMap((event) => event.type === "approval.requested" && event.request?.kind !== "plan" ? [[event.requestId, event.request?.reason]] : []));
+    const said = agent ? expect.stringContaining("the keys in the host's SSH agent") : undefined;
+    expect(reasons.get(260)).toEqual(agent ? expect.stringMatching(/^To push\nWith network access, .*SSH agent/) : "To push");
+    expect(reasons.get(261)).toEqual(said);
+    expect(reasons.get(262)).toBeUndefined();
+  });
+
+  it("doesn't mark a patch as cut for the workspace's own path", () => {
+    const state = createCodexNormalizationState("/home/a b/work");
+    normalizeCodexMessage({ method: "item/started", params: { threadId: "t", turnId: "u", item: { type: "fileChange", id: "fc", changes: [{ path: "/home/a b/work/x.ts", kind: { type: "add" }, diff: "+x" }] } } }, state);
+    expect(normalizeCodexMessage({ id: 1, method: "item/fileChange/requestApproval", params: { threadId: "t", turnId: "u", itemId: "fc" } }, state)[0]).not.toHaveProperty("truncated");
+  });
+
+  it("marks an approval as cut when Codex doesn't say what input it would send, and one of a kind it doesn't know", () => {
+    const approval = (method: string, params: Record<string, unknown>) => normalizeCodexMessage({ id: 1, method, params: { threadId: "t", turnId: "u", itemId: "i", ...params } }, createCodexNormalizationState("/work"))[0];
+    const input = (command?: string) => approval("item/commandExecution/requestApproval", { kind: "writeStdin", ...(command ? { command } : {}), reason: "Outside the sandbox." });
+    expect(input("write_stdin --session-id 12 'print(1)\n'")).not.toHaveProperty("truncated");
+    for (const command of [undefined, "python", "write_stdin --session-id 12"]) {
+      expect(input(command)).toMatchObject({ truncated: true, request: { title: "Send input to a running command", reason: "Outside the sandbox.\nCodex didn't say what input it would send, so this can't show it." } });
+    }
+    expect(approval("item/commandExecution/requestApproval", { command: "ls" })).not.toHaveProperty("truncated");
+    expect(approval("item/permissions/requestApproval", { permissions: {} })).not.toHaveProperty("truncated");
+    expect(approval("item/future/requestApproval", {})).toMatchObject({ approvalKind: "item/future/requestApproval", truncated: true });
   });
 
   it("screens a file-change approval by the patch's files", async () => {
@@ -2749,6 +2948,26 @@ describe("CodexAppServerAdapter permission profile", () => {
       for (const id of [101, 102, 103, 104, 105, 106, 107, 108]) expect(reply(fake, id)).toBeUndefined();
     });
 
+    it("auto-edit declines a patch whose folder became a link elsewhere once it was judged", async () => {
+      const paths = await profileFixture();
+      const folder = path.join(paths.workspace, "out");
+      await mkdir(folder);
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit" });
+      const policy = adapter["policy"]!;
+      const evaluate = policy.evaluate.bind(policy);
+      vi.spyOn(policy, "evaluate").mockImplementation(async (access) => {
+        const verdict = await evaluate(access);
+        await rm(folder, { recursive: true });
+        await symlink(paths.home, folder, "junction");
+        return verdict;
+      });
+      patch(fake, "fc_1", [path.join(folder, "a.ts")]);
+      askToPatch(fake, 175, "fc_1");
+      await vi.waitFor(() => expect(reply(fake, 175)).toEqual({ id: 175, result: { decision: "decline" } }));
+      await adapter.stop();
+      expect(await drain(adapter)).toContainEqual(expect.objectContaining({ type: "agent.status", text: expect.stringContaining("no longer leads where it did") }));
+    });
+
     it("auto-edit puts to the room a patch to a protected path spelled as a case-insensitive volume would read it", async () => {
       const paths = await profileFixture();
       const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit", platform: "darwin" });
@@ -2795,6 +3014,15 @@ describe("CodexAppServerAdapter permission profile", () => {
         [184, expect.objectContaining({ decision: "ask", rule: "protected-command", why })],
       ]);
       for (const id of [180, 181, 183, 184]) expect(reply(fake, id)).toBeUndefined();
+    });
+
+    it("auto-edit puts to the room a patch whose files together make a git repository", async () => {
+      const paths = await profileFixture();
+      const { adapter, fake } = await startProfiled(paths, { permissionMode: "auto-edit" });
+      patch(fake, "fc_repository", ["HEAD", "config", "objects/a", "refs/b"].map((name) => path.join(paths.workspace, "assets", name)));
+      askToPatch(fake, 190, "fc_repository");
+      await vi.waitFor(() => expect(adapter["pendingApprovals"].has(190)).toBe(true));
+      await adapter.stop();
     });
 
     it("switches between ask and auto-edit for the next approval in the same turn", async () => {
@@ -3462,7 +3690,7 @@ describe("Codex MCP servers the host shares", () => {
     origins: { "mcp_servers.docs.command": userOrigin, "mcp_servers.docs.args": userOrigin, "mcp_servers.payroll.command": userOrigin },
     layers: [userLayer],
   };
-  const sharedDocs = { command: filter.command, args: [...filter.args, "docs-mcp", "--stdio"], default_tools_approval_mode: "prompt", tools: { search: { approval_mode: "prompt" } } };
+  const sharedDocs = { command: filter.command, args: [...filter.args, "docs-mcp", "--stdio"], cwd: homedir(), default_tools_approval_mode: "prompt", tools: { search: { approval_mode: "prompt" } } };
 
   function collect(adapter: CodexAppServerAdapter): AgentEvent[] {
     const seen: AgentEvent[] = [];
@@ -3489,9 +3717,9 @@ describe("Codex MCP servers the host shares", () => {
 
   it("starts only the shared servers, behind the resource filter and with every tool asking, and names them to the room", async () => {
     const { fake, adapter } = await sharing();
-    const config = { mcp_servers: { payroll: { enabled: false }, docs: sharedDocs }, features: { apps: false, plugins: false, tool_call_mcp_elicitation: true } };
+    const config = { mcp_servers: { payroll: { enabled: false }, docs: sharedDocs }, features: { apps: false, plugins: false, write_stdin_approval: true, tool_call_mcp_elicitation: true } };
     expect(fake.written().find((message) => message.method === "thread/start")?.params).toMatchObject({ config });
-    // Sharing reads each layer, to refuse a server the project's config touches.
+    // Each layer, to refuse a server the project's config touches.
     expect(fake.written().find((message) => message.method === "config/read")?.params).toEqual({ includeLayers: true, cwd: process.cwd() });
     expect(adapter.configuration().mcpServers).toEqual(["docs"]);
     expect(JSON.stringify(adapter.configuration())).not.toContain("tok-9f2e");
@@ -3504,9 +3732,17 @@ describe("Codex MCP servers the host shares", () => {
     // Sharing none leaves every server off, as before.
     const none = scriptedCodex();
     const plain = await startScripted(none, {}, { cwd: process.cwd() }, configRead);
-    expect(none.written().find((message) => message.method === "thread/start")?.params).toMatchObject({ config: { mcp_servers: { docs: { enabled: false }, payroll: { enabled: false } }, features: { apps: false, plugins: false } } });
+    expect(none.written().find((message) => message.method === "thread/start")?.params).toMatchObject({ config: { mcp_servers: { docs: { enabled: false }, payroll: { enabled: false } }, features: { apps: false, plugins: false, write_stdin_approval: true } } });
     expect(plain.configuration().mcpServers).toBeUndefined();
     await plain.stop();
+  });
+
+  it("starts a shared server outside the workspace, or where the host's configuration says", () => {
+    const configured = { ...configRead, config: { mcp_servers: { ...servers, docs: { ...servers.docs, cwd: "/srv/docs" } } } };
+    const shared = { names: ["docs"], filter };
+    expect(codexRoomThreadConfig(configRead, shared).mcp_servers.docs).toHaveProperty("cwd", homedir());
+    // Codex keeps the host's own when the thread names none.
+    expect(codexRoomThreadConfig(configured, shared).mcp_servers.docs).not.toHaveProperty("cwd");
   });
 
   it("refuses a server it can't share, saying why", () => {
@@ -3532,7 +3768,7 @@ describe("Codex MCP servers the host shares", () => {
     expect(() => codexRoomThreadConfig(withServer({ url: "https://mcp.example.invalid" }), shared(["docs"]))).toThrow(/reaches by URL.*only servers Codex starts itself/);
     expect(() => codexRoomThreadConfig(withServer({ command: "docs-mcp", enabled: false }), shared(["docs"]))).toThrow(/turned off/);
     expect(() => codexRoomThreadConfig(withServer({ command: "docs-mcp", args: [1] }), shared(["docs"]))).toThrow(/arguments MultiCode can't read/);
-    expect(codexRoomThreadConfig(withServer({ command: "docs-mcp" }), shared(["docs"])).mcp_servers.docs).toEqual({ command: filter.command, args: [...filter.args, "docs-mcp"], default_tools_approval_mode: "prompt" });
+    expect(codexRoomThreadConfig(withServer({ command: "docs-mcp" }), shared(["docs"])).mcp_servers.docs).toEqual({ command: filter.command, args: [...filter.args, "docs-mcp"], cwd: homedir(), default_tools_approval_mode: "prompt" });
   });
 
   it("asks the room before each call Codex starts to a shared server's tool, and answers Codex's elicitation", async () => {
@@ -3788,6 +4024,24 @@ describe("Codex turns that overlap", () => {
     turn("turn/completed", "thr_1", "turn_2", "completed");
     await fake.flush();
     expect(events.filter((event) => event.type === "turn.completed").map((event) => event.turnId)).toEqual(["turn_1", "turn_2"]);
+    await adapter.stop();
+  });
+
+  it.each(["ask", "sandboxed"] as const)("stops a sub-agent from Sandboxed mode that gets more work once the room is in a stricter one (%s)", async (mode) => {
+    const { fake, adapter, events, turn } = await running({ permissionMode: "sandboxed" });
+    turn("turn/completed", "thr_child", "child_1", "completed");
+    turn("turn/completed", "thr_1", "turn_1", "completed");
+    await adapter.setPermissionMode(mode);
+    const sending = adapter.sendPrompt({ promptId: "prompt_2", text: "Next" });
+    await reply(fake, "turn_2");
+    await sending;
+    turn("turn/started", "thr_1", "turn_2");
+    turn("turn/started", "thr_new", "child_2");
+    turn("turn/started", "thr_child", "child_3");
+    await fake.flush();
+    const stopped = mode === "ask" ? [{ threadId: "thr_child", turnId: "child_3" }] : [];
+    expect(written(fake, "turn/interrupt").map((message) => message.params)).toEqual(stopped);
+    expect(events.filter((event) => event.type === "agent.status" && event.text.includes("sub-agent from Sandboxed mode"))).toEqual(stopped.map(() => expect.objectContaining({ threadId: "thr_1", turnId: "turn_2", tone: "warning" })));
     await adapter.stop();
   });
 

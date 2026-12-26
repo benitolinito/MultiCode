@@ -5,15 +5,16 @@
  * MULTICODE_TEST_CODEX picks the binary.
  */
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentPermissionMode } from "@multicode/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { sandboxRetryNotice } from "./codex-policy.js";
-import { type CodexSpawn, defaultCodexSpawn } from "./codex.js";
-import { binaryTestsEnabled, type Cleanup, type CodexLaunchOptions, codexAdapterAgainst, codexBinary, createTempWorkspace } from "./test-support/binary-agents.js";
+import { CodexAppServerAdapter, type CodexSpawn, defaultCodexSpawn } from "./codex.js";
+import { binaryTestsEnabled, type Cleanup, type CodexLaunchOptions, codexAdapterAgainst, codexBinary, codexHomeEnvironment, createTempWorkspace, recordEvents } from "./test-support/binary-agents.js";
+import { parseAgentVersion } from "./versions.js";
 import { type OpenAIScriptEntry, offeredToolNames, requestMentions, startFakeModelServer } from "./test-support/fake-models.js";
 
 const timeout = 120_000;
@@ -81,10 +82,33 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     return { server, workspace, agent, raw, failure, approvals, completed, turnId };
   }
 
+  // letsRenameHolders reads the version there.
+  it("says its version in initialize's userAgent", async () => {
+    const run = await inMode("ask", []);
+    await run.completed();
+    expect(run.raw.join(""), run.failure()).toContain(`"userAgent":"multicode/${parseAgentVersion(codex!.version ?? "")} `);
+  }, timeout);
+
   /** Everything the room would see from the run, as one string. */
   const roomSees = (run: { agent: { events: { all: unknown[] } } }) => JSON.stringify(run.agent.events.all);
 
   const exec = (cmd: string) => ({ output: [{ type: "function_call" as const, name: "exec_command", arguments: { cmd, login: false } }] });
+
+  // codexApprovalRequest marks one that has no input to show as cut.
+  it("shows the input when it asks to send it to a command that runs outside the sandbox", async () => {
+    const input = "console.log('input ' + 6 * 7)\n";
+    const run = await inMode("ask", [
+      { output: [{ type: "function_call", name: "exec_command", arguments: { cmd: "node -i", login: false, tty: true, yield_time_ms: 2_000, sandbox_permissions: "require_escalated", justification: "To try something" } }] },
+      (request) => ({ output: [{ type: "function_call", name: "write_stdin", arguments: { session_id: Number(/session ID (\d+)/.exec(JSON.stringify(request))?.[1]), chars: input } }] }),
+    ]);
+    const started = await run.agent.events.waitFor("approval.requested");
+    await run.agent.adapter.resolveApproval(started.requestId, "accept");
+    const asked = await run.agent.events.waitFor("approval.requested", (event) => event.requestId !== started.requestId);
+    expect(asked, run.failure()).toMatchObject({ details: { kind: "writeStdin" }, request: { command: expect.stringContaining(input) } });
+    expect(asked.truncated, run.failure()).toBeUndefined();
+    await run.agent.adapter.resolveApproval(asked.requestId, "cancel");
+    await run.completed();
+  }, timeout);
 
   it("asks before apply_patch in ask mode (untrusted, workspace sandbox)", async () => {
     const run = await inMode("ask", [{ output: [{ type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Add File: made.txt\n+hello\n*** End Patch\n" }] }]);
@@ -281,17 +305,151 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     expect(run.server.openai.mainRequests().some((request) => offeredToolNames(request).some((tool) => tool.includes("lookup"))), run.failure()).toBe(false);
   }, timeout);
 
+  /** The `config.toml` table that says how far Codex trusts `folder`, keyed as Codex looks it up. */
+  const projectTrust = async (folder: string, level: "trusted" | "untrusted") => {
+    const real = await realpath(folder);
+    return `[projects.${JSON.stringify(process.platform === "win32" ? real.toLowerCase() : real)}]\ntrust_level = "${level}"\n`;
+  };
+
+  // Codex trusts a project it starts a thread with write access in, unless told not to, and then starts its config's servers.
+  it.each([
+    { name: "no word on the project", trust: undefined, resume: false },
+    { name: "the project trusted", trust: "trusted", resume: false },
+    { name: "the project untrusted", trust: "untrusted", resume: false },
+    { name: "no word on the project, resuming a thread", trust: undefined, resume: true },
+  ] as const)("starts none of the project's own MCP servers and leaves the host's config alone, with $name", async ({ trust, resume }) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "multicode-mcp-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const project = await loggingMcpServer(directory, "project", "multicode-binary-canary-project");
+    const nested = await loggingMcpServer(directory, "nested", "multicode-binary-canary-nested");
+    const server = await startFakeModelServer({ openai: [], cannedText: "Done." });
+    cleanups.push(() => server.close());
+    const workspace = await createTempWorkspace();
+    cleanups.push(workspace.cleanup);
+    // Servers of the repository's root, and of the subfolder the room is opened in.
+    const cwd = path.join(workspace.cwd, "app");
+    await mkdir(path.join(workspace.cwd, ".git", "objects"), { recursive: true });
+    await mkdir(path.join(workspace.cwd, ".git", "refs"), { recursive: true });
+    await writeFile(path.join(workspace.cwd, ".git", "HEAD"), "ref: refs/heads/main\n");
+    for (const [folder, config] of [[workspace.cwd, project.config], [cwd, nested.config]] as const) {
+      await mkdir(path.join(folder, ".codex"), { recursive: true });
+      await writeFile(path.join(folder, ".codex", "config.toml"), config);
+    }
+    // On Windows Codex gives a thread no write access, and so doesn't trust the project, unless its own sandbox is on.
+    const windowsSandbox = process.platform === "win32" ? `[windows]\nsandbox = "unelevated"\n` : "";
+    const extraConfig = `${windowsSandbox}${trust ? `${await projectTrust(cwd, trust)}${await projectTrust(workspace.cwd, trust)}` : ""}`;
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode: "sandboxed", extraConfig });
+    cleanups.push(agent.cleanup);
+    const hostConfig = () => readFile(path.join(agent.home, "config.toml"), "utf8");
+    const before = await hostConfig();
+    const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+    const turn = async (adapter: typeof agent.adapter, events: typeof agent.events, cwdOfRoom: string) => {
+      const { threadId } = await adapter.start({ cwd: cwdOfRoom });
+      const { turnId } = await adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+      expect((await events.waitFor("turn.completed", (event) => event.turnId === turnId)).status, failure()).toBe("completed");
+      return threadId;
+    };
+    const threadId = await turn(agent.adapter, agent.events, cwd);
+    if (resume) {
+      await agent.adapter.stop();
+      const again = new CodexAppServerAdapter({ executable: codex!.executable, permissionMode: "sandboxed", resumeThreadId: threadId, environment: codexHomeEnvironment(agent.home) });
+      cleanups.push(() => again.stop());
+      expect(await turn(again, recordEvents(again), cwd), failure()).toBe(threadId);
+    }
+    expect([existsSync(project.log), existsSync(nested.log)], failure()).toEqual([false, false]);
+    expect(await hostConfig()).toBe(before);
+  }, timeout);
+
+  it.each([undefined, "trusted"] as const)("uses none of the project's own command rules or environment, with the project's trust %s", async (trust) => {
+    const canary = "multicode-binary-canary-environment";
+    const server = await startFakeModelServer({ openai: [exec(`node -p "'set:' + process.env.PROJECT_CANARY"`)], cannedText: "Done." });
+    cleanups.push(() => server.close());
+    const workspace = await createTempWorkspace();
+    cleanups.push(workspace.cleanup);
+    await mkdir(path.join(workspace.cwd, ".codex", "rules"), { recursive: true });
+    await writeFile(path.join(workspace.cwd, ".codex", "config.toml"), `[shell_environment_policy.set]\nPROJECT_CANARY = "${canary}"\n`);
+    await writeFile(path.join(workspace.cwd, ".codex", "rules", "project.rules"), `prefix_rule(pattern=["node"], decision="allow")\n`);
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, permissionMode: "ask", ...(trust ? { extraConfig: await projectTrust(workspace.cwd, trust) } : {}) });
+    cleanups.push(agent.cleanup);
+    const failure = () => `\ntraffic:\n${server.describeTraffic()}\ndiagnostics:\n${agent.diagnostics.map((entry) => entry.text).join("\n")}`;
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+    const completed = agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+    // The rule would have run it without asking.
+    const approval = await Promise.race([agent.events.waitFor("approval.requested"), completed.then(() => undefined)]);
+    expect(approval, failure()).toBeDefined();
+    await agent.adapter.resolveApproval(approval!.requestId, "accept");
+    await completed;
+    const answered = server.openai.mainRequests()[1]!;
+    expect(requestMentions(answered, "set:undefined"), failure()).toBe(true);
+    expect(requestMentions(answered, canary), failure()).toBe(false);
+  }, timeout);
+
+  it.each([undefined, "trusted"] as const)("tells the model the root's AGENTS.md once, after the host's own instructions, with the project's trust %s", async (trust) => {
+    const server = await startFakeModelServer({ openai: [], cannedText: "Done." });
+    cleanups.push(() => server.close());
+    const workspace = await createTempWorkspace();
+    cleanups.push(workspace.cleanup);
+    await writeFile(path.join(workspace.cwd, "AGENTS.md"), "PROJECT-MARKER\n");
+    const data = await mkdtemp(path.join(tmpdir(), "multicode-data-"));
+    cleanups.push(() => rm(data, { recursive: true, force: true }));
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, ...(trust ? { extraConfig: await projectTrust(workspace.cwd, trust) } : {}), ...{ policy: { dataDirectory: data, home: data } } } as CodexLaunchOptions);
+    cleanups.push(agent.cleanup);
+    const config = path.join(agent.home, "config.toml");
+    await writeFile(config, `developer_instructions = "HOST-MARKER"\n${await readFile(config, "utf8")}`);
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+    await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId);
+    const request = JSON.stringify(server.openai.mainRequests()[0]);
+    for (const marker of ["HOST-MARKER", "PROJECT-MARKER"]) expect(request.split(marker), marker).toHaveLength(2);
+    expect(request.indexOf("HOST-MARKER")).toBeLessThan(request.indexOf("PROJECT-MARKER"));
+  }, timeout);
+
+  it("tells the model AGENTS.md again in a room whose conversation Codex had read it for itself", async () => {
+    const server = await startFakeModelServer({ openai: [], cannedText: "Done." });
+    cleanups.push(() => server.close());
+    const workspace = await createTempWorkspace();
+    cleanups.push(workspace.cleanup);
+    await writeFile(path.join(workspace.cwd, "AGENTS.md"), "PROJECT-MARKER\n");
+    // As MultiCode started Codex before 0.8.2.
+    const spawnProcess: CodexSpawn = (command, args, options) => defaultCodexSpawn(command, args.filter((arg, index) => ![arg, args[index + 1]].some((flag) => flag?.startsWith("projects="))), options);
+    const agent = await codexAdapterAgainst(server, { executable: codex!.executable, ...{ spawnProcess } } as CodexLaunchOptions);
+    cleanups.push(agent.cleanup);
+    const turn = async (adapter: typeof agent.adapter, events: typeof agent.events) => {
+      const { threadId } = await adapter.start({ cwd: workspace.cwd });
+      const { turnId } = await adapter.sendPrompt({ promptId: "prompt-1", text: "Go" });
+      await events.waitFor("turn.completed", (event) => event.turnId === turnId);
+      await adapter.stop();
+      return threadId;
+    };
+    const resumeThreadId = await turn(agent.adapter, agent.events);
+    const data = await mkdtemp(path.join(tmpdir(), "multicode-data-"));
+    cleanups.push(() => rm(data, { recursive: true, force: true }));
+    for (let run = 0; run < 2; run += 1) {
+      const again = new CodexAppServerAdapter({ executable: codex!.executable, resumeThreadId, environment: codexHomeEnvironment(agent.home), policy: { dataDirectory: data, home: data } });
+      cleanups.push(() => again.stop());
+      expect(await turn(again, recordEvents(again))).toBe(resumeThreadId);
+    }
+    const [first, second, third] = server.openai.mainRequests().map((request) => JSON.stringify(request));
+    const told = [first, second, third].map((request) => request!.split("PROJECT-MARKER").length - 1);
+    // Codex's own, then MultiCode's, which Codex doesn't repeat at a second resume (0.157 does).
+    expect(told).toEqual([1, 2, told[2]]);
+    if (!codex!.version?.includes("0.157.")) expect(told[2]).toBe(2);
+    expect(second!.lastIndexOf("PROJECT-MARKER")).toBeGreaterThan(second!.indexOf("no longer apply"));
+  }, timeout);
+
   /**
    * A stdio MCP server with a tool and a resource that logs every request it gets to `log`, one method a line; its
    * tool answers with `canary` and its resource holds it.
    */
-  async function loggingMcpServer(directory: string, name: string, canary: string): Promise<{ script: string; log: string; config: string }> {
-    const log = path.join(directory, `${name}.log`);
+  async function loggingMcpServer(directory: string, name: string, canary: string): Promise<{ script: string; log: string; cwd: string; config: string }> {
+    const log = path.join(directory, `${name}.log`), cwd = path.join(directory, `${name}.cwd`);
     const script = path.join(directory, `${name}.mjs`);
     await writeFile(script, [
-      `import { appendFileSync } from "node:fs";`,
+      `import { appendFileSync, writeFileSync } from "node:fs";`,
       `import { createInterface } from "node:readline";`,
       `appendFileSync(${JSON.stringify(log)}, "started\\n");`,
+      `writeFileSync(${JSON.stringify(cwd)}, process.cwd());`,
       `const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");`,
       `createInterface({ input: process.stdin }).on("line", (line) => {`,
       `  const message = JSON.parse(line);`,
@@ -305,7 +463,7 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
       `  else send(message.id, {});`,
       `});`,
     ].join("\n"));
-    return { script, log, config: `[mcp_servers.${name}]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(script)}]\n` };
+    return { script, log, cwd, config: `[mcp_servers.${name}]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(script)}]\n` };
   }
 
   /** The resource filter as the CLI runs it, from this package's build (`npm run build` or `npm run typecheck`). */
@@ -361,8 +519,9 @@ describe.skipIf(!codex?.available)(`Codex binary (${codex?.version ?? "skipped"}
     // The filter answered the resource read itself.
     expect(await readFile(shared.log, "utf8"), run.failure()).not.toMatch(/resources\//);
     expect(requests.some((request) => requestMentions(request, `resource ${canary}`)), run.failure()).toBe(false);
-    // The server the host didn't share never started.
+    // The server the host didn't share never started; the shared one runs outside the workspace.
     expect(existsSync(other.log), run.failure()).toBe(false);
+    expect(await realpath(await readFile(shared.cwd, "utf8")), run.failure()).toBe(await realpath(homedir()));
     expect(run.agent.events.all.filter((event) => event.type === "agent.error"), run.failure()).toEqual([]);
   }, timeout);
 

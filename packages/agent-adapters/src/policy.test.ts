@@ -788,6 +788,37 @@ describe("codexRoomProfile", () => {
     expect(profile.flags.join("\n")).not.toMatch(/"[^"]*\[[^"]*" = "read"/);
   });
 
+  it("scopes no glob to a workspace whose own path has braces, which Codex would read as part of the glob", async () => {
+    const paths = await fixture();
+    const workspace = path.join(paths.base, "{app}");
+    await mkdir(path.join(workspace, ".git"), { recursive: true });
+    const policy = await policyFor({ ...paths, workspace: await realpath(workspace) }, { platform: hostPlatform });
+    const profile = await codexRoomProfile({ policy, sensitiveFiles: [path.join(policy.workspace, "sub", ".env")] });
+    const filesystem = profile.threadConfig[`permissions.multicode-room.filesystem`] as Record<string, unknown>;
+    expect(filesystem).toMatchObject({
+      [path.join(policy.workspace, "sub", ".env")]: "none",
+      [path.join(policy.workspace, ".git")]: "read",
+      [`${path.join(paths.base, "?app?")}/**/.env`]: "none",
+      ":project_roots": {},
+    });
+    expect(profile.scopedGlobs).toEqual({ nested: false, credentials: false });
+  });
+
+  it.each(["linux", "darwin"] as const)("hides a folder with a credential-like name whole, but not a virtual environment (%s)", async (platform) => {
+    const paths = await fixture();
+    const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+    for (const folder of [at("app", ".env"), at("certs.key"), at("tools", ".env")]) await mkdir(folder, { recursive: true });
+    await writeFile(at("app", ".env", "production"), "SECRET=1\n");
+    await writeFile(at("tools", ".env", "pyvenv.cfg"), "home = /usr/bin\n");
+    // Its settings are in there too, which being hidden keeps commands from changing.
+    await symlink(at("app", ".env", "claude"), at(".claude"), "dir");
+    const scan = await scanWorkspaceSensitivePaths(paths.workspace);
+    const { filesystem } = await codexRoomProfile({ policy: await policyFor(paths, { platform }), sensitiveFiles: scan.sensitiveFiles });
+    expect(filesystem).toContainEqual([at("app", ".env"), "none"]);
+    expect(filesystem).toContainEqual([at("certs.key"), "none"]);
+    expect(filesystem.map(([target]) => target)).not.toContain(at("tools", ".env"));
+  });
+
   it("makes the workspace read-only rather than leave out a protected name it can't express", async () => {
     const paths = await fixture();
     const policy = await policyFor(paths, { platform: "linux" });
@@ -908,7 +939,11 @@ describe("codexRoomProfile", () => {
       expect(others).toEqual([]);
       expect(warning).toMatch(/^Codex's sandbox can't hide what some credential-like links in the workspace lead to, so its commands may read it: /);
       expect(warning?.split("Check: ")[1]?.split(", ")).toEqual([".env.all", ".env.later", ".env.loop", "gone.pem"]);
-      expect((await read("darwin")).warnings).toEqual([]);
+      // Codex follows an entry's link there, so it hides what comes to be where one leads.
+      const elsewhere = await read("darwin");
+      expect(elsewhere.warnings).toEqual([expect.stringMatching(/Check: \.env\.all$/)]);
+      expect(elsewhere.filesystem).toContainEqual([at(".env.later"), "none"]);
+      expect(elsewhere.filesystem).toContainEqual([at("gone.pem"), "none"]);
 
       // Something is there now that commands could read, or that the sandbox has as something else.
       expect(await profile.moved()).toEqual([]);
@@ -966,9 +1001,13 @@ describe("codexRoomProfile", () => {
 
     it("names the link and what it leads to elsewhere, where nothing moves", async () => {
       const { entries, profile, at } = await linkedProfile("darwin");
-      // Codex would follow the one that leads back to the workspace, and make all of it read-only.
-      const back = "workspace/up/.vscode";
-      for (const link of links) expect(entries.get(link), link).toBe(link === back ? undefined : "read");
+      // Codex would follow the one that leads back to the workspace, and make all of it read-only. The other is in a hidden folder.
+      const without = ["workspace/up/.vscode", "workspace/pkg/.vscode"];
+      for (const link of links) expect(entries.get(link), link).toBe(without.includes(link) ? undefined : "read");
+      // The glob for `.env` hides the link by its name, not what it leads to.
+      expect(entries.get("workspace/pkg/.env")).toBe("none");
+      expect(entries.get("shared/env")).toBe("none");
+      expect(entries.get("workspace/pkg")).toBe("none");
       expect(entries.has("workspace")).toBe(false);
       expect(entries.get("workspace/AGENTS.md")).toBe("read");
       expect(entries.get("shared/mcp.json")).toBe("read");

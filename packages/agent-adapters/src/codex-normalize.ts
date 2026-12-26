@@ -317,12 +317,29 @@ function completeFileSteps(state: CodexNormalizationState, base: { threadId: str
  */
 const quotedInDiffs = /["\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
-/** Why the room can't count on seeing all a patch would do, or undefined: its approval is then marked as cut, which takes a second step to allow. */
-function patchNotShown(changes: readonly CodexFileChange[] | undefined): string | undefined {
+/** Why the room can't count on seeing all a patch would do, or undefined. */
+function patchNotShown(changes: readonly CodexFileChange[] | undefined, cwd: string | undefined): string | undefined {
   if (!changes?.length) return "Codex didn't say which files it would change, so this can't show what allowing it does.";
   if (changes.some((change) => change.diff === undefined)) return "Codex didn't send what it would change in some of these files, so this can't show all of it.";
-  if (changes.some((change) => quotedInDiffs.test(change.path) || quotedInDiffs.test(change.movePath ?? ""))) return "A file name here has a quotation mark or a control character, so the content of that file may not be shown, or shown under another name.";
+  const names = changes.flatMap((change) => change.movePath ? [change.path, change.movePath] : [change.path]);
+  if (names.some((name) => quotedInDiffs.test(name))) return "A file name here has a quotation mark or a control character, so the content of that file may not be shown, or shown under another name.";
+  // The second name in a `diff --git` line starts at " b/".
+  if (names.some((name) => / b[\\/]/.test(shownPath(name, cwd)))) return "The path of a file here has \" b/\" in it, so the content of that file may be shown under another name.";
   return undefined;
+}
+
+/** Codex's own words for input to a running command: `write_stdin --session-id 12 'the input'`. */
+const stdinCommand = /^write_stdin --session-id \S+ \S/;
+
+/** Why an approval doesn't show all that allowing it does, or undefined: it is then marked as cut, which takes a second step to allow. */
+export function approvalNotShown(method: string, params: JsonObject, changes: readonly CodexFileChange[] | undefined, cwd: string | undefined): string | undefined {
+  switch (method) {
+    case "item/fileChange/requestApproval" satisfies ServerRequest["method"]: return patchNotShown(changes, cwd);
+    case "item/commandExecution/requestApproval" satisfies ServerRequest["method"]:
+      return params.kind === "writeStdin" && !stdinCommand.test(string(params.command) ?? "") ? "Codex didn't say what input it would send, so this can't show it." : undefined;
+    case "item/permissions/requestApproval" satisfies ServerRequest["method"]: return undefined;
+    default: return "This version of MultiCode doesn't know this kind of request.";
+  }
 }
 
 /** What a file-change approval adds to Codex's params, which name no file, so the room sees what it approves. */
@@ -369,12 +386,13 @@ export function codexApprovalRequest(method: string, params: JsonObject, fileCha
     const title = params.kind === "writeStdin" ? `Send input to a running command${network ? `, letting it reach ${string(network.host) ?? "the network"}` : ""}` : network ? `Allow Codex to reach ${string(network.host) ?? "the network"}?` : "Allow Codex to run a command?";
     // Access the command asks for beyond the sandbox, which allowing it grants for that run.
     const permissions = permissionLines(object(params.additionalPermissions));
-    return { kind: network ? "network" : "command", title, ...(command ? { command } : {}), ...(at ? { cwd: at } : {}), ...(reason ? { reason } : {}), ...(permissions.length ? { permissions } : {}) };
+    const why = [reason, approvalNotShown(method, params, undefined, cwd)].filter(Boolean).join("\n");
+    return { kind: network ? "network" : "command", title, ...(command ? { command } : {}), ...(at ? { cwd: at } : {}), ...(why ? { reason: why } : {}), ...(permissions.length ? { permissions } : {}) };
   }
   if (method === "item/fileChange/requestApproval" satisfies ServerRequest["method"]) {
     const changes = fileChanges.get(string(params.itemId) ?? "");
     const grantRoot = string(params.grantRoot);
-    const why = [reason, grantRoot ? `Also asks to allow writes under ${grantRoot}` : undefined, patchNotShown(changes)].filter(Boolean).join("\n");
+    const why = [reason, grantRoot ? `Also asks to allow writes under ${grantRoot}` : undefined, approvalNotShown(method, params, changes, cwd)].filter(Boolean).join("\n");
     return {
       kind: "file-change", title: changes?.length ? "Allow Codex to change files?" : "Codex wants to change files",
       files: (changes ?? []).map((change) => ({ path: shownPath(change.path, cwd), change: "patch", operation: change.kind, diff: change.diff ?? "", ...(change.movePath ? { movePath: shownPath(change.movePath, cwd) } : {}) })),
@@ -669,8 +687,7 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
   if (request && message.id !== undefined && params && serverRequestRouteFor(request) === "approval") {
     // Codex names no file in a file-change approval; the files come from the item it belongs to.
     // The raw params stay for older parsers. An unknown item adds nothing.
-    const patch = request === "item/fileChange/requestApproval" satisfies ServerRequest["method"];
-    const changes = patch ? state.fileChanges.get(string(params.itemId) ?? "") : undefined;
+    const changes = request === "item/fileChange/requestApproval" satisfies ServerRequest["method"] ? state.fileChanges.get(string(params.itemId) ?? "") : undefined;
     const typed = codexApprovalRequest(request, params, state.fileChanges, state.cwd);
     return [{
       type: "approval.requested",
@@ -678,7 +695,7 @@ function normalizeCodexEvent(message: JsonRpcMessage, state: CodexNormalizationS
       approvalKind: request,
       details: changes?.length ? { ...params, ...fileChangeApprovalDetails(changes, state.cwd) } : params,
       ...(typed ? { request: typed } : {}),
-      ...(patch && patchNotShown(changes) ? { truncated: true as const } : {}),
+      ...(approvalNotShown(request, params, changes, state.cwd) ? { truncated: true as const } : {}),
     }];
   }
 

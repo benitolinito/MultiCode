@@ -5,6 +5,7 @@ import { followedTarget } from "./codex-permissions.js";
 import { credentialLinksLeftWarning, profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
 import type { JsonObject } from "./json.js";
 import { type AgentPolicy, codexProtectedPaths, nestedGlobbedNames, presentProtectedPaths } from "./policy.js";
+import { compareVersions } from "./versions.js";
 
 /** The id of the Codex permission profile MultiCode defines for a room. */
 export const codexRoomProfileId = "multicode-room";
@@ -228,6 +229,23 @@ export interface CodexRoomProfile {
    * led to nothing, or to something else, then.
    */
   moved: () => Promise<string[]>;
+  /** Whether commands can write above a path the profile names, but for the workspace and temporary folders themselves: whether `renamed` watches any folder. */
+  holdsFolders: boolean;
+  /**
+   * The paths the profile names, of those it had at launch, that are under a folder no longer the one it was: renamed,
+   * or replaced. For a Codex that lets a command do that (letsRenameHolders), after which the path is protected in name only.
+   */
+  renamed: () => Promise<string[]>;
+}
+
+/**
+ * Whether this Codex lets a command rename a folder that holds a path its profile makes read-only or hides, and so reach
+ * the path by another name: its bubblewrap sandbox did before 0.178, which mounts those folders in place. Its Seatbelt
+ * policy on macOS refuses it (from 0.157 at least). `userAgent` is initialize's, such as `multicode/0.180.0 (…)`.
+ */
+export function letsRenameHolders(platform: string, userAgent: string | undefined): boolean {
+  const version = /^[^/]*\/(\d+\.\d+\.\d+\S*)/.exec(userAgent ?? "")?.[1];
+  return platform === "linux" && version !== undefined && compareVersions(version, "0.178.0") < 0;
 }
 
 /**
@@ -248,6 +266,12 @@ const globCharacters = /[*?[\]]/;
 
 /** A glob that matches `target`: each character with a meaning in a glob as `?`, any one character. */
 const globSpelling = (target: string, platform: string) => target.replace(platform === "win32" ? /[*?[\]{}]/g : /[*?[\]{}\\]/g, "?");
+
+/**
+ * Whether no glob can be scoped to `workspace` as a project root, since Codex joins the two as they are: braces and a
+ * backslash (other than Windows' separator) have a meaning in a glob too, though they don't make a path one (globCharacters).
+ */
+const scopesNoGlob = (workspace: string) => path.sep === "\\" ? /[*?[\]{}]/.test(workspace) : /[*?[\]{}\\]/.test(workspace);
 
 /** At most how many folders the profile makes project roots of their own to name what is in them (codexTable): each repeats every name. */
 const maxNamedRoots = 8;
@@ -313,8 +337,9 @@ function codexTable(entries: Iterable<readonly [string, CodexFilesystemAccess]>,
     }
     // Any other is outside the workspace, where commands can't write anyway.
   }
-  // Codex denies a project root with such a character whole once a glob is scoped to it.
-  const absolute = roots.size > 0 || globCharacters.test(workspace);
+  // With one of globCharacters Codex denies the project root whole once a glob is scoped to it; with a brace or a
+  // backslash the glob matches nothing there.
+  const absolute = roots.size > 0 || scopesNoGlob(workspace);
   for (const glob of globs) {
     if (absolute) table[`${globSpelling(workspace, platform)}/${glob}`] = "none";
     else scoped[glob] = "none";
@@ -378,6 +403,9 @@ async function leads(target: string, writable: readonly string[], policy: AgentP
 /** What is at a path: undefined when nothing is, or that can't be told. */
 type Kind = "file" | "folder" | "other" | undefined;
 const kindOf = (file: string): Promise<Kind> => stat(file).then((entry) => entry.isFile() ? "file" : entry.isDirectory() ? "folder" : "other", () => undefined);
+
+/** What a folder is whatever it is named: undefined when nothing is there. */
+const identityOf = (folder: string): Promise<string | undefined> => lstat(folder, { bigint: true }).then((entry) => `${entry.dev}:${entry.ino}`, () => undefined);
 
 /** Linux's own folders: commands don't run without them, and they hold no credentials of the host's. */
 const systemFolders = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/nix", "/dev", "/proc", "/sys"];
@@ -481,18 +509,30 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   }
   const found = new Map(fixed);
   const relative = (files: readonly string[]) => files.map((file) => path.relative(workspace, file));
-  // A glob hides only the regular files it matches there, so a link's target is listed, whatever the link is named.
   /** What each credential-like link led to, for `moved`: a file or folder that is there only later isn't hidden. */
   const linkedKinds = new Map<string, Kind>();
   const hiddenFolders = new Set<string>();
+  /** Paths to list whatever their names: a glob hides neither what is in a folder nor what a link leads to. */
+  const exact = new Set<string>();
   const leftLinks: string[] = [];
   const sensitiveFiles = [...new Set((await Promise.all((input.sensitiveFiles ?? []).map(async (file) => {
     const target = path.resolve(workspace, file);
-    const { linked, real } = policy.platform === "linux" ? await lead(target) : { linked: false, real: undefined };
-    if (!linked) return [target];
+    const { linked, real } = await lead(target);
+    if (!linked) {
+      // A virtual environment is often named `.env` too, and commands need it.
+      if (await kindOf(target) !== "folder" || await kindOf(path.join(target, "pyvenv.cfg")) === "file") return [target];
+      hiddenFolders.add(target);
+      exact.add(target);
+      return [target];
+    }
     const kind = real === undefined ? undefined : await kindOf(real);
     linkedKinds.set(target, kind);
     if (real === "/dev/null") return [];
+    // Elsewhere Codex follows an entry's link itself, so one that leads to nothing yet is hidden once it does.
+    if (policy.platform !== "linux" && kind === undefined) {
+      exact.add(target);
+      return [target];
+    }
     // Anyone in the room can make a link, which must not keep commands from running.
     const needed = (folder: string) => [...writable, "/etc"].some((held) => policy.isWithin(folder, held)) || systemFolders.some((system) => policy.isWithin(system, folder) || policy.isWithin(folder, system));
     if (real === undefined || (kind !== "file" && kind !== "folder") || needed(real)) {
@@ -500,10 +540,13 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
       return [];
     }
     if (kind === "folder") hiddenFolders.add(real);
-    return [real];
+    exact.add(real);
+    if (policy.platform === "linux") return [real];
+    exact.add(target);
+    return [real, target];
   }))).flat())];
   if (leftLinks.length) warnings.push(credentialLinksLeftWarning(relative(leftLinks.sort())));
-  const sensitive = await sensitiveEntries(sensitiveFiles, hiddenFolders, policy, limits);
+  const sensitive = await sensitiveEntries(sensitiveFiles, exact, policy, limits);
   warnings.push(...sensitive.warnings);
   for (const file of sensitive.listed) add(file, "none", found);
 
@@ -541,6 +584,14 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     "-c", `permissions.${id}.filesystem=${tomlValue(table)}`,
   ];
   const denies = [...fixed].filter(([, access]) => access === "none");
+  /** The folders commands could rename that hold a path of the profile, with what each was at launch and a path in it. */
+  const holders = new Map<string, { was: string | undefined; held: string }>();
+  for (const [target] of filesystem) {
+    if (!writable.some((folder) => target !== folder && policy.isWithin(folder, target))) continue;
+    for (let folder = path.dirname(target); !holders.has(folder) && writable.some((held) => held !== folder && policy.isWithin(held, folder)); folder = path.dirname(folder)) {
+      holders.set(folder, { was: await identityOf(folder), held: target });
+    }
+  }
   return {
     id,
     extends: reads ? parent : ":read-only",
@@ -553,7 +604,7 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
     threadConfig: threadConfig(reads ? parent : ":read-only", whole),
     readOnlyThreadConfig: threadConfig(":read-only", codexTable(denies, [], policy)),
     warnings,
-    scopedGlobs: { nested: !globCharacters.test(workspace), credentials: !globCharacters.test(workspace) && sensitive.globs.length > 0 },
+    scopedGlobs: { nested: !scopesNoGlob(workspace), credentials: !scopesNoGlob(workspace) && sensitive.globs.length > 0 },
     moved: async () => (await Promise.all([...led].map(async ([target, before]) => {
       const now = await leads(target, writable, policy);
       if (now.linked !== before.linked || (now.linked && now.real !== before.real)) return [target];
@@ -561,16 +612,18 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
       const kind = now.real !== undefined && linkedKinds.has(target) ? await kindOf(now.real) : undefined;
       return kind !== undefined && kind !== linkedKinds.get(target) ? [target] : [];
     }))).flat(),
+    holdsFolders: holders.size > 0,
+    renamed: async () => [...new Set((await Promise.all([...holders].map(async ([folder, { was, held }]) => was !== undefined && await identityOf(folder) !== was ? [held] : []))).flat())],
   };
 }
 
-/** The credential-like files (and the `folders` among them) the profile lists one by one and the globs that hide the rest, within the budget. */
-async function sensitiveEntries(files: readonly string[], folders: ReadonlySet<string>, policy: AgentPolicy, limits: { credentials: number; bytes: number }): Promise<{ listed: string[]; globs: string[]; warnings: string[] }> {
+/** The credential-like files the profile lists one by one (those in `exact` whatever they are named) and the globs that hide the rest, within the budget. */
+async function sensitiveEntries(files: readonly string[], exact: ReadonlySet<string>, policy: AgentPolicy, limits: { credentials: number; bytes: number }): Promise<{ listed: string[]; globs: string[]; warnings: string[] }> {
   // Half the bytes, so that they never crowd out the protected names.
   const bytes = limits.bytes / 2;
   // Where a glob has to name the workspace's own characters as `?`, an older Codex (0.157) on Linux finds nothing with it.
-  const byPath = (file: string) => folders.has(file) || !policy.isWithin(policy.workspace, file);
-  const unusual = globCharacters.test(policy.workspace) ? [...files] : files.filter((file) => byPath(file) || !coveredBySensitiveGlob(path.basename(file)));
+  const byPath = (file: string) => exact.has(file) || !policy.isWithin(policy.workspace, file);
+  const unusual = scopesNoGlob(policy.workspace) ? [...files] : files.filter((file) => byPath(file) || !coveredBySensitiveGlob(path.basename(file)));
   if (policy.platform !== "linux" || files.length <= limits.credentials) {
     if (listBytes(unusual) <= bytes) return { listed: unusual, globs: [...codexSensitiveGlobs], warnings: [] };
     const listed = unusual.filter((file) => byPath(file) || !coveredByWideGlob(path.basename(file)));
