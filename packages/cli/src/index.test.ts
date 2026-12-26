@@ -82,7 +82,8 @@ describe("programs in the project", () => {
     for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
     env.PATH = [bin, own].join(path.delimiter);
     const { stdout } = await execFileAsync(process.execPath, [cli, "doctor"], { cwd: root, env }).catch((error: unknown) => error as { stdout: string });
-    expect(stdout).toMatch(/✓ Git git version/);
+    // Older versions of git get a remark.
+    expect(stdout).toMatch(/[✓!] Git git version/);
     expect(stdout).toContain(`The one in this project (${path.join(bin, windows ? "codex.cmd" : "codex")}) isn't used`);
     await expect(execFileAsync(process.execPath, [cli, "host"], { cwd: root, env })).rejects.toMatchObject({ stderr: expect.stringMatching(/Neither Codex nor Claude Code is installed\. The one in this project/) });
     await expect(execFileAsync(process.execPath, [cli, "host", "--agent", "claude"], { cwd: root, env })).rejects.toMatchObject({ stderr: expect.stringMatching(/Could not run claude \(ENOENT\)\. The one in this project .* Install it or pass --agent-executable\./) });

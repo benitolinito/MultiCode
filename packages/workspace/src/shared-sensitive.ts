@@ -4,7 +4,7 @@ import { lstat, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { isSensitiveWorkspacePath, type EgressConsent } from "@multicode/protocol";
-import { committedAttributesArgs, gitDiffArgs, gitRaw, inRealFolders, listingBuffer, onDisk } from "./git.js";
+import { committedAttributesArgs, gitDiffArgs, gitRaw, inRealFolders, listingBuffer, onDisk, rawName } from "./git.js";
 
 /** A larger file is no credential file worth sharing changes to, and is read whole here. */
 const maxSharedBytes = 16 * 1024 * 1024;
@@ -19,8 +19,6 @@ interface SharedFile {
   /** The content everyone in the room already has. */
   shared?: string;
 }
-
-const rawName = (file: string) => Buffer.from(file).toString("latin1");
 
 /**
  * The host's consent to share the sensitive files tracked at the room's base commit, tied to the files and not only to

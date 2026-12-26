@@ -3,7 +3,7 @@ import { lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { diffHunks } from "@multicode/protocol";
-import { addWorkingTree, committedAttributesArgs, git, gitDiffArgs, gitlinkMode, gitRaw, gitWithEnv, inspectRepository, listingBuffer, onDisk, utf8Name } from "./git.js";
+import { addWorkingTree, committedAttributesArgs, git, gitDiffArgs, gitlinkMode, gitRaw, gitWithEnv, inspectRepository, listingBuffer, onDisk, rawName, utf8Name } from "./git.js";
 
 /** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
 export function assertRepositoryPath(file: string): string {
@@ -18,9 +18,6 @@ export function assertRepositoryPath(file: string): string {
 function splitNul(value: string): string[] {
   return value.split("\0").filter(Boolean);
 }
-
-/** A name as git stores it, one character per byte: the reverse of `utf8Name`. */
-const rawName = (name: string): string => Buffer.from(name).toString("latin1");
 
 /**
  * Files that differ between two trees (or commits), as repository-relative paths. Here and in the next two functions

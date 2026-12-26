@@ -299,6 +299,9 @@ export const gitlinkMode = "160000";
 /** A path read from git as `latin1`, one character per byte, as text: for judging, showing and the file system. */
 export const utf8Name = (raw: string): string => Buffer.from(raw, "latin1").toString("utf8");
 
+/** A name as git stores it, one character per byte: the reverse of `utf8Name`. */
+export const rawName = (name: string): string => Buffer.from(name).toString("latin1");
+
 /** Room for a listing of every path in a large repository. */
 export const listingBuffer = 256 * 1024 * 1024;
 
@@ -387,7 +390,7 @@ const inRoot = (root: string, file: string): Buffer => Buffer.concat([Buffer.fro
 /** The same for the file system: as text when the name is UTF-8 (Windows takes long paths only that way), else its bytes. */
 export function onDisk(root: string, file: string): string | Buffer {
   const name = utf8Name(file);
-  return Buffer.from(name).toString("latin1") === file ? path.join(root, name) : inRoot(root, file);
+  return rawName(name) === file ? path.join(root, name) : inRoot(root, file);
 }
 
 /** Whether every folder on the way to `file` is a folder, not a link to one. */
