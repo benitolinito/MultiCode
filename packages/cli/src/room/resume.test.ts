@@ -298,6 +298,20 @@ describe("launchOptions", () => {
     expect(launchOptions(flags, "codex")).toEqual({ ...flags, agent: "codex" });
   });
 
+  it("starts a new conversation for a room saved without one, never the checkout's last", async () => {
+    const { room } = await pausedLocalRoom();
+    for (const provider of ["codex", "claude"] as const) {
+      const options = launchOptions({ ...flags, resume: true, resumeClaude: true }, provider, { ...room, agent: { provider } });
+      for (const field of ["resume", "resumeClaude", "resumeConversation", "resumeSessionId"]) expect(options).not.toHaveProperty(field);
+    }
+    // Its own conversation is resumed by its id alone.
+    const own = launchOptions({ ...flags, resume: true, resumeConversation: "thread-1" }, "codex", { ...room, agent: { provider: "codex", threadId: "thread-1" } });
+    expect(own.resumeSessionId).toBe("thread-1");
+    expect(own).not.toHaveProperty("resumeConversation");
+    // With no paused room, --resume still finds the checkout's last conversation.
+    expect(launchOptions({ ...flags, resume: true }, "codex")).toHaveProperty("resume", true);
+  });
+
   it("resumes the saved mode, and announces Codex's default to a room saved before Codex had modes", async () => {
     const { room } = await pausedLocalRoom();
     const codex = (agent: Record<string, unknown>) => ({ ...room, agent: { provider: "codex" as const, threadId: "thread-1", ...agent } });
