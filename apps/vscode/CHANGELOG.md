@@ -4,7 +4,59 @@ All notable changes to the MultiCode VS Code extension are documented here.
 
 ## Unreleased
 
+- Security: update if you host rooms with people you don't fully trust, or take rooms over from others. This release closes more ways around the room's approvals and file protections; the points below are the ones you may notice.
+- **If you host with `npx`, install MultiCode instead:** `npm install -g @benitolinito/multicode`, then `multicode host`. In a repository, `npx` would run a copy of MultiCode that the project itself contains.
+- **If you run your own relay, update it.** It now limits how many messages a host may send, how many connections one network may leave open without joining a room, and how much memory small messages may take. A relay with a room limit keeps its last quarter for networks that have no room yet.
 - MultiCode is now built against Claude Code 2.1.353 and tested through 2.1.358.
+
+**Rooms and people**
+
+- Roles are given by participant ID, not by name: `/grant <id> reviewer`, with the IDs from `/participants` (the first eight characters are enough). A name still works to take a role away when only one person uses it.
+- You can change the roles of someone who has left. `/participants` in the plain terminal and `multicode participants` also list the people who would come back able to prompt or review.
+- After you stop someone from prompting, people who were away at that moment also come back as viewers, unless you had set their roles. The stopped person's waiting prompts are removed, and replacing the reviewer invite takes back the prompter role it gave since.
+- A lowered prompt limit also counts for prompts already in the queue. The room says who removed or steered a prompt that someone else queued.
+- A full room (now 31 people besides the host) keeps working for the people it knows: someone who comes back gets the place of the person it knows least, and the host's own window always gets in.
+- **Stop** also works in the moment before the agent has the prompt. Between turns, `/stop` ends what Claude runs in the background, and so does reaching the spending cap.
+- `/usage`, `multicode usage` and **Show Room Usage** list each person on their own line instead of adding up everyone who used one name.
+- `multicode approve` refuses to allow a request that can't plainly be seen, unless you add `--partial`. In the terminal UI, whatever part of a request doesn't fit the screen counts as not seen, and `v` prints all of it.
+- "Allow for this session" is offered for fewer commands, and ends as soon as the person who gave it stops being a reviewer.
+
+**Agents**
+
+- MultiCode and the agent no longer run programs such as `git`, `codex` or `claude` by name from the project itself, for example from `node_modules/.bin` or an active virtual environment. The host is told which folders are left out. The agent can still run a program there by its path.
+- Agents also ask before they read `.yarnrc.yml`, `*.env` files such as `prod.env`, `.dev.vars`, Terraform variables and state, a project's own cloud, Docker, Kubernetes and Cargo credentials, and files that git's config includes. Changes to these files (except included git configs) stay on your machine.
+- Agents also ask before they change files that define git hooks or CI, Yarn's settings, `*.code-workspace` files, scripts that your git config runs, and the place a protected name such as `.vscode` links to.
+- Agents can't read Claude Code's or Codex's own settings files in your home folder, which can hold keys.
+- Claude rooms: a subagent's file edits ask the room even when the project gives that subagent a more permissive mode.
+- Claude rooms with `--claude-sandbox`: sandboxed commands no longer see variables that hold secrets, such as `GITHUB_TOKEN`.
+- Codex rooms no longer load the project's `.codex` folder (MCP servers, hooks, command rules). MultiCode passes on the repository's `AGENTS.md` itself.
+- Codex rooms: shared MCP servers start in your home folder instead of the workspace. One that has to run elsewhere needs a `cwd` in your `config.toml`.
+- Codex rooms: folders with a credential-like name are hidden from commands, input to a running command that can't be shown takes a second step to allow, and an approval of network access says that commands can then use your SSH agent's keys.
+- Codex rooms on Linux with Codex older than 0.178: a command can rename a folder above a protected path. MultiCode warns about it and stops Codex when it happens. Update Codex to prevent it.
+- Claude's cost no longer counts the earlier conversation again after a resume, and counts correctly after a rewind.
+
+**Sharing files and handing a room over**
+
+- Agreeing to share a tracked `.env` or key file covers that file and changes to it, not another file that a moved folder brings to the same name, nor changes made while the room was paused. MultiCode tells you when it holds one back; `multicode host --resume --include-sensitive` shares it as it is.
+- A room is taken over only when it carries the invite you joined with and, where that invite names its host, the old host's signature. An offer that nothing vouches for says so. An offer shows the limits before its longer lists.
+- Taking a room over never makes a file git ignores on your machine part of the room, never replaces a submodule that has files in it, and leaves alone programs that npm would run. Git LFS files arrive as pointers; run `git lfs pull` to fetch them.
+- During a handoff, the queue and roles can't change once the room is on its way. A room that arrives with only a summary always starts a new conversation.
+- Undoing a turn works for any number of files, and for file names that aren't UTF-8.
+- On Windows, links in a shared workspace's local copy are plain files.
+
+**VS Code**
+
+- A room you resume starts in the approval mode it was left in, not the mode in your settings.
+- When you trust a shared workspace, MultiCode also warns when a checkpoint changes settings behind a link or in a folder that git treats as a repository, when a later checkpoint put the change back, and when only part of a checkpoint could be written. The files that can start something by themselves come first.
+- Allowing a request takes a second click when part of it is still below the edge of its box. Paths and lines in an approval wrap instead of being cut off.
+- You can accept (stage) a file from the changes card only while no turn is running. The card also shows when a file becomes executable or a link.
+- The chat shows every prompt and approval, also when its ID was used before, such as after the agent restarted. One message that can't be drawn no longer hides the rest.
+- The MultiCode output channel no longer contains the room's invite.
+
+**Terminal and transcripts**
+
+- The terminal UI drops escape sequences from text you paste, and no longer grows without limit in a long room: `/find` searches the latest few thousand entries.
+- A saved transcript also leaves out secrets inside nested quotes and Windows home and project folders however they are written. With `--anonymize` it hides every name a person used, and people who left. Its links work only for the web and mail addresses.
 
 ## 0.8.1
 

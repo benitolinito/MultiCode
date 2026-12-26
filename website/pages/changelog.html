@@ -1,6 +1,10 @@
 <h1>Changelog</h1>
 <p>What changed in MultiCode for VS Code and the terminal.</p>
 <p>For downloads and release dates, visit <a href="https://github.com/benitolinito/MultiCode/releases">GitHub Releases</a>.</p>
+<h2>0.8.2</h2>
+<p><strong>Security:</strong> update if you host rooms with people you don’t fully trust, or take rooms over from others. MultiCode no longer runs programs it finds in the project itself, more kinds of credential, hook and CI files are protected, and Codex rooms no longer load the project’s <code>.codex</code> folder.</p>
+<p>If you host with <code>npx</code>, install MultiCode instead: <code>npm install -g @benitolinito/multicode</code>, then <code>multicode host</code>. In a repository, <code>npx</code> would run a copy that the project itself contains.</p>
+<p>Roles are given by participant ID, also to people who have left the room. A room you resume in VS Code keeps its approval mode, and usage lists each person on their own line. If you run your own relay, update it.</p>
 <h2>0.8.1</h2>
 <p><strong>Security:</strong> update if you host Claude rooms on Windows. A search with an unusual file filter could read credential files, such as <code>.env</code>, without asking the room. It no longer can.</p>
 <h2>0.8.0</h2>
