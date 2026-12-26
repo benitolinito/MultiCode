@@ -262,6 +262,17 @@ describe("noticeWorkspaceExecutables", () => {
     expect(String(showWarningMessage.mock.calls[0]?.[0])).toContain("(multicode.claudeExecutable)");
   });
 
+  it("reads a file made of newlines or unclosed comments and strings without delay", async () => {
+    for (const unit of ["\n", "/* ", "/*/", '\\"', "/", '"\n']) {
+      folderSettings(`{ "url": "https://x", "multicode.executable": "bash", // "multicode.codexExecutable": "x"\n${unit.repeat(1_000_000)}`);
+      showWarningMessage.mockClear();
+      const started = performance.now();
+      expect(await noticeWorkspaceExecutables(memento()), JSON.stringify(unit)).toBe(true);
+      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(String(showWarningMessage.mock.calls[0]?.[0])).toContain("(multicode.executable)");
+    }
+  });
+
   it("opens User settings when asked", async () => {
     folderSettings(`{ "multicode.claudeExecutable": "/tmp/claude" }`);
     showWarningMessage.mockResolvedValueOnce("Open User Settings");

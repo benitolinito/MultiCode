@@ -64,9 +64,12 @@ export async function noticeWorkspaceExecutables(state: vscode.Memento): Promise
   return true;
 }
 
+/** JSON with comments, without them. In one pass over the text, however it is made up: the folder's author chose it. */
+const withoutComments = (text: string): string => text.replace(/"(?:[^"\\\n]|\\.)*"?|\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/g, (part) => part.startsWith("/") ? "" : part);
+
 /**
  * The text of each folder's .vscode/settings.json and of the .code-workspace
- * file, without block or whole-line comments. VS Code drops machine-scoped
+ * file, without comments. VS Code drops machine-scoped
  * keys from workspace settings, so inspect() never reports a workspace value
  * for them and the files must be read directly.
  */
@@ -77,7 +80,7 @@ async function workspaceSettingsFiles(): Promise<string[]> {
   return Promise.all(files.map(async (uri) => {
     try {
       const text = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri));
-      return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      return withoutComments(text);
     } catch {
       return "";
     }
