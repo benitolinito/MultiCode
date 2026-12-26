@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import {
   createMirrorCommit,
   createWorkspaceCheckpoint,
   egressConsent,
+  egressTreeFilter,
   MirrorBundleEmptyError,
   type MirrorTreeFilter,
 } from "./index.js";
@@ -269,6 +270,22 @@ describe("checkpoint egress filter", () => {
     }
     const checkpoint = await createWorkspaceCheckpoint({ cwd: host, roomId: "egress-names", sequence: 1, baseCommit });
     expect(await treeFiles(host, checkpoint!.commit)).toEqual(["-dash.txt", "file.txt", ...(newlines ? ["new\nline/kept.txt"] : []), "sp ace/kept.txt"]);
+  });
+
+  it("leaves out sensitive files whose names are not UTF-8", async () => {
+    const { host, baseCommit } = await initHostRepository("multicode-egress-bytes-");
+    const git = (args: string[], input?: Buffer) => execFileSync("git", ["-C", host, ...args], input ? { input } : {}).toString("latin1").trim();
+    const blob = git(["hash-object", "-w", "--stdin"], Buffer.from("SECRET=1\n"));
+    // Made as git objects, since only Linux has file names like these.
+    const folder = git(["mktree", "-z"], Buffer.from(`100644 blob ${blob}\t.env\x00100644 blob ${blob}\tkept.txt\0`));
+    const base = git(["ls-tree", "-z", baseCommit]);
+    const tree = git(["mktree", "-z"], Buffer.from(`${base}40000 tree ${folder}\tcaf\u00e9\0`, "latin1"));
+
+    const withheld: string[] = [];
+    const filter = egressTreeFilter({ point: "checkpoint", consent: await egressConsent(host, baseCommit), reference: baseCommit, onWithheld: (paths) => withheld.push(...paths) });
+    const filtered = await filter(host, tree);
+    expect(git(["ls-tree", "-r", "-z", "--name-only", filtered]).split("\0").filter(Boolean).sort()).toEqual(["caf\u00e9/kept.txt", "file.txt"]);
+    expect(withheld).toEqual(["caf\ufffd/.env"]);
   });
 
   it("gives participants mirrors without the withheld files, and removes ones an older host shared", async () => {

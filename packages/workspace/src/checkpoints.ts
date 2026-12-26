@@ -5,7 +5,7 @@ import path from "node:path";
 import { createInflate, inflateSync } from "node:zlib";
 import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
 import { replaceFile, sanitizeSessionId } from "@multicode/session-core";
-import { addWorkingTree, committedAttributesArgs, git, gitRaw, gitStatusArgs, gitStream, gitWithEnv, inspectRepository } from "./git.js";
+import { addWorkingTree, committedAttributesArgs, git, gitRaw, gitStatusArgs, gitStream, gitWithEnv, inspectRepository, utf8Name } from "./git.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
 /** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
@@ -101,18 +101,22 @@ export function egressTreeFilter(options: {
   onWithheld?: (paths: string[]) => void;
 }): MirrorTreeFilter {
   return async (root, tree) => {
-    const changed = (await gitRaw(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", options.reference, tree])).split("\0").filter(Boolean);
-    const withheld = changed.filter((file) => !mayLeaveHost(options.point, file, options.consent));
+    // Paths as latin1, one character per byte: on Linux a name need not be UTF-8, and git has to be given the same bytes back.
+    const heldBack = async (candidate: string) => (await gitRaw(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", options.reference, candidate], { encoding: "latin1" }))
+      .split("\0").filter((file) => file && !mayLeaveHost(options.point, utf8Name(file), options.consent));
+    const withheld = await heldBack(tree);
     if (!withheld.length) return tree;
     const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-egress-"));
     try {
       const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
       const pathspecs = path.join(temporaryDirectory, "pathspecs");
-      await writeFile(pathspecs, `${withheld.join("\0")}\0`);
+      await writeFile(pathspecs, `${withheld.join("\0")}\0`, "latin1");
       await gitWithEnv(root, ["read-tree", tree], environment);
       await gitWithEnv(root, ["--literal-pathspecs", "reset", "-q", options.reference, `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"], environment);
       const filtered = await gitWithEnv(root, ["write-tree"], environment);
-      options.onWithheld?.(withheld);
+      // git says nothing about a path it doesn't find, so look: nothing leaves when one is still there.
+      if ((await heldBack(filtered)).length) throw new Error("Some files that may not leave this computer could not be left out, so nothing was shared");
+      options.onWithheld?.(withheld.map(utf8Name));
       return filtered;
     } finally {
       await rm(temporaryDirectory, { recursive: true, force: true });

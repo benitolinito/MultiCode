@@ -20,7 +20,7 @@ import { sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
 import { assertBundleWithinLimits, egressConsent, egressTreeFilter, mirrorCheckoutLimits, type MirrorCheckoutLimits } from "./checkpoints.js";
 import { repositoryControlFiles } from "./control-files.js";
 import { acquireDirectCheckoutLease, releaseDirectCheckoutLease } from "./direct-host.js";
-import { git, gitRaw, gitStream, gitWithEnv, gitlinkMode, inspectRepository, listForMessage } from "./git.js";
+import { git, gitRaw, gitStream, gitWithEnv, gitlinkMode, inspectRepository, listForMessage, utf8Name } from "./git.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace } from "./types.js";
 
 const handoffIdentity = {
@@ -128,7 +128,7 @@ async function changedPaths(root: string, from: string, to: string): Promise<Cha
   for (let index = 0; index + 1 < fields.length; index += 2) {
     const [, mode = "", , , status = ""] = (fields[index] as string).split(" ");
     const raw = fields[index + 1] as string;
-    changes.push({ raw, name: shownPath(raw), status, mode });
+    changes.push({ raw, name: utf8Name(raw), status, mode });
   }
   return changes;
 }
@@ -227,8 +227,6 @@ async function assertChangesWithinLimits(root: string, baseCommit: string, commi
   if (bytes > limits.maxBytes) throw tooLarge(`${Math.floor(limits.maxBytes / 1024 / 1024)} MiB`);
 }
 
-/** A path as git stores it (see `ChangedPath.raw`), for judging, showing and the file system. */
-const shownPath = (raw: string) => Buffer.from(raw, "latin1").toString("utf8");
 const sameName = (left: string, right: string) => foldPolicyCase(left) === foldPolicyCase(right);
 
 /**
@@ -277,15 +275,15 @@ async function assertNothingInTheWay(root: string, changes: readonly ChangedPath
     const parent = await folderState(path.posix.dirname(folder));
     let state = parent;
     if (parent === "folder") {
-      const target = path.join(root, shownPath(folder));
+      const target = path.join(root, utf8Name(folder));
       const found = await lstat(target).catch(() => undefined);
       if (!found) state = "missing";
       // An 8.3 name (GITHOO~1) is another folder's: writing there would change that one.
       else if (found.isDirectory()) state = !folder.includes("~") || sameName(path.basename(await realpath(target)), path.basename(target)) ? "folder" : "blocked";
       else state = gone.has(folder) ? "replaced" : "blocked";
-      if (state === "blocked") inTheWay.add(shownPath(folder));
+      if (state === "blocked") inTheWay.add(utf8Name(folder));
     }
-    if (state === "missing") missing.add(shownPath(folder));
+    if (state === "missing") missing.add(utf8Name(folder));
     folders.set(folder, state);
     return state;
   };

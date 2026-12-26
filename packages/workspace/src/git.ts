@@ -296,6 +296,9 @@ export async function gitWithEnv(cwd: string, args: string[], environment: NodeJ
 /** Index mode of a submodule's commit pointer (a gitlink). */
 export const gitlinkMode = "160000";
 
+/** A path read from git as `latin1`, one character per byte, as text: for judging, showing and the file system. */
+export const utf8Name = (raw: string): string => Buffer.from(raw, "latin1").toString("utf8");
+
 /**
  * `git add -A` for the whole working tree, or for one `file`, that never runs git inside a submodule: `add` has no flag
  * against it, and would run the submodule's own filters there (see `gitStatusArgs`). So submodules are left out of the
