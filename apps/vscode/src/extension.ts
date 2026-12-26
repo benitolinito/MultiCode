@@ -89,6 +89,7 @@ export class MultiCodeController implements vscode.Disposable {
   /** A room handoff offered to this window, received by `multicode receive-handoff` in the checkout the person picks. */
   private readonly incoming = new IncomingHandoff({
     send: (message) => this.collaboration.sendTransfer(message),
+    signed: () => this.collaboration.transferIdentity?.signed === true,
     spawn: (checkout, args) => {
       const command = this.cli.command();
       return spawn(command.executable, [...command.prefixArgs, ...args], { cwd: checkout, env: this.cli.environment(), stdio: "pipe" });
@@ -480,7 +481,7 @@ export class MultiCodeController implements vscode.Disposable {
     if (this.incoming.offer !== offer || this.incoming.receiving) { void notify.info(this.incoming.receiving ? "The room is already on its way to you." : gone.replace("choosing a folder", "confirming")); return; }
     const connection = this.collaboration.transferIdentity;
     if (!connection) { void notify.warn("This window isn't connected to the room, so the handoff wasn't accepted."); return; }
-    if (!this.incoming.accept(checkout, { code: connection.code, name: this.state.active?.name ?? this.displayName(), identity: connection.identity, relay: this.state.active?.relay ?? "", signed: connection.signed })) return;
+    if (!this.incoming.accept(checkout, { code: connection.code, secret: connection.secret, name: this.state.active?.name ?? this.displayName(), identity: connection.identity, relay: this.state.active?.relay ?? "", signed: connection.signed })) return;
     this.setStatus("$(sync~spin) MultiCode: receiving the room", "Checking your checkout, then receiving the room");
     this.chat.note(`Checking ${checkout}, then receiving the room…`);
   }

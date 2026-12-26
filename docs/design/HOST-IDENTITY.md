@@ -38,7 +38,7 @@ Invites can't change during a room, so the ones people hold keep naming the firs
 
 A client follows the chain from the key in its invite to the current host. It remembers the furthest host it has met and refuses an earlier one from then on, also after a reconnect, so a former host can't take back a client that has met its successor. A chain holds 64 handoffs.
 
-The target must sign too, so a signed room can only be handed to a client that says it can (`host-identity-v1`).
+The target must sign too, so a signed room can only be handed to a client that says it can (`host-identity-v1`). It takes only a room that still has the secret of its own invite, and, when that names a host key, one that comes with the old host's signature for its key, so a handoff can't turn a signed room into an unsigned one. In a room without a host key nothing proves who made an offer; the offer says so, and the person decides.
 
 **What this can't stop.** Someone who joins for the first time, or restarts their client, knows only the first key. If a former host also carries the room's traffic, it can hide the handoff from them and pose as the host. The same goes for a target whose handoff was called off after the host had already sent it the room. Start a new room if a former host is no longer trusted.
 

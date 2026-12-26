@@ -107,10 +107,10 @@ program
 
 program
   .command("receive-handoff", { hidden: true })
-  // Says nothing to this CLI, which always can; one that can't refuses the flag, and so ends before anything is answered.
+  // A CLI that can't refuses the flag, and so ends before anything is answered.
   .option("--host-identity", "the room's host proves itself to the people in it, so this CLI must too")
   .description("Take over a room offered to a client that holds the room connection itself (the VS Code extension), in the current checkout; JSON lines on stdin and stdout")
-  .action(() => receiveHandoff({ input: process.stdin, output: (line) => process.stdout.write(`${JSON.stringify(line)}\n`), cwd: process.cwd() }));
+  .action((options: { hostIdentity?: boolean }) => receiveHandoff({ input: process.stdin, output: (line) => process.stdout.write(`${JSON.stringify(line)}\n`), cwd: process.cwd(), signed: options.hostIdentity === true }));
 
 program
   .command("cleanup")

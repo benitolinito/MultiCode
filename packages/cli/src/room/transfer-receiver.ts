@@ -74,6 +74,8 @@ export class TransferReceiver {
 
   constructor(private readonly options: {
     code: string;
+    /** Whether the invite names the room's host key, so that an offer is known to come from the host. */
+    signed?: boolean;
     identity: RejoinIdentity;
     send: (message: RoomClientMessage) => boolean;
     /** The offer as `readTransferOffer` gives it: checked, with the host's text safe to show. */
@@ -96,7 +98,7 @@ export class TransferReceiver {
 
   receive(message: TransferServerMessage): void {
     if (message.type === "room.transfer.offer") {
-      const read = readTransferOffer(message.offer);
+      const read = readTransferOffer(message.offer, this.options.signed);
       if (!read.ok) {
         // Without a usable ID there is nothing the host could match an answer to.
         if (read.transferId) this.options.send({ type: "room.transfer.answer", transferId: read.transferId, accept: false, reason: `The room can't be taken over here: ${read.reason}`.slice(0, 300) });

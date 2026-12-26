@@ -80,11 +80,11 @@ async function handoff() {
 type Install = (transcript: ClaudeTranscript) => Promise<ClaudeTranscriptInstall>;
 const putInPlace = (outcome: "installed" | "existing"): Install => async ({ sessionId }) => ({ outcome, sessionId });
 
-async function target(fresh: string, install: Install, relay?: string) {
+async function target(fresh: string, install: Install, relay?: string, invite: { secret?: string; signed?: boolean } = {}) {
   const data = await temp("multicode-transfer-data-");
   const store = new RoomStateStore(data);
   const identity = newRejoinIdentity();
-  return { store, data, identity, handoffTarget: new HandoffTarget({ code: "abcdefghjk", identity, cwd: fresh, name: "Grace", ...(relay === "" ? {} : { relay: relay ?? "wss://relay.example" }), store, dataDirectory: data, install }) };
+  return { store, data, identity, handoffTarget: new HandoffTarget({ code: "abcdefghjk", ...invite, identity, cwd: fresh, name: "Grace", ...(relay === "" ? {} : { relay: relay ?? "wss://relay.example" }), store, dataDirectory: data, install }) };
 }
 
 describe("HandoffTarget", () => {
@@ -103,6 +103,49 @@ describe("HandoffTarget", () => {
     const resumed = HostIdentity.restore(loaded.room.code, loaded.room.secret, loaded.room.hostIdentity);
     expect(resumed?.delegations).toEqual([expect.objectContaining({ key: rejoinPublicKey(identity) })]);
     expect(JSON.stringify(loaded.room)).not.toContain(saved.privateKey);
+  });
+
+  it("refuses a room whose secret isn't the invite's, or that came without its host's signature", async () => {
+    const { fresh, base, bundle, offer, header } = await handoff();
+    const { secret, saved } = newHostIdentity();
+    const plain = header.room.secret, packed = (await encodePackage({ baseCommit: base, handoff: bundle, summary: "" })).plaintext;
+    const attempt = async (invite: { secret?: string; signed?: boolean }, sent: string) => {
+      const { handoffTarget } = await target(fresh, putInPlace("installed"), undefined, invite);
+      await handoffTarget.applyPackage(offer, packed);
+      return handoffTarget.applyCommit(offer, encodeCommit({ ...header, room: { ...header.room, secret: sent } }));
+    };
+    await expect(attempt({ secret }, plain)).rejects.toThrow(/doesn't fit the invite/);
+    await expect(attempt({ secret }, secret)).rejects.toThrow(/without its old host's signature/);
+    // An older extension says only that the invite names a host key, or nothing at all.
+    await expect(attempt({ signed: true }, plain)).rejects.toThrow(/without its old host's signature/);
+    await expect(attempt({}, secret)).rejects.toThrow(/without its old host's signature/);
+    expect(await readFile(path.join(fresh, "app.ts"), "utf8")).toBe("export const answer = 1;\n");
+    // One that a different host key signed for this machine is another room, too.
+    const other = newHostIdentity(), { identity, handoffTarget } = await target(fresh, putInPlace("installed"), undefined, { secret });
+    await handoffTarget.applyPackage(offer, packed);
+    await expect(handoffTarget.applyCommit(offer, encodeCommit({ ...header, room: { ...header.room, secret: other.secret, hostDelegations: new HostIdentity(header.room.code, other.secret, other.saved).delegate(rejoinPublicKey(identity)) } }))).rejects.toThrow(/doesn't fit the invite/);
+    expect(saved.delegations).toEqual([]);
+    // A room from before host keys still moves.
+    await attempt({ secret: plain }, plain);
+    expect(await readFile(path.join(fresh, "app.ts"), "utf8")).toBe("export const answer = 42;\n");
+  });
+
+  it("takes no use below zero, and nobody's ID for two rejoin keys", async () => {
+    const { fresh, base, bundle, offer, header } = await handoff();
+    const { store, handoffTarget } = await target(fresh, putInPlace("installed"));
+    await handoffTarget.applyPackage(offer, (await encodePackage({ baseCommit: base, handoff: bundle, summary: "" })).plaintext);
+    const prompter: Array<"viewer" | "prompter"> = ["viewer", "prompter"];
+    await handoffTarget.applyCommit({ ...offer, limits: { prompts: 5, spendUsd: 5 } }, encodeCommit({ ...header, room_state: {
+      ...header.room_state,
+      returning: [["grace-key", { id: "u1", capabilities: prompter }], ["bob-key", { id: "u2", capabilities: prompter }], ["other-key", { id: "u1", capabilities: prompter }], ["odd-key", { id: "\0ada", capabilities: prompter }]],
+      usage: [{ name: "Ada", prompts: -10, tokens: -10, costUsd: -1_000_000, participants: [{ id: "u2", prompts: -10, tokens: -10, costUsd: -1_000_000 }] }, { name: "Bob", prompts: 1, tokens: 1, costUsd: 6 }],
+    } }));
+    const loaded = await store.load(fresh);
+    if (loaded.status !== "ok") throw new Error(`expected a saved room, got ${loaded.status}`);
+    expect(loaded.room.room.returning.map(([key]) => key)).toEqual(["bob-key"]);
+    const usage = new RoomUsage(null, loaded.room.room);
+    expect(usage.promptsRun("u2")).toBe(0);
+    expect([usage.spentUsd(), usage.overSpendLimit()]).toEqual([6, true]);
   });
 
   it("adopts the files, installs the transcript and saves the room to resume here", async () => {

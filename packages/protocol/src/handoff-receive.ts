@@ -17,9 +17,10 @@ import type { TransferOffer, TransferPhase } from "./transfer.js";
 export type HandoffReceiveInput =
   /**
    * The first line: the room, the new host's display name, the connection's rejoin key, and the offer they accepted.
+   * `secret`: the room's secret from the client's invite, which the room must still have when it arrives.
    * `relay`: the relay the client is in the room through, where the room stays.
    */
-  | { kind: "start"; code: string; name: string; identity: string; relay?: string; offer: TransferOffer }
+  | { kind: "start"; code: string; secret?: string; name: string; identity: string; relay?: string; offer: TransferOffer }
   /** A `room.transfer.chunk` or `room.transfer.cancelled` from the host. */
   | { kind: "message"; message: Extract<RoomServerMessage, { type: "room.transfer.chunk" | "room.transfer.cancelled" }> }
   /** The client lost its room connection, or the person gave up: the command tells the host and ends. */
