@@ -20,7 +20,7 @@ import { sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
 import { assertReceivedBundle, egressConsent, egressTreeFilter, mirrorCheckoutLimits, type MirrorCheckoutLimits } from "./checkpoints.js";
 import { repositoryControlFiles } from "./control-files.js";
 import { acquireDirectCheckoutLease, releaseDirectCheckoutLease } from "./direct-host.js";
-import { git, gitRaw, gitStream, gitWithEnv, gitlinkMode, inspectRepository, listForMessage, onDisk, utf8Name } from "./git.js";
+import { changedPaths, git, gitRaw, gitStream, gitWithEnv, gitlinkMode, inspectRepository, listForMessage, listingBuffer, onDisk, utf8Name, type ChangedPath } from "./git.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace } from "./types.js";
 
 const handoffIdentity = {
@@ -32,8 +32,6 @@ const handoffIdentity = {
 
 const commitPattern = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const receiveTimeoutMs = 120_000;
-/** Room for a listing of every path in a large repository. */
-const listingBuffer = 256 * 1024 * 1024;
 
 /** So checking files out never downloads them from a Git LFS server: that could be any amount, and what the room itself changed isn't there yet. */
 const withoutLfsDownloads = { GIT_LFS_SKIP_SMUDGE: "1" };
@@ -131,30 +129,6 @@ async function defaultBranches(root: string): Promise<string[]> {
     if (target.startsWith(`refs/remotes/${remote}/`) && await refValue(root, target)) found.push(target);
   }
   return found;
-}
-
-interface ChangedPath {
-  /** As git stores it, one character per byte, so a name that isn't UTF-8 goes back to git unchanged. */
-  raw: string;
-  /** For judging and showing. */
-  name: string;
-  status: string;
-  /** The mode it had before ("000000" when it is new). */
-  oldMode: string;
-  /** The mode it has afterwards ("000000" when it is gone). */
-  mode: string;
-}
-
-/** The files that differ between two commits or trees. */
-async function changedPaths(root: string, from: string, to: string): Promise<ChangedPath[]> {
-  const fields = (await gitRaw(root, ["diff-tree", "-r", "--no-renames", "--raw", "-z", from, to], { encoding: "latin1", maxBuffer: listingBuffer })).split("\0");
-  const changes: ChangedPath[] = [];
-  for (let index = 0; index + 1 < fields.length; index += 2) {
-    const [oldMode = "", mode = "", , , status = ""] = (fields[index] as string).replace(/^:/, "").split(" ");
-    const raw = fields[index + 1] as string;
-    changes.push({ raw, name: utf8Name(raw), status, oldMode, mode });
-  }
-  return changes;
 }
 
 const startsWith = (segments: readonly string[], start: readonly string[]) => start.length <= segments.length && start.every((segment, index) => segments[index] === segment);
@@ -522,9 +496,10 @@ export async function adoptDirectHostedWorkspace(options: {
       checkpointCommit: commit,
       leasePath: lease.path,
       creationNonce: lease.nonce,
+      handedOver: true,
     }, null, 2), { mode: 0o600 });
     const adopted: AdoptedWorkspace = {
-      hosted: { roomId, workspacePath: root, baseCommit: options.baseCommit, initialTree, checkpointCommit: commit, sessionDirectory, lease },
+      hosted: { roomId, workspacePath: root, baseCommit: options.baseCommit, initialTree, checkpointCommit: commit, sessionDirectory, lease, handedOver: true },
       branch,
       held,
     };

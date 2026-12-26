@@ -149,6 +149,7 @@ export async function resumeDirectHostedWorkspace(options: {
     checkpointCommit: String(marker.checkpointCommit),
     sessionDirectory,
     lease,
+    ...(marker.handedOver === true ? { handedOver: true } : {}),
   };
 }
 

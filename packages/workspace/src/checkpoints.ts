@@ -5,7 +5,8 @@ import path from "node:path";
 import { createInflate, inflateSync } from "node:zlib";
 import { isSensitiveWorkspacePath, maxCheckpointBytes, mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceCheckpoint } from "@multicode/protocol";
 import { replaceFile, sanitizeSessionId } from "@multicode/session-core";
-import { addWorkingTree, committedAttributesArgs, git, gitRaw, gitStatusArgs, gitStream, gitWithEnv, inspectRepository, utf8Name } from "./git.js";
+import { addWorkingTree, changedPaths, committedAttributesArgs, git, gitRaw, gitStatusArgs, gitStream, gitWithEnv, inspectRepository, utf8Name, type ChangedPath } from "./git.js";
+import { SharedSensitiveFiles } from "./shared-sensitive.js";
 import { type MirroredWorkspaceState, type MirrorTreeFilter, type WorkspaceCheckpointCommit } from "./types.js";
 
 /** Bytes the AES-GCM envelope adds to a bundle (version, nonce, tag). */
@@ -78,7 +79,8 @@ export async function commitWorkspaceTree(options: {
 /**
  * The room's consent to share sensitive files: those already tracked at the
  * base commit, which the host confirmed with --include-sensitive (a room
- * refuses to start with them otherwise).
+ * refuses to start with them otherwise). By name only; a hosted room uses
+ * SharedSensitiveFiles, which goes by the files themselves.
  */
 export async function egressConsent(root: string, baseCommit: string): Promise<EgressConsent> {
   const tracked = (await gitRaw(root, ["ls-tree", "-r", "-z", "--name-only", baseCommit])).split("\0").filter(Boolean);
@@ -100,23 +102,41 @@ export function egressTreeFilter(options: {
   /** Called with the paths held back, whenever there are any. */
   onWithheld?: (paths: string[]) => void;
 }): MirrorTreeFilter {
+  const { point, consent, reference } = options;
+  const allowed = (change: ChangedPath) => mayLeaveHost(point, change.name, consent);
   return async (root, tree) => {
-    // Paths as latin1, one character per byte: on Linux a name need not be UTF-8, and git has to be given the same bytes back.
-    const heldBack = async (candidate: string) => (await gitRaw(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", options.reference, candidate], { encoding: "latin1" }))
-      .split("\0").filter((file) => file && !mayLeaveHost(options.point, utf8Name(file), options.consent));
-    const withheld = await heldBack(tree);
-    if (!withheld.length) return tree;
+    const changes = await changedPaths(root, reference, tree);
+    const withheld = changes.filter((change) => !allowed(change)).map((change) => change.raw);
+    /** Files the host agreed to share, with the content that agreement covers (see SharedSensitiveFiles). */
+    const agreed = new Map<string, string>();
+    if (consent instanceof SharedSensitiveFiles) {
+      const contents = await consent.contents(changes.filter((change) => change.status !== "D" && consent.sharedSensitive.has(change.name)).map((change) => change.name));
+      for (const change of changes) {
+        if (!contents.has(change.name)) continue;
+        const object = change.mode.startsWith("100") ? contents.get(change.name) : undefined;
+        if (object) agreed.set(change.raw, object); else withheld.push(change.raw);
+      }
+    }
+    /** Whether `candidate` holds something that may not leave. */
+    const holdsMore = async (candidate: string) => (await changedPaths(root, reference, candidate)).some((change) => !allowed(change) || withheld.includes(change.raw) || (agreed.get(change.raw) ?? change.object) !== change.object);
+    const corrected = changes.filter((change) => (agreed.get(change.raw) ?? change.object) !== change.object);
+    if (!withheld.length && !corrected.length) return tree;
     const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-egress-"));
     try {
       const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
       const pathspecs = path.join(temporaryDirectory, "pathspecs");
-      await writeFile(pathspecs, `${withheld.join("\0")}\0`, "latin1");
       await gitWithEnv(root, ["read-tree", tree], environment);
-      await gitWithEnv(root, ["--literal-pathspecs", "reset", "-q", options.reference, `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"], environment);
+      if (withheld.length) {
+        await writeFile(pathspecs, `${withheld.join("\0")}\0`, "latin1");
+        await gitWithEnv(root, ["--literal-pathspecs", "reset", "-q", reference, `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"], environment);
+      }
+      // Written to since the tree was made: what was read when it was checked goes out.
+      const entries = corrected.map((change) => `${change.mode} ${agreed.get(change.raw)}\t${change.raw}\0`).join("");
+      if (entries) await gitRaw(root, ["update-index", "-z", "--index-info"], { env: environment, input: Buffer.from(entries, "latin1") });
       const filtered = await gitWithEnv(root, ["write-tree"], environment);
       // git says nothing about a path it doesn't find, so look: nothing leaves when one is still there.
-      if ((await heldBack(filtered)).length) throw new Error("Some files that may not leave this computer could not be left out, so nothing was shared");
-      options.onWithheld?.(withheld.map(utf8Name));
+      if (await holdsMore(filtered)) throw new Error("Some files that may not leave this computer could not be left out, so nothing was shared");
+      if (withheld.length) options.onWithheld?.(withheld.map(utf8Name));
       return filtered;
     } finally {
       await rm(temporaryDirectory, { recursive: true, force: true });
