@@ -128,6 +128,35 @@ describe("ClaudeAgentAdapter.rewindConversation", () => {
     await adapter.stop();
   });
 
+  it("keeps a mode the host sets while Claude Code is launched again", async () => {
+    let answer: (() => void) | undefined;
+    const run = launches((query, index) => {
+      if (index === 0) return;
+      // Claude Code starts in default, whatever mode it was given.
+      query.startedIn = "default";
+      const models = query.supportedModels;
+      query.supportedModels = async () => {
+        // The host's change arrives before startup ends, and is answered after it.
+        void adapter.setPermissionMode("plan");
+        return models();
+      };
+      query.answerPermissionMode = async (mode) => {
+        if (mode === "plan") await new Promise<void>((resolve) => { answer = resolve; });
+        return { mode };
+      };
+    });
+    const adapter: ClaudeAgentAdapter = new ClaudeAgentAdapter({ queryFactory: run.factory, permissionMode: "auto-edit" });
+    const events = await started(adapter);
+    const first = await turn(adapter, () => run.latest().query, () => run.latest().prompts, events, uuid(1), uuid(101));
+    const rewinding = adapter.rewindConversation(first);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    answer?.();
+    expect(await rewinding).toMatchObject({ rewound: true });
+    expect(run.latest().query.permissionModes).toEqual(["plan"]);
+    expect(adapter.configuration().permissionMode).toBe("plan");
+    await adapter.stop();
+  });
+
   it("resumes the whole conversation when Claude Code refuses the shortened one, and keeps the record", async () => {
     const run = launches((query, index) => {
       if (index === 1) query.supportedModels = async () => { throw new Error("Claude Code returned an error result: Resume rejected by --resume-drops-turn: resuming at x would discard entries not attributable to turn y"); };

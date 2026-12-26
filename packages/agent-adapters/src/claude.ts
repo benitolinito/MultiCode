@@ -520,6 +520,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * initialization timeout, before they rule (see modeSettled).
    */
   private modeRestore: { done: Promise<void>; mode: ClaudePermissionMode } | undefined;
+  /** The host's latest mode change until Claude Code answers it, then whether it did. */
+  private modeChange: Promise<boolean> | undefined;
   /** Mode changes asked of Claude Code and not yet answered; while any is, its answer decides and init frames are not checked. */
   private modeChangesPending = 0;
   /**
@@ -827,8 +829,14 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * frame at the start of each turn is checked too (see checkInitMode).
    */
   private async switchPermissionMode(requested: ClaudePermissionMode): Promise<string | undefined> {
-    const response = await this.askPermissionMode(requested);
-    return this.recordReportedMode(requested, claudeModeAnswer(requested, response), modeChangeNotices(requested));
+    const change = this.askPermissionMode(requested).then((response) => this.recordReportedMode(requested, claudeModeAnswer(requested, response), modeChangeNotices(requested)));
+    const settled = change.then(() => true, () => false);
+    this.modeChange = settled;
+    try {
+      return await change;
+    } finally {
+      if (this.modeChange === settled) this.modeChange = undefined;
+    }
   }
 
   /**
@@ -885,8 +893,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
    * mode all the same. An ask room does not: default is where Claude Code
    * starts, and the init frame at the first turn's start catches anything
    * else before its first tool call.
+   *
+   * A mode the host set meanwhile, while Claude Code was launched again, decides instead: asking for the mode it had
+   * at launch would undo it.
    */
   private async checkStartMode(reported: string | undefined): Promise<void> {
+    while (this.modeChange) if (await this.modeChange) return;
     const roomMode = this.permissionMode;
     if (reported === sdkPermissionModes[roomMode] || (reported === undefined && roomMode === "ask")) return;
     await this.restoreRoomMode(roomMode, reported, reportedModeNotices(roomMode, "start"));
