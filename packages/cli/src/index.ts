@@ -145,9 +145,9 @@ program.command("status").description("Show a live room's daemon status").argume
 program.command("prompt").description("Submit a prompt through a live room daemon").argument("<text>").option("--session <room-id>").action(async (text: string, options: { session?: string }) => { await control(options).request({ type: "prompt", text }); console.log(out.success("Prompt queued")); });
 program.command("mode").description("Change the host agent's approval mode").argument("<mode>", "ask, auto-edit, plan, or (Codex) sandboxed", agentModeArgument).option("--session <room-id>").action(async (mode: AgentPermissionMode, options: { session?: string }) => { const result = await control(options).request({ type: "mode", mode }); console.log(out.success(`${out.label("Agent mode")} ${out.value(result.mode)}`)); });
 program.command("usage").description("Show what each person's prompts have used in a live room").option("--session <room-id>").option("--json", "print JSON").action(async (options: { session?: string; json?: boolean }) => {
-  const report = await control(options).request({ type: "usage" });
+  const client = control(options), report = await client.request({ type: "usage" });
   if (options.json) { console.log(JSON.stringify(report)); return; }
-  for (const line of usageLines(report)) console.log(line);
+  for (const line of usageLines(report, (await client.request({ type: "status" })).participants)) console.log(line);
 });
 program.command("limit").description("Limit how many prompts each participant may run (the host and reviewers are exempt)").argument("<count>", "a whole number, or off").option("--session <room-id>").action(async (count: string, options: { session?: string }) => {
   const report = await control(options).request({ type: "limit", limit: count });

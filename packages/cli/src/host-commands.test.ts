@@ -272,6 +272,8 @@ describe("renderForTerminal", () => {
     expect(usageLines(capped).at(-1)).toBe("Spending cap: ≈$1.20 of $5.00; the queue pauses when the room reaches it");
     expect(renderForTerminal({ type: "usage" }, { usage: [], promptLimit: 3 }, "limit")).toEqual(["Limit: 3 prompts per participant"]);
     expect(renderForTerminal({ type: "usage" }, usage)).toEqual(["No prompts have run yet."]);
+    const shared = usageLines({ usage: [{ name: "Ada", prompts: 5, tokens: 0, participants: [{ id: "host", prompts: 1, tokens: 0 }, { id: "aaaaaaaa-1", prompts: 4, tokens: 0 }] }], promptLimit: null });
+    expect(shared.slice(0, 2)).toEqual([expect.stringMatching(/^Ada +1 prompt$/), "Ada (aaaaaaaa)  4 prompts"]);
     const invite = { token: "t", command: "npx @benitolinito/multicode join", invite: "K7MNP-4XQ2R.secret.reviewer" };
     expect(renderForTerminal({ type: "reviewer-invite", rotate: true }, invite)).toHaveLength(5);
     const lines = renderForTerminal({ type: "reviewer-invite", rotate: false }, invite);

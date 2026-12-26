@@ -319,6 +319,9 @@ describe("ChatModel", () => {
     expect(model.usageReport()).toEqual({ usage: [{ name: host.name, prompts: 3, tokens: 50_000, costUsd: 0.4 }, { name: grace.name, prompts: 1, tokens: 2_000, costUsd: 0.02 }], promptLimit: 4 });
     model.handle({ type: "room.usage", usage: [], promptLimit: null });
     expect(model.usageReport()).toEqual({ usage: [], promptLimit: null });
+    // What two people used under one name is told apart.
+    const shared = { usage: [{ name: host.name, prompts: 3, tokens: 9, participants: [{ id: host.id, prompts: 1, tokens: 4 }, { id: "aaaaaaaa-1", prompts: 2, tokens: 5 }] }], promptLimit: null };
+    expect(model.usageReport(shared).usage.map((entry) => [entry.name, entry.prompts])).toEqual([[host.name, 1], [`${host.name} (aaaaaaaa)`, 2]]);
     expect(model.snapshot().timeline.at(-1)).toMatchObject({ kind: "system", text: "Prompt limit removed" });
   });
 

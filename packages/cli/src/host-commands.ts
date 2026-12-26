@@ -1,4 +1,4 @@
-import { describeSpend, describeUsage, maxPlanFeedbackChars, parseApprovalRequestId, planFeedbackSchema, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, shortParticipantId, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type UsageReport } from "@multicode/protocol";
+import { describeSpend, describeUsage, maxPlanFeedbackChars, parseApprovalRequestId, planFeedbackSchema, parsePromptLimit, parseSpendLimit, promptCount, pullRequestPreviewDetail, roleChange, shortParticipantId, usageByPerson, usageTotals, type AgentInputAnswers, type ApprovalDecision, type ApprovalScope, type Capability, type GrantableCapability, type HostCommand, type HostCommandResult, type HostCommandResults, type HostCommandType, type HostStatus, type PullRequestResult, type RoomParticipant, type UsageReport } from "@multicode/protocol";
 import { structuredAnswerCommand } from "./agent.js";
 import { err, out } from "./output.js";
 import { joinInstructionText } from "./room-common.js";
@@ -195,13 +195,13 @@ export function parseSlashCommand(line: string): SlashCommand {
   return { prompt: text };
 }
 
-/** Prints a usage table: one line per person, then the room total. */
-export function usageLines(report: UsageReport): string[] {
+/** Prints a usage table: one line per person (`participants`: who is here, by whose names they are told apart), then the room total. */
+export function usageLines(report: UsageReport, participants: readonly RoomParticipant[] = []): string[] {
   if (!report.usage.length) return ["No prompts have run yet."];
   // Names come from other people: strip terminal control sequences first.
-  const names = report.usage.map((entry) => sanitizeTerminalText(entry.name));
+  const usage = usageByPerson(report.usage, { participants }), names = usage.map((entry) => sanitizeTerminalText(entry.name));
   const width = Math.max(...names.map((name) => name.length));
-  const lines = report.usage.map((entry, index) => `${names[index]!.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
+  const lines = usage.map((entry, index) => `${names[index]!.padEnd(width)}  ${describeUsage(entry, report.promptLimit)}`);
   lines.push(`${"Total".padEnd(width)}  ${describeUsage(usageTotals(report.usage))}`);
   if (report.promptLimit) lines.push(`Limit: ${promptCount(report.promptLimit)} per participant (the host and reviewers are exempt)`);
   if (report.spendLimitUsd) lines.push(spendLine(report));
@@ -244,14 +244,14 @@ export function shareExportLines(result: HostCommandResults["share.export"]): st
 export const newcomersText = ({ allowed }: HostCommandResults["allow-newcomers"]): string => allowed ? "Newcomers can prompt again. Whoever you stopped from prompting still can't, but could rejoin as someone new." : "Newcomers can already prompt.";
 
 /** The lines the host's terminal prints (on stderr) for a slash command's result. Others print through room or agent events. */
-export function renderForTerminal(command: HostCommand, result: unknown, view?: SlashView): string[] {
+export function renderForTerminal(command: HostCommand, result: unknown, view?: SlashView, participants: readonly RoomParticipant[] = []): string[] {
   if (view === "participants") return (result as HostStatus).participants.map((participant) => `${participant.id}  ${sanitizeTerminalText(participant.name)}  [${participant.capabilities.join(", ")}]`);
   const { promptLimit } = result as UsageReport;
   if (view === "limit") return [promptLimit ? `Limit: ${promptCount(promptLimit)} per participant` : "No prompt limit. Set one with /limit <number>."];
   if (view === "spend") return [spendLine(result as UsageReport)];
   // The room announces a new cap, which prints here too; removing one is said here as well, in case it was already off.
   if (command.type === "spend-limit") return [(result as UsageReport).spendLimitUsd ? spendLine(result as UsageReport) : "No spending cap."];
-  if (command.type === "usage") return usageLines(result as UsageReport);
+  if (command.type === "usage") return usageLines(result as UsageReport, participants);
   if (command.type === "pr-preview") return [pullRequestPreviewText(result as HostCommandResult<"pr-preview">)];
   if (command.type === "pr") { const pr = result as PullRequestResult; return pullRequestLines(pr).map((line) => err.info(pr.url ? "✓" : "◆", line)); }
   // A revoke that dropped grants is announced to the room, which prints here too.

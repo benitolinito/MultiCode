@@ -155,7 +155,7 @@ export async function hostRoom(requested: HostRoomOptions & Pick<HostedRoomOptio
       if ("prompt" in slash) { room.room.submitHostPrompt(slash.prompt, {}, images); return; }
       if ("error" in slash) { reportError(slash.error); return; }
       if (slash.command.type === "pr") console.error(err.info("◆", "Opening a pull request…"));
-      void room.execute(slash.command).then((result) => { for (const line of renderForTerminal(slash.command, result, slash.view)) console.error(line); }).catch(reportError);
+      void room.execute(slash.command).then((result) => { for (const line of renderForTerminal(slash.command, result, slash.view, room.room.participants())) console.error(line); }).catch(reportError);
     });
     // Ctrl+C ends the room and returns; SIGTERM or SIGHUP pauses it, then exits.
     cleanupSignals = installStopHandlers(async () => {
