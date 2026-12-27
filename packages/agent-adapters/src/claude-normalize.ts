@@ -2,7 +2,7 @@ import path from "node:path";
 import type { ModelInfo, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentEvent, AgentModel, AgentPlanItem, ApprovalFileChange, ApprovalRequest } from "@multicode/protocol";
 import { agentStatus, formatTokens, planItemStatus, truncateUtf8 } from "@multicode/protocol";
-import { shellCommand } from "./claude-tool-access.js";
+import { shellCommand, toolPath } from "./claude-tool-access.js";
 import { type JsonObject, number, object, string as text } from "./json.js";
 import { mcpDisplayName, planApprovalOptions, roomPath, safePreview } from "./tools.js";
 
@@ -66,7 +66,8 @@ export function claudeApprovalRequest(cwd: string, toolName: string, input: Json
   const title = options.title ?? `Allow Claude to use ${toolDisplayName(toolName)}?`;
   const reason = options.decisionReason ?? options.description;
   const base = { title, toolName, ...(reason ? { reason } : {}) };
-  const file = text(input.file_path) ?? text(input.notebook_path);
+  const given = text(input.file_path) ?? text(input.notebook_path);
+  const file = given && toolPath(toolName, given);
   // Lexically relative to the workspace when inside it (the policy already checked containment).
   const shown = file ? roomPath(cwd, options.runsIn && !/^~(?:[\\/]|$)/.test(file) ? path.resolve(options.runsIn, file) : file) : undefined;
   const edit = (raw: unknown) => { const item = object(raw); const oldText = text(item?.old_string), newText = text(item?.new_string); return oldText === undefined || newText === undefined ? [] : [{ oldText, newText, ...(item?.replace_all === true ? { replaceAll: true } : {}) }]; };
