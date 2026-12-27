@@ -2313,8 +2313,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_0" });
     await started.adapter.stop();
     expect(fake.killed).toEqual(["SIGTERM"]);
-    // The running walk and stop()'s, two clock reads each in this one-folder workspace.
-    expect(clockReads).toBeLessThanOrEqual(4);
+    // The running walk and stop()'s, four clock reads each in this workspace of one folder and one entry.
+    expect(clockReads).toBeLessThanOrEqual(8);
     const settled = clockReads;
     fake.send(commandExited(paths, "cmd_late"));
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -3137,8 +3137,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     await expect(checked).resolves.toEqual({ enforcement: "full", warnings: [] });
     expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec", "command/exec", "command/exec"]);
     expect(fake.killed).toEqual(["SIGTERM"]);
-    // Only the walk that builds the profile (two clock reads in this one-folder workspace): with no thread, stop() has nothing to look for.
-    expect(clockReads).toBe(2);
+    // Only the walk that builds the profile (four clock reads in this workspace of one folder and one entry): with no thread, stop() has nothing to look for.
+    expect(clockReads).toBe(4);
   });
 
   it("reports the sandbox unverified on Windows, where the self-test cannot run", async () => {

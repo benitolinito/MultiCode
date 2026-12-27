@@ -25,7 +25,7 @@ import { type ItemOf, type JsonRpcMessage, type Loose, approvalNotShown, codexMo
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexProjectInstructions, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, loadedProjectLayer, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, letsRenameHolders } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, linkedRepositoryWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, renamableHoldersWarning, sandboxReasons, scanTruncatedWarning, unreadableFoldersWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, linkedRepositoryWarning, linksUncheckedWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, renamableHoldersWarning, sandboxReasons, scanTruncatedWarning, unreadableFoldersWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName, roomPath } from "./tools.js";
@@ -401,7 +401,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Commands of this Codex can rename a folder above a protected path (letsRenameHolders), so that is looked for too. */
   private renamableHolders = false;
   /** The nested protected names to look for after commands, and the workspace-relative copies already known. */
-  private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string>; links: Set<string>; unreadable: Set<string> } | undefined;
+  private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string>; links: Set<string>; unreadable: Set<string>; linksUnchecked: boolean } | undefined;
   /**
    * The running checkNestedArrivals walk; `again` asks it for one more, and `done` settles after the last.
    * `last` is set once stop() has asked for its final walk, after which no more are added.
@@ -555,9 +555,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const workspace = policy.workspace;
     let { sensitiveFiles, nestedProtected, nestedInSensitive, gitDirectories } = this.options;
     let truncated = false;
-    let links: { protectedLinks: string[]; outsideRepositories: string[]; unreadable: string[] } = { protectedLinks: [], outsideRepositories: [], unreadable: [] };
+    let links: { protectedLinks: string[]; outsideRepositories: string[]; uncheckedLinks: string[]; unreadable: string[] } = { protectedLinks: [], outsideRepositories: [], uncheckedLinks: [], unreadable: [] };
     if (!sensitiveFiles || !nestedProtected || !nestedInSensitive || !gitDirectories) {
-      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], gitDirectories: [], protectedLinks: [], outsideRepositories: [], unreadable: [], truncated: true }));
+      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], gitDirectories: [], protectedLinks: [], outsideRepositories: [], uncheckedLinks: [], unreadable: [], truncated: true }));
       sensitiveFiles ??= scan.sensitiveFiles;
       nestedProtected ??= scan.nestedProtected;
       nestedInSensitive ??= scan.nestedInSensitive;
@@ -565,6 +565,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       truncated = scan.truncated;
       links = scan;
       if (scan.unreadable.length) this.warn(unreadableFoldersWarning(scan.unreadable.map((folder) => path.relative(workspace, folder) || ".")));
+      if (scan.uncheckedLinks.length) this.diagnose({ level: "notice", text: `${linksUncheckedWarning}.` });
       if (scan.truncated) {
         this.sandbox.warnings.push(scanTruncatedWarning);
         this.diagnose({ level: "notice", text: `${scanTruncatedWarning}.` });
@@ -597,8 +598,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
         names: new Set([...profile.nestedGuarded, ...profile.nestedUnguarded]),
         known: new Set([...nestedProtected, ...nestedInSensitive].map(relative)),
         repositories: new Set(gitDirectories.map(relative)),
-        links: new Set(links.outsideRepositories.map(relative)),
+        // A link there was no time to follow isn't a new one when it is followed later.
+        links: new Set([...links.outsideRepositories, ...links.uncheckedLinks].map(relative)),
         unreadable: new Set(links.unreadable.map(relative)),
+        linksUnchecked: links.uncheckedLinks.length > 0,
       };
     }
     return profile;
@@ -665,6 +668,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // Only a warning: what a link leads to is not in the workspace, so not MultiCode's to rename.
         const linked = (scan?.outsideRepositories ?? []).map((file) => path.relative(workspace, file)).filter((file) => !watch.links.has(file));
         for (const file of linked) watch.links.add(file);
+        if (scan?.uncheckedLinks.length && !watch.linksUnchecked) {
+          watch.linksUnchecked = true;
+          this.diagnose({ level: "notice", text: `${linksUncheckedWarning}.` });
+        }
         // A folder that can no longer be listed (`chmod 311`) can still be opened by name, and hold a repository.
         const complete = scan !== undefined && !scan.truncated && scan.unreadable.every((folder) => watch.unreadable.has(path.relative(workspace, folder)));
         if (!complete) this.nestedWatch = undefined;

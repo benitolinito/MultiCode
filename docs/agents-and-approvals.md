@@ -165,6 +165,8 @@ A link to a repository outside the workspace is not renamed, since what it leads
 
 A folder MultiCode can't look inside when the room starts, because its permissions don't let it, is named in a warning. A new one that appears later counts as an error, as below.
 
+MultiCode follows links last, in time of their own (1 second), so a workspace with thousands of them, as pnpm makes, is still checked whole. If the time runs out, only the warning about a new link to a repository outside the workspace may be missing, and the host is told so.
+
 It doesn't check if it can't finish looking through the workspace at the start (more than 50,000 files, 512 credential-like files and protected names, more than 2 seconds, or an error), and stops checking if that happens later in the room; either way the room and the host are told. A command, or a file change in auto-edit mode, could make that happen on purpose, by making 50,000 files before it brings a repository in, so when checking stops in sandboxed or auto-edit mode MultiCode also stops Codex's turn and switches the room to ask mode, where Codex asks the room before it runs a command or changes a file. A build or install that adds many files outside `node_modules` and `dist` can make it happen too. Switch back once you've checked the new folders. Check such a folder before you open it in VS Code, run git in it or rename a `.git` back: a moved-in `.git` brings its own git config and hooks.
 
 ### More than the sandbox profile can hold

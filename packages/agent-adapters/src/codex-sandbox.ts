@@ -98,6 +98,9 @@ export const nestedArrivedWarning = (files: readonly string[]) =>
 export const linkedRepositoryWarning = (links: readonly string[]) =>
   `New links to a git repository outside the workspace appeared during the room. MultiCode doesn't check what they lead to. Look before you open them in VS Code or run git there: ${shownPaths(links)}`;
 
+/** Host only: nothing but the warning about links to repositories depends on it. */
+export const linksUncheckedWarning = "The workspace has more links than MultiCode has time to follow, so it may not say when a new one leads to a git repository outside the workspace";
+
 export const unreadableFoldersWarning = (folders: readonly string[]) =>
   `MultiCode can't look inside some folders in the workspace, so credential-like files and protected names there may not be protected from Codex's commands: ${shownPaths(folders)}`;
 

@@ -1410,6 +1410,33 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect(relative(scan.protectedLinks)).toEqual(["pkg/.claude/skills", "pkg/.vscode"]);
   });
 
+  it("finds every file before it follows links, for which it has time of its own", async () => {
+    const { base, workspace } = await fixture();
+    const repository = path.join(base, "elsewhere");
+    await mkdir(path.join(repository, ".git"), { recursive: true });
+    const packages = path.join(workspace, "a", "node_modules");
+    for (const folder of [packages, path.join(workspace, "b", "config"), path.join(workspace, "c")]) await mkdir(folder, { recursive: true });
+    for (let index = 0; index < 70; index += 1) await symlink(index ? workspace : repository, path.join(packages, `d${index}`), "junction");
+    await symlink(repository, path.join(workspace, "c", "repository"), "junction");
+    await writeFile(path.join(workspace, "b", "config", ".env"), "TOKEN=x\n");
+    const found = [path.join(workspace, ".env"), path.join(workspace, "b", "config", ".env")];
+    const all = await scanWorkspaceSensitivePaths(workspace);
+    expect(all).toMatchObject({ sensitiveFiles: found, outsideRepositories: [path.join(workspace, "c", "repository"), path.join(packages, "d0")], uncheckedLinks: [], truncated: false });
+    const none = await scanWorkspaceSensitivePaths(workspace, { linkTimeMs: 0 });
+    expect(none).toMatchObject({ sensitiveFiles: found, outsideRepositories: [], truncated: false });
+    expect(none.uncheckedLinks).toHaveLength(71);
+    // A package manager's links come last. At the last look at the clock the time is up.
+    let looks = 0;
+    const walk = await scanWorkspaceSensitivePaths(workspace, { now: () => { looks += 1; return 0; } });
+    expect(walk.uncheckedLinks).toEqual([]);
+    const followed = looks;
+    let look = 0;
+    const some = await scanWorkspaceSensitivePaths(workspace, { now: () => (look += 1) >= followed ? 5_000 : 0 });
+    expect(some).toMatchObject({ sensitiveFiles: found, outsideRepositories: [path.join(workspace, "c", "repository"), path.join(packages, "d0")], truncated: false });
+    expect(some.uncheckedLinks).toHaveLength(7);
+    expect(some.uncheckedLinks.every((link) => link.startsWith(packages))).toBe(true);
+  });
+
   it("says when it stopped at a cap", async () => {
     const paths = await fixture();
     for (let index = 0; index < 5; index += 1) await writeFile(path.join(paths.workspace, `k${index}.key`), "");
@@ -1417,6 +1444,11 @@ describe("scanWorkspaceSensitivePaths", () => {
     expect((await scanWorkspaceSensitivePaths(paths.workspace, { maxEntries: 3 })).truncated).toBe(true);
     let clock = 0;
     expect((await scanWorkspaceSensitivePaths(paths.workspace, { timeMs: 1, now: () => (clock += 5) })).truncated).toBe(true);
+    // Also within one folder, which can hold everything.
+    clock = 0;
+    const inFolder = await scanWorkspaceSensitivePaths(paths.workspace, { timeMs: 3, now: () => (clock += 1) });
+    expect(inFolder.truncated).toBe(true);
+    expect(inFolder.sensitiveFiles.length).toBeLessThan(6);
   });
 });
 
