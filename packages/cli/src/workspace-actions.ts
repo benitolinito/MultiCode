@@ -10,7 +10,7 @@ import {
   discardFileHunk,
   restoreWorkspacePaths,
   stageFile,
-  treeEntries,
+  undoablePaths,
   utf8Name,
 } from "@multicode/workspace";
 import { mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceAction, type WorkspaceActionAppliedEvent } from "@multicode/protocol";
@@ -263,11 +263,9 @@ export class TurnHistory {
     const files = await changedPathsBetween(this.cwd, record.before, record.after as string);
     const changed = files.filter(undoable), withheld = files.filter((file) => !undoable(file)).map(utf8Name);
     if (!changed.length) { record.undone ||= withheld.length > 0; return { restored: [], skipped: [], withheld }; }
-    // Leave alone any file someone edited after the turn ended.
-    const current = await this.capture();
-    const [afterEntries, currentEntries] = await Promise.all([treeEntries(this.cwd, record.after as string, changed), treeEntries(this.cwd, current, changed)]);
-    const restored = changed.filter((file) => afterEntries.get(file) === currentEntries.get(file));
-    const skipped = changed.filter((file) => afterEntries.get(file) !== currentEntries.get(file));
+    // Leave alone any file someone edited after the turn ended, and what can't be put back without losing something.
+    const free = await undoablePaths(this.cwd, { before: record.before, after: record.after as string, current: await this.capture() }, changed);
+    const restored = changed.filter((file) => free.has(file)), skipped = changed.filter((file) => !free.has(file));
     await restoreWorkspacePaths(this.cwd, record.before, restored);
     record.undone = true;
     return { restored: restored.map(utf8Name), skipped: skipped.map(utf8Name), withheld };

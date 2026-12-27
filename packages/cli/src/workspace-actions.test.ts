@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -271,6 +271,110 @@ describe("TurnHistory", () => {
     expect(await read(root, "a.txt")).toBe("a1\n");
     expect(await read(root, ".env")).toBe("KEY=3\n");
     expect(await read(root, ".npmrc")).toBe("//registry/:_authToken=x\n");
+  });
+
+  /** A repository with `files` besides its own, and turns that make a change each. */
+  const roomWith = async (files: Record<string, string>) => {
+    const root = await repository();
+    const git = (...args: string[]) => run("git", args, { cwd: root });
+    const write = async (written: Record<string, string>) => {
+      for (const [file, text] of Object.entries(written)) {
+        await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+        await writeFile(path.join(root, file), text);
+      }
+    };
+    await write(files);
+    await git("add", "-A");
+    await git("commit", "-qm", "files", "--allow-empty");
+    const turns = new TurnHistory(root);
+    const turn = async (turnId: string, change: () => Promise<unknown>) => {
+      await turns.beforePrompt();
+      turns.turnStarted(turnId);
+      await change();
+      await turns.turnCompleted(turnId);
+    };
+    const undo = async (turnId: string, action: "undo-turn" | "rewind" = "undo-turn") => {
+      const { paths, skipped } = await turns.apply({ action, turnId }, "Aiko");
+      return { paths: paths.sort(), skipped: skipped.sort() };
+    };
+    return { root, git, write, turns, turn, undo };
+  };
+
+  it("undoes a file and a folder that took each other's place, and a new case for a name", async () => {
+    const { root, git, write, turn, undo } = await roomWith({ conf: "file\n", "dir/inner.txt": "inner\n", "Readme.md": "read\n" });
+    await write({ "notes.md": "notes\n" });
+    await turn("t1", async () => {
+      await rm(path.join(root, "conf"));
+      await rm(path.join(root, "dir"), { recursive: true });
+      await write({ "conf/deep/a.txt": "agent\n", dir: "agent\n" });
+      await rename(path.join(root, "notes.md"), path.join(root, "Notes.md"));
+      await git("mv", "Readme.md", "README.md");
+      await git("commit", "-qam", "rename");
+    });
+    expect((await undo("t1")).skipped).toEqual([]);
+    expect(await read(root, "conf")).toBe("file\n");
+    expect(await read(root, "dir/inner.txt")).toBe("inner\n");
+    expect((await readdir(root)).filter((name) => /^(?:notes|readme)/i.test(name)).sort()).toEqual(["Readme.md", "notes.md"]);
+    expect(await read(root, "notes.md")).toBe("notes\n");
+  });
+
+  it.each(["undo-turn", "rewind"] as const)("keeps later work where a file and a folder took each other's place (%s)", async (action) => {
+    const { root, write, turn, undo } = await roomWith({ conf: "file\n", data: "file\n", "dir/inner.txt": "inner\n", ".gitignore": "*.local\n" });
+    await turn("t1", () => write({ "b.txt": "b2\n" }));
+    await turn("t2", async () => {
+      for (const name of ["conf", "data", "dir"]) await rm(path.join(root, name), { recursive: true });
+      await write({ "conf/a.txt": "agent\n", "conf/b.txt": "agent\n", "data/a.txt": "agent\n", dir: "agent\n", "a.txt": "a2\n" });
+    });
+    await write({ "conf/a.txt": "edited since\n", "data/db.local": "ignored\n", dir: "edited since\n" });
+    const result = await undo(action === "rewind" ? "t1" : "t2", action);
+    expect(result).toEqual({ paths: action === "rewind" ? ["a.txt", "b.txt"] : ["a.txt"], skipped: ["conf", "conf/a.txt", "conf/b.txt", "data", "data/a.txt", "dir", "dir/inner.txt"] });
+    expect(await read(root, "conf/a.txt")).toBe("edited since\n");
+    expect(await read(root, "conf/b.txt")).toBe("agent\n");
+    expect(await read(root, "data/db.local")).toBe("ignored\n");
+    expect(await read(root, "dir")).toBe("edited since\n");
+    expect(await read(root, "a.txt")).toBe("a1\n");
+  });
+
+  it("never writes over a file that isn't in its snapshots: one git ignores now, or one under another case", async () => {
+    const { root, git, write, turn, undo } = await roomWith({ "local.json": "old\n" });
+    await write({ "notes.md": "notes\n" });
+    await turn("t1", async () => {
+      await git("rm", "-q", "--cached", "local.json");
+      await write({ ".gitignore": "local.json\n", "b.txt": "b2\n" });
+      await git("add", ".gitignore");
+      await git("commit", "-qm", "ignore");
+      await rename(path.join(root, "notes.md"), path.join(root, "Notes.md"));
+    });
+    await write({ "local.json": "mine\n", "Notes.md": "edited since\n" });
+    expect(await undo("t1")).toEqual({ paths: [".gitignore", "b.txt"], skipped: ["Notes.md", "local.json", "notes.md"] });
+    expect(await read(root, "local.json")).toBe("mine\n");
+    expect(await read(root, "Notes.md")).toBe("edited since\n");
+  });
+
+  it("leaves a repository made in a turn where it is, and undoes the rest and the turns before", async () => {
+    const { root, write, turn, undo } = await roomWith({});
+    await turn("t1", () => write({ "b.txt": "b2\n" }));
+    await turn("t2", async () => {
+      await write({ "a.txt": "a2\n", "0-new.txt": "new\n", "vendor/lib/x.js": "x\n" });
+      const lib = path.join(root, "vendor", "lib");
+      for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "x"]]) await run("git", args, { cwd: lib });
+    });
+    expect(await undo("t2")).toEqual({ paths: ["0-new.txt", "a.txt"], skipped: ["vendor/lib"] });
+    expect(await read(root, "vendor/lib/x.js")).toBe("x\n");
+    expect(await undo("t1")).toEqual({ paths: ["b.txt"], skipped: [] });
+    expect(await read(root, "a.txt")).toBe("a1\n");
+  });
+
+  it("never writes through a link that took a folder's place", async () => {
+    const { root, write, turn, undo } = await roomWith({ "docs/a.md": "old\n" });
+    const outside = await mkdtemp(path.join(tmpdir(), "multicode-actions-outside-"));
+    repositories.push(outside);
+    await turn("t1", () => write({ "docs/a.md": "agent\n" }));
+    await rm(path.join(root, "docs"), { recursive: true });
+    await writeFile(path.join(outside, "a.md"), "agent\n");
+    await symlink(outside, path.join(root, "docs"), "junction");
+    expect(await undo("t1")).toEqual({ paths: [], skipped: ["docs/a.md"] });
+    expect(await readFile(path.join(outside, "a.md"), "utf8")).toBe("agent\n");
   });
 
   it("reports the turns a rewind undid before it failed", async () => {

@@ -62,6 +62,28 @@ describe("deleting files", () => {
     await expect(restoreWorkspacePaths(host, "HEAD", ["d/name"])).rejects.toThrow(/d is a link now/);
     await expect(discardFileChanges(host, "d/name")).rejects.toThrow();
     expect(await readFile(path.join(outside, "name"), "utf8")).toBe("not the room's\n");
+    // Nor writes through one.
+    const tree = (await execFileAsync("git", ["-C", host, "write-tree"])).stdout.trim();
+    await expect(restoreWorkspacePaths(host, tree, ["d/name"])).rejects.toThrow(/d is a link now/);
+    expect(await readFile(path.join(outside, "name"), "utf8")).toBe("not the room's\n");
+  });
+
+  it("never puts a file back over a folder, or a file in its folder's place, that holds something else", async () => {
+    const { host } = await initHostRepository("multicode-taken-", { conf: "file\n" });
+    await mkdir(path.join(host, "dir"));
+    await writeFile(path.join(host, "dir", "inner"), "inner\n");
+    await execFileAsync("git", ["-C", host, "add", "-A"]);
+    await execFileAsync("git", ["-C", host, "commit", "-qm", "dir"]);
+    await rm(path.join(host, "conf"));
+    await mkdir(path.join(host, "conf"));
+    await writeFile(path.join(host, "conf", "mine"), "mine\n");
+    await rm(path.join(host, "dir"), { recursive: true });
+    await writeFile(path.join(host, "dir"), "mine too\n");
+    await expect(restoreWorkspacePaths(host, "HEAD", ["conf"])).rejects.toThrow(/folder conf is in its place/);
+    await expect(restoreWorkspacePaths(host, "HEAD", ["dir/inner"])).rejects.toThrow(/dir is a file now/);
+    await expect(discardFileChanges(host, "dir/inner")).rejects.toThrow(/dir is no longer a folder/);
+    expect(await readFile(path.join(host, "conf", "mine"), "utf8")).toBe("mine\n");
+    expect(await readFile(path.join(host, "dir"), "utf8")).toBe("mine too\n");
   });
 
   it("puts a file back where a folder is now, and a folder where a file is", async () => {

@@ -11,7 +11,7 @@ export { cleanupParticipantWorkspace } from "./legacy-cleanup.js";
 export { committedFileCheck, repositoryConfigFiles, repositoryControlFiles, repositoryGitDirectories } from "./control-files.js";
 export { captureWorkspaceTree, commitWorkspaceTree, createWorkspaceCheckpoint, egressConsent, egressTreeFilter, createMirrorCommit, createMirrorBundle, MirrorBundleEmptyError, MirrorTooLargeError, MirrorPrerequisiteMissingError, MirrorCheckoutTooLargeError, MirrorCheckoutIncompleteError, encryptWorkspaceCheckpointBundle, decryptWorkspaceCheckpointBundle, applyPortableWorkspaceCheckpoint, readMirrorState, adoptUnchangedPortableCheckpoint } from "./checkpoints.js";
 export { SharedSensitiveFiles } from "./shared-sensitive.js";
-export { assertRepositoryPath, changedPathsBetween, treeEntries, restoreWorkspacePaths, discardFileChanges, discardFileHunk, stageFile } from "./restore.js";
+export { assertRepositoryPath, changedPathsBetween, treeEntries, undoablePaths, restoreWorkspacePaths, discardFileChanges, discardFileHunk, stageFile } from "./restore.js";
 export { MirrorReceiver, type MirrorReceiverOptions } from "./mirror-receiver.js";
 export { WorkspaceSnapshotter } from "./snapshotter.js";
 export { adoptDirectHostedWorkspace, createHandoffBundle, handoffRef, inspectAdoptableCheckout, receiveHandoffBundle, type HandoffBundle } from "./handoff.js";
