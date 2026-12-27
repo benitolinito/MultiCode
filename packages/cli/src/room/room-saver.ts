@@ -10,8 +10,9 @@ const urgentMessages = new Set<RoomServerMessage["type"]>([
   "agent.config", "room.usage", "participant.capabilities", "workspace.checkpoint.available",
 ]);
 const urgentEvents = new Set(["turn.started", "turn.completed", "approval.requested", "input.requested", "agent.exited"]);
-const urgent = (message?: RoomServerMessage) => message !== undefined
-  && (urgentMessages.has(message.type) || (message.type === "agent.event" && urgentEvents.has(message.event.type)));
+/** A change that came without a message is the host's decision about someone away, or about who may join. */
+const urgent = (message?: RoomServerMessage) => message === undefined
+  || urgentMessages.has(message.type) || (message.type === "agent.event" && urgentEvents.has(message.event.type));
 
 /**
  * Keeps a hosted room's saved state current for a restart: 5 s after anything

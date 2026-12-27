@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { wireFrames } from "../../../protocol/src/testing/wire-fixtures.js";
 import WebSocket, { WebSocketServer } from "ws";
 import { relayDefaults, relayLimits } from "@multicode/protocol/limits";
-import { PromptStoppedError, RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomHostSnapshot, type RoomTransport } from "./room-host.js";
+import { PromptStoppedError, RoomHost, defaultQueueLimits, originalHostId, type RoomHostOptions, type RoomHostSnapshot, type RoomTransport } from "./room-host.js";
 import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
@@ -284,11 +284,44 @@ describe("RoomHost over the relay", () => {
 
     const back = await join("Mallory", undefined, undefined, { rejoin: second });
     expect(await capabilities(back)).toEqual(["viewer"]);
-    expect(onWarning).toHaveBeenLastCalledWith(expect.stringMatching(/^Mallory was away when you stopped someone from prompting.*\/grant [0-9a-f]{8} prompter/));
+    expect(onWarning).toHaveBeenLastCalledWith(expect.stringMatching(/^Mallory is back as a viewer, because you stopped someone from prompting.*\/grant [0-9a-f]{8} prompter/));
     // Whoever was here at the time, or has their roles from the host, comes back as they were.
     await leave(grace);
     expect(await capabilities(await join("Grace", undefined, undefined, { rejoin: here }))).toEqual(["viewer", "prompter"]);
     expect(await capabilities(await join("Lin", undefined, undefined, { rejoin: decided }))).toEqual(["viewer", "prompter", "reviewer"]);
+  });
+
+  it("gives the role back to those here who started as viewers, once newcomers can prompt again", async () => {
+    const onWarning = vi.fn();
+    const { room, join } = await setUp({ onWarning });
+    const rejoin = newRejoinIdentity(), watching = newRejoinIdentity();
+    const roles = (id: string) => room.participants().find((participant) => participant.id === id)?.capabilities;
+    const leave = async (client: Client) => { const { selfId } = await client.welcome; client.socket.terminate(); await vi.waitFor(() => expect(roles(selfId)).toBeUndefined()); return selfId; };
+    const lin = await leave(await join("Lin", undefined, undefined, { rejoin }));
+    const zed = await leave(await join("Zed", undefined, undefined, { rejoin: watching }));
+    const mal = (await (await join("Mal")).welcome).selfId;
+    room.setParticipantCapabilities(mal, ["viewer"]);
+
+    // Back twice as a viewer, the host is told once.
+    await leave(await join("Lin", undefined, undefined, { rejoin }));
+    const back = await join("Lin", undefined, undefined, { rejoin });
+    const grace = await join("Grace"), graceId = (await grace.welcome).selfId;
+    const watcher = (await (await join("Watcher", "viewer")).welcome).selfId;
+    expect([lin, graceId, watcher].map(roles)).toEqual([["viewer"], ["viewer"], ["viewer"]]);
+    expect(onWarning.mock.calls.filter(([text]) => /^Lin is back as a viewer/.test(text as string))).toHaveLength(1);
+
+    expect(room.allowNewcomers()).toEqual({ allowed: true });
+    expect([lin, graceId, watcher, mal].map(roles)).toEqual([["viewer", "prompter"], ["viewer", "prompter"], ["viewer"], ["viewer"]]);
+    await back.next("participant.capabilities", (message) => message.participantId === lin && message.capabilities.includes("prompter"));
+    await join("Zed", undefined, undefined, { rejoin: watching });
+    expect(roles(zed)).toEqual(["viewer", "prompter"]);
+
+    // So does giving the role back to the last person it was taken from.
+    room.setParticipantCapabilities(graceId, ["viewer"]);
+    const late = (await (await join("Late")).welcome).selfId;
+    expect(roles(late)).toEqual(["viewer"]);
+    room.setParticipantCapabilities(graceId, ["viewer", "prompter"]);
+    expect(roles(late)).toEqual(["viewer", "prompter"]);
   });
 
   it("changes the roles of someone who has left, for when they come back", async () => {
@@ -301,11 +334,17 @@ describe("RoomHost over the relay", () => {
     grace.socket.terminate();
     await vi.waitFor(() => expect(room.awayParticipants()).toEqual([{ id: selfId, name: "Grace", capabilities: ["viewer", "prompter", "reviewer"] }]));
     expect(room.setParticipantCapabilities(selfId, ["viewer"]).warning).toContain("Grace can't prompt any more");
-    expect(room.awayParticipants()).toEqual([]);
+    expect(room.awayParticipants()).toEqual([{ id: selfId, name: "Grace", capabilities: ["viewer"] }]);
     expect(room.newcomersView()).toBe(true);
     const back = await (await join("Grace", undefined, undefined, { rejoin })).welcome;
     expect(back.participants.find(({ id }) => id === selfId)?.capabilities).toEqual(["viewer"]);
     expect(() => room.setParticipantCapabilities("nobody", ["viewer"])).toThrow("no longer connected");
+    // Someone away who starts as a viewer is listed too, so the host can give them the role.
+    const lin = newRejoinIdentity(), left = await join("Lin", undefined, undefined, { rejoin: lin }), linId = (await left.welcome).selfId;
+    left.socket.terminate();
+    await vi.waitFor(() => expect(room.awayParticipants()).toEqual([{ id: linId, name: "Lin", capabilities: ["viewer"] }]));
+    room.setParticipantCapabilities(linId, ["viewer", "prompter"]);
+    expect((await (await join("Lin", undefined, undefined, { rejoin: lin })).welcome).participants.find(({ id }) => id === linId)?.capabilities).toEqual(["viewer", "prompter"]);
   });
 
   it("lets newcomers prompt again once the host gives the role back to whoever lost it", async () => {
@@ -1732,6 +1771,53 @@ describe("RoomHost over the relay", () => {
     expect((await back.next("room.error")).message).toBe("Selected model is not available in this room");
   });
 
+  it("lets everyone who joins at once ask for the files and stop the agent", async () => {
+    const onCheckpointRequest = vi.fn();
+    const own = newRejoinIdentity();
+    const { room, join, calls } = await setUp({ onCheckpointRequest, maxParticipants: 6 });
+    room.grantOwnWindow(rejoinPublicKey(own));
+    room.announceWorkspaceCheckpoint({ sequence: 1, baseCommit: "b".repeat(40), commit: "a".repeat(40), ref: "refs/multicode/checkpoints/1", bundleBytes: 10, bundleHash: "c".repeat(64), chunkCount: 1, createdAt: "2026-01-01T00:00:00.000Z" });
+    room.submitHostPrompt("Go");
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    const people = await Promise.all(Array.from({ length: 6 }, (_, index) => join(`Student ${index}`)));
+    for (const person of people) {
+      for (let index = 0; index < 30; index += 1) person.send({ type: "workspace.checkpoint.request", sequence: 1 });
+      for (let index = 0; index < 10; index += 1) person.send({ type: "agent.interrupt.request" });
+    }
+    await vi.waitFor(() => { expect(onCheckpointRequest).toHaveBeenCalledTimes(180); expect(calls.interrupts).toHaveLength(60); });
+    // Someone who takes the place of one who left has none left to add.
+    people[0]!.socket.terminate();
+    await vi.waitFor(() => expect(room.participants()).toHaveLength(5));
+    const late = await join("Student 0");
+    late.send({ type: "workspace.checkpoint.request", sequence: 1 });
+    expect((await late.next("room.error")).message).toBe("Slow down: too many requests");
+    // The host's own window has just joined as well, and is nobody new.
+    const window = await join("Ada", undefined, undefined, { rejoin: own });
+    window.send({ type: "workspace.checkpoint.request", sequence: 1 });
+    await vi.waitFor(() => expect(onCheckpointRequest).toHaveBeenCalledTimes(181));
+  });
+
+  it("runs what the host who started the room had waiting whatever the prompt limit, but not a later host's", async () => {
+    const { room } = await setUp();
+    const { transport } = await setUp();
+    const waiting = (participantId: string) => Array.from({ length: defaultQueueLimits.perParticipant + 2 }, (_, index): QueuedPrompt => ({ promptId: `${participantId}-${index}`, participantId, participantName: "Ada", text: `${index}`, submittedAt: "2026-01-01T00:00:00.000Z" }));
+    const ran = async (participantId: string) => {
+      const { options } = callbacks(), prompts: string[] = [];
+      const next: RoomHost = new RoomHost({ roomId: "ABCDEFGHJK", hostName: "Grace", key: randomBytes(32), transport, ...options, promptLimit: 1, onPrompt: async ({ text }) => {
+        prompts.push(text);
+        setTimeout(() => {
+          next.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: text });
+          next.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: text, status: "completed" });
+        }, 0);
+      }, restore: { ...room.snapshot(), queue: waiting(participantId), promptLimit: 1 } });
+      next.startDispatch();
+      await vi.waitFor(() => expect(next.snapshot().queue).toEqual([]));
+      return prompts.length;
+    };
+    expect(await ran(originalHostId)).toBe(defaultQueueLimits.perParticipant + 2);
+    expect(await ran("previous-host")).toBe(1);
+  });
+
   it("keeps a place in a full room for people it knows, and for the host's own window", async () => {
     const onWarning = vi.fn();
     const own = newRejoinIdentity();
@@ -1761,6 +1847,26 @@ describe("RoomHost over the relay", () => {
     // Whoever made room can't take it back from someone known for longer.
     const back = await Client.connect(roomJoinUrl(relayUrl, code), key, "Mal 1", undefined, undefined, { rejoin: late });
     expect(await back.next("room.error")).toMatchObject({ code: closeCode.full });
+  });
+
+  it("gives nobody's place in a full room to someone the host stopped", async () => {
+    const { room, join, relayUrl, code, key } = await setUp({ maxParticipants: 2 });
+    const [stopped, other] = [newRejoinIdentity(), newRejoinIdentity()];
+    const names = () => room.participants().map(({ name }) => name).sort();
+    const mallory = await join("Mallory", undefined, undefined, { rejoin: stopped }), again = await join("Mallory too", undefined, undefined, { rejoin: other });
+    again.socket.terminate();
+    await vi.waitFor(() => expect(names()).toEqual(["Mallory"]));
+    await join("Grace");
+    room.setParticipantCapabilities((await mallory.welcome).selfId, ["viewer"]);
+    mallory.socket.terminate();
+    await vi.waitFor(() => expect(names()).toEqual(["Grace"]));
+    room.setParticipantCapabilities((await (await join("Lin")).welcome).selfId, ["viewer", "prompter"]);
+    // Nor to whoever was away then, who may be the same person.
+    for (const rejoin of [stopped, other]) {
+      const back = await Client.connect(roomJoinUrl(relayUrl, code), key, "Mallory", undefined, undefined, { rejoin });
+      expect(await back.next("room.error")).toMatchObject({ fatal: true, code: closeCode.full });
+    }
+    expect(names()).toEqual(["Grace", "Lin"]);
   });
 
   it("warns once about frames it can't read, and has a connection that only sends them start over", async () => {

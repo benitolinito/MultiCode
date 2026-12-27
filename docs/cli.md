@@ -164,9 +164,9 @@ Accents count as a difference, and so do other lookalikes, such as `I` and `l` o
 
 `/stop` between turns stops what Claude left running in the background, such as a subagent or a command, and a reply it starts about one by itself.
 
-Because names prove nothing, you give a role by id: `/participants` (or `multicode participants`) lists them, and the first eight characters are enough. A name works only to take a role away, and only when one person uses it. The list also shows people who have left but would come back able to prompt or review, marked `away`; you can take their role, or give one, the same way.
+Because names prove nothing, you give a role by id: `/participants` (or `multicode participants`) lists them, and the first eight characters are enough. A name works only to take a role away, and only when one person uses it. The list also shows people who have left, marked `away`, with the roles they come back with; you can take their role, or give one, the same way.
 
-After you take someone's prompter role away, people the room doesn't recognise start as viewers, since that person could rejoin as someone new. So does everyone who was away at that moment, unless you had set their roles yourself: the person may have joined under a second identity before. `/allow-newcomers` lets newcomers prompt again.
+After you take someone's prompter role away, people the room doesn't recognise start as viewers, since that person could rejoin as someone new. So does everyone who was away at that moment, unless you had set their roles yourself: the person may have joined under a second identity before. `/allow-newcomers` lets newcomers prompt again, and gives the prompter role to everyone here who had to start as a viewer because of this.
 
 The terminal UI also has two commands for the host and reviewers, with a host on this version:
 

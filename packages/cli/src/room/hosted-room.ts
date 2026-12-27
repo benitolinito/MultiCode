@@ -668,7 +668,7 @@ export class HostedRoom implements HostEngine {
       agent: installedAgent(offered.agent),
       checkpointSequence: this.checkpoints.state.sequence,
       handoff: { commit: latest.commit, ref: latest.ref },
-      room_state: stateToHandOver(this.room.snapshot(), offered.limits),
+      room_state: stateToHandOver(this.room.snapshot(), offered.limits, this.room.ownWindowIds()),
     };
     return encodeCommit(header, latest.bundle);
   }

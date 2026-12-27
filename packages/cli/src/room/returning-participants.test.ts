@@ -20,7 +20,7 @@ describe("admission roles", () => {
 
   it("treats someone held as a newcomer for as long as newcomers only view", () => {
     const held: Remembered = { id: "p", capabilities: ["viewer", "prompter"], held: true };
-    expect(admissionRoles(held, undefined, false, true)).toEqual({ capabilities: ["viewer"], reviewerByInvite: false, held: false });
+    expect(admissionRoles(held, undefined, false, true)).toEqual({ capabilities: ["viewer"], reviewerByInvite: false, held: true });
     expect(admissionRoles(held, undefined, true, true)).toEqual({ capabilities: ["viewer", "prompter", "reviewer"], reviewerByInvite: true, held: true });
     expect(admissionRoles(held, undefined, false, false)).toEqual({ capabilities: ["viewer", "prompter"], reviewerByInvite: false, held: false });
   });
@@ -73,6 +73,33 @@ describe("returning participants", () => {
     expect(returning.people(false).find(({ id }) => id === "away")).toEqual(person("away", ["viewer", "prompter"]));
     returning.rolesChanged("away", ["viewer", "prompter"], false);
     expect(returning.get("away")).not.toHaveProperty("held");
+  });
+
+  it("knows people the host gave a role best, then whoever it met first, and nobody the host stopped", () => {
+    const returning = new ReturningParticipants();
+    for (const id of ["stopped", "early", "late", "chosen", "demoted", "watcher"]) returning.admitted(id, person(id, ["viewer", "prompter"]), plain);
+    returning.rolesChanged("stopped", ["viewer"], false);
+    returning.rolesChanged("chosen", ["viewer", "prompter"], false);
+    returning.rolesChanged("demoted", ["viewer", "prompter"], true);
+    returning.admitted("held", person("held", ["viewer"]), { reviewerByInvite: false, held: true });
+    returning.admitted("last", person("last", ["viewer", "prompter"]), plain);
+    const order = (newcomersView: boolean) => ["last", "held", "watcher", "demoted", "chosen", "late", "early"].sort((a, b) => returning.standingOf(a, newcomersView) - returning.standingOf(b, newcomersView));
+    expect(order(false)).toEqual(["chosen", "early", "late", "demoted", "watcher", "held", "last"]);
+    expect(order(true)).toEqual(["chosen", "early", "late", "demoted", "watcher", "last", "held"]);
+    for (const key of ["stopped", "unknown", undefined]) expect(returning.standingOf(key, true)).toBe(Infinity);
+  });
+
+  it("remembers the role someone is held from, and gives it back to those here once newcomers can prompt", () => {
+    const connected = new Set<string>();
+    const returning = new ReturningParticipants([["a", { id: "a", capabilities: ["viewer", "prompter"], held: true }], ["b", { id: "b", capabilities: ["viewer", "prompter"], held: true }]], { connected: (id) => connected.has(id), prompted: () => false });
+    const roles = admissionRoles(returning.get("a"), undefined, false, true);
+    returning.admitted("a", person("a", roles.capabilities), roles);
+    connected.add("a");
+    expect(returning.get("a")).toEqual({ id: "a", name: "a", capabilities: ["viewer", "prompter"], held: true });
+    returning.release();
+    expect(returning.get("a")).not.toHaveProperty("held");
+    // Whoever is still away is held only while newcomers view, which `admissionRoles` checks when they come back.
+    expect(admissionRoles(returning.get("b"), undefined, false, false)).toEqual({ capabilities: ["viewer", "prompter"], reviewerByInvite: false, held: false });
   });
 
   it("forgets newcomers before the people it knows, however many keys someone joins with", () => {

@@ -238,6 +238,13 @@ export const defaultQueueLimits: Readonly<QueueLimits> = Object.freeze({ perPart
 /** People whose prompter role the host took away, by participant ID; one is enough to keep newcomers from prompting. */
 const maxDemoted = 512;
 
+/**
+ * Whose the prompts are that the host who started the room had waiting when they handed it over. No prompt limit held for
+ * them, so none does now. Those of a host who got the room from someone else are `previous-host`'s, for whom one does
+ * as for anyone else.
+ */
+export const originalHostId = "original-host";
+
 /** One fewer than the transports carry, so that someone can still reach a full room to be given another's place (see `takePlace`). */
 const defaultMaxParticipants = relayDefaults.maxParticipantsPerRoom - 1;
 
@@ -257,7 +264,7 @@ const maxRateParticipants = 512;
 /** How long a request counts against its rate limit. */
 const rateWindowMs = 60_000;
 
-/** How many people's worth of requests everyone who arrived within `rateWindowMs` may make together. */
+/** How many people's worth of prompts and changes to the queue or settings everyone who arrived within `rateWindowMs` may make together. */
 const newcomerRateShare = 4;
 
 type RateWindows = Map<string, { startedAt: number; count: number }>;
@@ -332,6 +339,8 @@ export class RoomHost {
   private readonly ownWindows = new Set<string>();
   /** Whose prompter role the host took away, by participant ID; see `newcomersView`. */
   private readonly demoted: Set<string>;
+  /** Who starts as a viewer for now and the host was told of, by participant ID, so a reconnect doesn't repeat it. */
+  private readonly toldHeld = new Set<string>();
   /** The key the window the host hosts from proved itself with (`grantOwnWindow`). */
   private ownWindowKey: string | undefined;
   /**
@@ -531,9 +540,9 @@ export class RoomHost {
   /** Every name someone was here under, people who have left included, so a share can leave them all out. */
   names(): string[] { return [...this.admittedNames]; }
 
-  /** People who aren't here but whom the room gives a role to act with when they come back, for the host to see and change. */
+  /** The people the room remembers who aren't here, with the roles they come back with, for the host to see and change. */
   awayParticipants(): RolePerson[] {
-    return this.returning.people(this.newcomersView()).filter(({ id, capabilities }) => !this.findParticipant(id) && capabilities.some((capability) => capability !== "viewer"));
+    return this.returning.people(this.newcomersView()).filter(({ id }) => !this.findParticipant(id));
   }
 
   /** `images`: what the host's terminal UI attached (already checked against their types), kept as a participant's are. */
@@ -806,8 +815,22 @@ export class RoomHost {
     this.requireUnsealed();
     const allowed = this.newcomersView();
     this.demoted.clear();
-    if (allowed) this.options.onChange?.();
+    if (allowed) { this.releaseHeld(); this.options.onChange?.(); }
     return { allowed };
+  }
+
+  /** Newcomers can prompt again: so can everyone here who had to start as a viewer meanwhile, as they could by joining again. */
+  private releaseHeld(): void {
+    this.returning.release();
+    this.toldHeld.clear();
+    for (const connection of this.connections.values()) {
+      if (connection.stage !== "admitted" || !connection.roles.held) continue;
+      connection.roles = { ...connection.roles, held: false };
+      const { participant } = connection;
+      if (participant.capabilities.includes("prompter")) continue;
+      participant.capabilities = [...participant.capabilities, "prompter"];
+      this.broadcast({ type: "participant.capabilities", participantId: participant.id, capabilities: participant.capabilities });
+    }
   }
 
   /**
@@ -845,6 +868,7 @@ export class RoomHost {
     if (target) this.broadcast({ type: "participant.capabilities", participantId, capabilities: person.capabilities, ...(target.participant.hostWindow ? { hostWindow: true as const } : {}) });
     else this.options.onChange?.();
     if (hadPrompter && !hasPrompter) this.dropRefusedPrompts();
+    if (!newcomersPrompted && !this.newcomersView()) this.releaseHeld();
     const name = this.labelOf(person), warnings: string[] = [];
     // The invite proves itself under any key, so a newcomer who proves it isn't held to viewing either.
     if (invited && ((hadReviewer && !hasReviewer) || (hadPrompter && !hasPrompter))) {
@@ -880,7 +904,7 @@ export class RoomHost {
     if (!wantsToPrompt || capabilities.includes("reviewer")) return;
     const handle = shortParticipantId(participant.id);
     if (!capabilities.includes("prompter")) {
-      this.options.onWarning?.(`${name} ${known ? "was away when you stopped someone from prompting, so they are back as a viewer" : "is new to this room and joined as a viewer, because you stopped someone from prompting"}. To let them prompt: /grant ${handle} prompter. To let every newcomer: /allow-newcomers.`);
+      this.options.onWarning?.(`${name} ${known ? "is back as a viewer, because you stopped someone from prompting when they weren't here" : "is new to this room and joined as a viewer, because you stopped someone from prompting"}. To let them prompt: /grant ${handle} prompter. To let every newcomer: /allow-newcomers.`);
       return;
     }
     if (limit === null) return;
@@ -1080,7 +1104,10 @@ export class RoomHost {
     // Any reviewer, remembered ones included: a room resumed after the host updated may have them rejoin on an older client.
     if (capabilities.includes("reviewer")) this.warnOlderReviewer(participant, features, false);
     else this.warnedReviewers.delete(participant.id);
-    if (!remembered || (remembered.held && this.newcomersView())) this.noteNewcomer(participant, hello.requestedRole !== "viewer", Boolean(remembered));
+    const held = roles.held && !capabilities.includes("prompter");
+    if (!remembered || (held && !this.toldHeld.has(participant.id))) this.noteNewcomer(participant, hello.requestedRole !== "viewer", Boolean(remembered));
+    if (held) this.toldHeld.add(participant.id);
+    if (this.toldHeld.size > maxReturningParticipants) this.toldHeld.delete(this.toldHeld.values().next().value as string);
     this.options.transport.send(conn, this.session.accepted(channel));
     this.welcome(conn, {
       type: "room.welcome",
@@ -1120,8 +1147,10 @@ export class RoomHost {
       fail(roleRefusal(capability));
       return false;
     };
-    const allow = (key: string, limit: number) => {
-      if (this.allowRate(participant.id, key, limit)) return true;
+    // `share`: for what costs the host or everyone in the room. The rest is only bounded so that joining again and again
+    // gets no more than a full room of people: they all ask for the files, and may all press stop, as soon as they are in.
+    const allow = (key: string, limit: number, share = this.maxParticipants) => {
+      if (this.allowRate(participant, key, limit, share)) return true;
       fail("Slow down: too many requests");
       return false;
     };
@@ -1197,7 +1226,7 @@ export class RoomHost {
         return;
       }
       case "agent.settings.update": {
-        if (!allow("settings", 20) || !can("prompter")) return;
+        if (!allow("settings", 20, newcomerRateShare) || !can("prompter")) return;
         if (!this.agentConfig) { fail("Agent settings are not available yet"); return; }
         if (this.handoff) { fail(this.handoff); return; }
         const refusal = this.settingsRefusal(message.model, message.effort);
@@ -1214,7 +1243,7 @@ export class RoomHost {
       case "prompt.update":
       case "prompt.remove":
       case "prompt.steer": {
-        if (!allow("queue", 60) || !can("prompter")) return;
+        if (!allow("queue", 60, newcomerRateShare) || !can("prompter")) return;
         if (this.sealed) { fail(sealedMessage); return; }
         const index = this.queue.findIndex((prompt) => prompt.promptId === message.promptId);
         const queued = this.queue[index];
@@ -1275,7 +1304,7 @@ export class RoomHost {
         return;
       }
       case "prompt.submit": {
-        if (!allow("prompt", 20) || !can("prompter")) return;
+        if (!allow("prompt", 20, newcomerRateShare) || !can("prompter")) return;
         if (this.sealed) { fail(sealedMessage); return; }
         if (this.seenPromptIds.has(message.promptId)) { fail("That prompt was already submitted"); return; }
         const limited = this.promptLimitRefusal(participant);
@@ -1368,10 +1397,10 @@ export class RoomHost {
    * room the least known of those here makes room for someone the room knows better.
    */
   private takePlace(rejoinKey: string | undefined): boolean {
-    const here = [...this.connections].flatMap(([conn, connection]) => connection.stage === "admitted" && !connection.participant.hostWindow ? [{ conn, connection, standing: this.returning.standingOf(connection.rejoinKey) }] : []);
+    const here = [...this.connections].flatMap(([conn, connection]) => connection.stage === "admitted" && !connection.participant.hostWindow ? [{ conn, connection, standing: this.returning.standingOf(connection.rejoinKey, this.newcomersView()) }] : []);
     if (here.length < this.maxParticipants) return true;
     const last = here.reduce((least, other) => other.standing >= least.standing ? other : least);
-    if (last.standing <= this.returning.standingOf(rejoinKey)) return false;
+    if (last.standing <= this.returning.standingOf(rejoinKey, this.newcomersView())) return false;
     const { name } = last.connection.participant;
     this.sendTo(last.conn, { type: "room.error", message: "The room is full, and someone it knew before you came back.", fatal: true, code: closeCode.full });
     this.disconnected(last.conn);
@@ -1395,9 +1424,10 @@ export class RoomHost {
 
   /**
    * A 60-second window per participant and key, shared by every connection that participant opens. Leaving and joining
-   * again as someone new costs nothing, so people the room met less than a window ago share a further one.
+   * again as someone new costs nothing, so people the room met less than a window ago share a further one, `share` people
+   * wide. The host's own window is no newcomer.
    */
-  private allowRate(participantId: string, key: string, limit: number): boolean {
+  private allowRate({ id: participantId, hostWindow }: RoomParticipant, key: string, limit: number, share: number): boolean {
     let windows = this.rates.get(participantId);
     if (!windows) {
       windows = new Map();
@@ -1405,7 +1435,7 @@ export class RoomHost {
       if (this.rates.size > maxRateParticipants) this.rates.delete(this.rates.keys().next().value as string);
     }
     if (!countRequest(windows, key, limit)) return false;
-    return Date.now() - (this.arrivals.get(participantId) ?? -Infinity) >= rateWindowMs || countRequest(this.newcomerRates, key, limit * newcomerRateShare);
+    return hostWindow === true || Date.now() - (this.arrivals.get(participantId) ?? -Infinity) >= rateWindowMs || countRequest(this.newcomerRates, key, limit * share);
   }
 
   /** Why the prompt limit keeps a participant from one more prompt, or undefined when it doesn't; reviewers are exempt. */
@@ -1439,7 +1469,7 @@ export class RoomHost {
   private ownerRefusal(prompt: QueuedPrompt): string | undefined {
     const owner = promptOwner(prompt), limit = this.usage.promptLimit;
     if (!this.mayPrompt(owner.id)) return `${this.labelOf(owner)} can't prompt any more.`;
-    if (limit === null || this.isHostSelf(owner.id) || this.isReviewer(owner.id) || this.usage.promptsRun(owner.id) < limit) return undefined;
+    if (limit === null || this.isHostSelf(owner.id) || owner.id === originalHostId || this.isReviewer(owner.id) || this.usage.promptsRun(owner.id) < limit) return undefined;
     return `${this.labelOf(owner)} has reached the room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant.`;
   }
 
@@ -1472,7 +1502,7 @@ export class RoomHost {
   private queueRefusal(prompt: QueuedPrompt): string | undefined {
     const { perParticipant, prompts, bytes } = this.queueLimits;
     const own = this.queue.filter((queued) => queued.participantId === prompt.participantId).length;
-    if (own >= perParticipant) return `You already have ${perParticipant === 1 ? "1 prompt" : `${perParticipant} prompts`} waiting in the queue. Wait for one to run, or remove one.`;
+    if (own >= perParticipant && prompt.participantId !== originalHostId) return `You already have ${perParticipant === 1 ? "1 prompt" : `${perParticipant} prompts`} waiting in the queue. Wait for one to run, or remove one.`;
     if (this.queue.length >= prompts || this.queuedBytes() + queuedBytes(prompt) > bytes) return queueFullMessage;
     return undefined;
   }

@@ -145,7 +145,7 @@ export interface HostStatus {
   mode: "remote" | "local";
   workspacePath: string;
   participants: RoomParticipant[];
-  /** People who aren't here but come back with a role that lets them act. Absent when there are none, and from hosts before it. */
+  /** The people the room remembers who aren't here, with the roles they come back with. Absent when there are none, and from hosts before it. */
   away?: RolePerson[];
   /** Present for relay rooms. */
   relayConnected?: boolean;

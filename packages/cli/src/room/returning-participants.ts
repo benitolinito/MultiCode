@@ -11,14 +11,15 @@ type Capabilities = RoomParticipant["capabilities"];
  * key (a fresh `multicode join`, say) is a new person to the room and the
  * invite makes them a reviewer again; only replacing the invite stops that.
  * `byHost`: the host has set their roles, so they are the last to be forgotten.
- * `held`: they have the prompter role only as far as a newcomer would: while newcomers start as viewers they need the
- * reviewer invite for it. So is whoever was away when the host stopped someone from prompting, as they may be that
- * same person under another key, and whoever got the role from the invite since. The host setting their roles ends it.
+ * `held`: they have the prompter role in `capabilities` only as far as a newcomer would: while newcomers start as viewers
+ * they need the reviewer invite to use it. So is whoever was away when the host stopped someone from prompting, as they
+ * may be that same person under another key, and whoever has come since. It ends when newcomers can prompt again, or when
+ * the host sets their roles.
  * `name`: what they called themselves when last here.
  */
 export interface Remembered { id: string; name?: string; capabilities: Capabilities; reviewerByInvite?: boolean; reviewerRevoked?: boolean; byHost?: boolean; held?: boolean }
 
-/** The roles a connection gets; `held` as in `Remembered`. */
+/** The roles a connection gets; `held` as in `Remembered`, whether or not `capabilities` has the prompter role. */
 export interface AdmittedRoles { capabilities: Capabilities; reviewerByInvite: boolean; held: boolean }
 
 /** What the room knows about people when it must forget one: who is here, and who has run prompts. */
@@ -38,10 +39,11 @@ export function admissionRoles(remembered: Remembered | undefined, requestedRole
   const reviewerByInvite = inviteVerified && !remembered?.reviewerRevoked;
   let capabilities: Capabilities = remembered ? remembered.capabilities.filter((capability) => capability !== "host") : requestedRole === "viewer" ? ["viewer"] : ["viewer", "prompter"];
   const asNewcomer = newcomersView && (!remembered || remembered.held === true);
+  const held = asNewcomer && capabilities.includes("prompter");
   if (asNewcomer && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "prompter");
   if (remembered?.reviewerByInvite && !reviewerByInvite) capabilities = capabilities.filter((capability) => capability !== "reviewer");
   if (reviewerByInvite) capabilities = [...new Set<Capabilities[number]>([...capabilities, "viewer", "reviewer"])];
-  return { capabilities, reviewerByInvite, held: asNewcomer && capabilities.includes("prompter") };
+  return { capabilities, reviewerByInvite, held };
 }
 
 /** Participant ID and roles by verified rejoin key, in the order the room met them; part of RoomHost and its saved state. */
@@ -70,15 +72,24 @@ export class ReturningParticipants {
     }
   }
 
+  /** Newcomers can prompt again, so whoever is here has the role they were held from. */
+  release(): void {
+    for (const remembered of this.byKey.values()) if (this.standing.connected(remembered.id)) delete remembered.held;
+  }
+
   /**
    * How well the room knows whoever holds a rejoin key, lower for better: people the host gave a role come first, then
-   * everyone in the order the room met them, then those it doesn't remember.
+   * everyone else, then those `held` from prompting, each in the order the room met them. Last come those it doesn't
+   * remember and those the host lets only watch, who never take anyone's place.
    */
-  standingOf(rejoinKey: string | undefined): number {
+  standingOf(rejoinKey: string | undefined, newcomersView: boolean): number {
     const remembered = this.get(rejoinKey);
     if (!remembered) return Infinity;
-    const chosen = remembered.capabilities.includes("reviewer") || (remembered.byHost === true && remembered.capabilities.includes("prompter"));
-    return [...this.byKey.keys()].indexOf(rejoinKey as string) + (chosen ? 0 : maxReturningParticipants + 1);
+    const { capabilities, byHost, held, reviewerRevoked } = remembered;
+    const reviews = capabilities.includes("reviewer"), prompts = capabilities.includes("prompter");
+    if (byHost && !reviews && !prompts) return Infinity;
+    const group = reviews || (byHost && !reviewerRevoked) ? 0 : held && newcomersView ? 2 : 1;
+    return [...this.byKey.keys()].indexOf(rejoinKey as string) + group * (maxReturningParticipants + 1);
   }
 
   /** Whether someone the room remembers had this role when they were last here. */
@@ -90,13 +101,16 @@ export class ReturningParticipants {
     return [...this.byKey].map(([key, remembered]) => [key, copy(remembered)]);
   }
 
-  /** Remembers who was just admitted under `rejoinKey`. An invite role, a revoke and the host's hand in it carry over. */
+  /**
+   * Remembers who was just admitted under `rejoinKey`. An invite role, a revoke and the host's hand in it carry over, and
+   * so does the prompter role they are held from.
+   */
   admitted(rejoinKey: string, participant: RolePerson, { reviewerByInvite, held }: Pick<AdmittedRoles, "reviewerByInvite" | "held">): void {
     const before = this.byKey.get(rejoinKey);
     this.byKey.set(rejoinKey, {
       id: participant.id,
       name: participant.name,
-      capabilities: [...participant.capabilities],
+      capabilities: held ? [...new Set([...participant.capabilities, "prompter" as const])] : [...participant.capabilities],
       ...(reviewerByInvite || before?.reviewerByInvite ? { reviewerByInvite: true } : {}),
       ...(before?.reviewerRevoked ? { reviewerRevoked: true } : {}),
       ...(before?.byHost ? { byHost: true } : {}),
