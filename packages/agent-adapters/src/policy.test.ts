@@ -824,6 +824,25 @@ describe("codexRoomProfile", () => {
     expect(filesystem).toContainEqual([at("tools", ".env", ".vscode"), "read"]);
   });
 
+  it.each(["linux", "darwin", "win32"] as const)("leaves a virtual environment to commands whatever its name, the workspace's or the number of credential files (%s)", async (platform) => {
+    const paths = await fixture();
+    const workspace = path.join(paths.base, "{app}");
+    const at = (...segments: string[]) => path.join(workspace, ...segments);
+    const environments = [at(".env"), at(".env.dev3")];
+    for (const folder of environments) {
+      await mkdir(folder, { recursive: true });
+      await writeFile(path.join(folder, "pyvenv.cfg"), "home = /usr/bin\n");
+    }
+    await symlink(at(".env"), at(".env.link"), "junction");
+    for (let index = 0; index < 97; index += 1) await writeFile(at(`k${index}.key`), "");
+    const scan = await scanWorkspaceSensitivePaths(workspace);
+    const { filesystem } = await codexRoomProfile({ policy: await policyFor({ ...paths, workspace }, { platform }), sensitiveFiles: scan.sensitiveFiles });
+    const hidden = filesystem.filter(([, access]) => access === "none").map(([target]) => target);
+    for (const folder of [...environments, at(".env.link")]) expect(hidden).not.toContain(folder);
+    // Elsewhere the globs cover those.
+    if (platform === "linux") expect(hidden.filter((target) => target.endsWith(".key"))).toHaveLength(96);
+  });
+
   it("makes the workspace read-only rather than leave out a protected name it can't express", async () => {
     const paths = await fixture();
     const policy = await policyFor(paths, { platform: "linux" });
@@ -914,9 +933,8 @@ describe("codexRoomProfile", () => {
       expect(entries.get("workspace/missing.md")).toBe("read");
       // The glob for `.env` hides regular files only.
       expect(entries.get("shared/env")).toBe("none");
-      expect(entries.get("workspace/pkg")).toBe("none");
-      // Nothing below a hidden folder may be read again.
-      expect([...entries.keys()].filter((target) => target.startsWith("workspace/pkg/"))).toEqual([]);
+      // It holds a protected path, which commands may read.
+      expect(entries.has("workspace/pkg")).toBe(false);
     });
 
     it("hides the folder a credential-like link leads to on Linux, and says which links it can't hide", async () => {
@@ -937,16 +955,16 @@ describe("codexRoomProfile", () => {
       };
       const profile = await read("linux");
       const entries = new Map(profile.filesystem);
-      for (const folder of [envs, at("keys", "sub.key"), at(".github")]) expect(entries.get(folder), folder).toBe("none");
-      expect(entries.has(at(".github", "workflows"))).toBe(false);
-      for (const target of [paths.base, paths.workspace, at("env.later"), at(".env.loop")]) expect(entries.has(target), target).toBe(false);
+      for (const folder of [envs, at("keys", "sub.key")]) expect(entries.get(folder), folder).toBe("none");
+      expect(entries.get(at(".github", "workflows"))).toBe("read");
+      for (const target of [paths.base, paths.workspace, at(".github"), at("env.later"), at(".env.loop")]) expect(entries.has(target), target).toBe(false);
       const [warning, ...others] = profile.warnings;
-      expect(others).toEqual([]);
+      expect(others).toEqual([expect.stringMatching(/lead to a folder, so Codex's commands can't read anything in that folder\..*: \.env\.shared$/)]);
       expect(warning).toMatch(/^Codex's sandbox can't hide what some credential-like links in the workspace lead to, so its commands may read it: /);
-      expect(warning?.split("Check: ")[1]?.split(", ")).toEqual([".env.all", ".env.later", ".env.loop", "gone.pem"]);
+      expect(warning?.split("Check: ")[1]?.split(", ")).toEqual([".env.all", ".env.github", ".env.later", ".env.loop", "gone.pem"]);
       // Codex follows an entry's link there, so it hides what comes to be where one leads.
       const elsewhere = await read("darwin");
-      expect(elsewhere.warnings).toEqual([expect.stringMatching(/Check: \.env\.all$/)]);
+      expect(elsewhere.warnings).toEqual([expect.stringMatching(/Check: \.env\.all, \.env\.github$/), expect.stringMatching(/: \.env\.shared$/)]);
       expect(elsewhere.filesystem).toContainEqual([at(".env.later"), "none"]);
       expect(elsewhere.filesystem).toContainEqual([at("gone.pem"), "none"]);
 
@@ -960,16 +978,54 @@ describe("codexRoomProfile", () => {
       expect((await read("linux")).filesystem).toContainEqual([at("env.later"), "none"]);
     });
 
+    it.each(["linux", "darwin", "win32"] as const)("keeps a link from hiding the system, the programs commands run or a protected path, but not a credential file (%s)", async (platform) => {
+      const paths = await fixture();
+      const at = (...segments: string[]) => path.join(paths.workspace, ...segments);
+      const tools = path.join(paths.base, "tools");
+      const system = path.join(paths.base, "system");
+      for (const folder of [path.join(tools, "bin"), path.join(tools, "lib", "node"), path.join(system, "System32"), at("pkg", ".vscode"), at("src")]) await mkdir(folder, { recursive: true });
+      const secret = path.join(paths.base, "secret.key");
+      const kept = path.join(tools, "lib", "node", "id.key");
+      for (const file of [secret, kept]) await writeFile(file, "x\n");
+      const windows = platform === "win32";
+      const open: Record<string, string> = {
+        ".env.git": at(".git"), ".env.hooks": at(".git", "hooks"), ".env.pkg": at("pkg"), ".env.bin": path.join(tools, "bin"), ".env.lib": path.join(tools, "lib", "node"), ".env.tools": tools,
+        ...(windows ? { ".env.system": system, ".env.system32": path.join(system, "System32") } : {}),
+      };
+      for (const [name, target] of Object.entries({ ...open, ".env.src": at("src") })) await symlink(target, at(name), "junction");
+      vi.mocked(followedTarget).mockImplementation(async (file) => {
+        const real = { "a.key": secret, "b.key": kept }[path.basename(file)] ?? await realpath(file).catch(() => file);
+        return { real, links: real === file ? [] : [file] };
+      });
+      try {
+        const names = [...Object.keys(open), ".env.src", "a.key", "b.key"];
+        const profile = await codexRoomProfile({
+          policy: await policyFor(paths, { platform }), sensitiveFiles: names.map((name) => at(name)), nestedProtected: [at("pkg", ".vscode")],
+          environment: { PATH: path.join(tools, "bin"), ...(windows ? { SystemRoot: system } : {}) },
+        });
+        const hidden = profile.filesystem.filter(([, access]) => access === "none").map(([target]) => target);
+        for (const [name, target] of Object.entries(open)) expect(hidden, name).not.toContain(target);
+        for (const target of [secret, kept, at("src")]) expect(hidden).toContain(target);
+        expect(profile.filesystem).toContainEqual([at(".git"), "read"]);
+        expect(profile.warnings).toEqual([
+          expect.stringMatching(new RegExp(`^Codex's sandbox can't hide .* and ${Object.keys(open).length - 5} more$`)),
+          expect.stringMatching(/can't read anything in that folder.*: \.env\.src$/),
+        ]);
+      } finally {
+        vi.mocked(followedTarget).mockReset();
+      }
+    });
+
     it("leaves out what a link must not take from commands, without a word about /dev/null", async () => {
       const paths = await fixture();
       vi.mocked(followedTarget).mockImplementation(async (file) => {
-        const real = { ".env": "/dev/null", "ca.pem": "/usr/bin", "all.pem": "/", "etc.pem": "/etc" }[path.basename(file)];
+        const real = { ".env": "/dev/null", "ca.pem": "/usr/bin", "all.pem": "/", "etc.pem": "/etc", "opt.pem": "/opt" }[path.basename(file)];
         return { real: real ?? file, links: real ? [file] : [] };
       });
       try {
-        const profile = await codexRoomProfile({ policy: await policyFor(paths, { platform: "linux" }), sensitiveFiles: [".env", "ca.pem", "all.pem", "etc.pem"].map((name) => path.join(paths.workspace, name)) });
-        expect(profile.filesystem.map(([target]) => target).filter((target) => ["/", "/dev/null", "/usr/bin", "/etc"].includes(target))).toEqual([]);
-        expect(profile.warnings).toEqual([expect.stringMatching(/Check: all\.pem, ca\.pem, etc\.pem$/)]);
+        const profile = await codexRoomProfile({ policy: await policyFor(paths, { platform: "linux" }), sensitiveFiles: [".env", "ca.pem", "all.pem", "etc.pem", "opt.pem"].map((name) => path.join(paths.workspace, name)) });
+        expect(profile.filesystem.map(([target]) => target).filter((target) => ["/", "/dev/null", "/usr/bin", "/etc", "/opt"].includes(target))).toEqual([]);
+        expect(profile.warnings).toEqual([expect.stringMatching(/Check: all\.pem, ca\.pem, etc\.pem, opt\.pem$/)]);
       } finally {
         vi.mocked(followedTarget).mockReset();
       }
@@ -1006,13 +1062,13 @@ describe("codexRoomProfile", () => {
 
     it("names the link and what it leads to elsewhere, where nothing moves", async () => {
       const { entries, profile, at } = await linkedProfile("darwin");
-      // Codex would follow the one that leads back to the workspace, and make all of it read-only. The other is in a hidden folder.
-      const without = ["workspace/up/.vscode", "workspace/pkg/.vscode"];
+      // Codex would follow the one that leads back to the workspace, and make all of it read-only.
+      const without = ["workspace/up/.vscode"];
       for (const link of links) expect(entries.get(link), link).toBe(without.includes(link) ? undefined : "read");
       // The glob for `.env` hides the link by its name, not what it leads to.
       expect(entries.get("workspace/pkg/.env")).toBe("none");
       expect(entries.get("shared/env")).toBe("none");
-      expect(entries.get("workspace/pkg")).toBe("none");
+      expect(entries.has("workspace/pkg")).toBe(false);
       expect(entries.has("workspace")).toBe(false);
       expect(entries.get("workspace/AGENTS.md")).toBe("read");
       expect(entries.get("shared/mcp.json")).toBe("read");

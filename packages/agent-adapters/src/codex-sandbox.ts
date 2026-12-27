@@ -59,7 +59,10 @@ export const profileCredentialsLeftWarning = (count: number, left: number, later
   `The workspace has ${count} credential-like files, more than Codex's sandbox can hide on this system, so its commands may read the ${left} newest${later ? " and any added later" : ""}. Remove those you don't need, or keep them outside the workspace, then start the room again`;
 
 export const credentialLinksLeftWarning = (files: readonly string[]) =>
-  `Codex's sandbox can't hide what some credential-like links in the workspace lead to, so its commands may read it: a folder that holds the workspace or that commands need, something other than a file or folder, or nothing yet (MultiCode stops Codex once a file is there). Check: ${shownPaths(files)}`;
+  `Codex's sandbox can't hide what some credential-like links in the workspace lead to, so its commands may read it: a folder that holds the workspace, something commands need or that is read-only for them, something other than a file or folder, or nothing yet (MultiCode stops Codex once a file is there). Check: ${shownPaths(files)}`;
+
+export const credentialLinkFoldersWarning = (files: readonly string[]) =>
+  `Some links in the workspace have credential-like names and lead to a folder, so Codex's commands can't read anything in that folder. Rename or remove a link that isn't for credentials, then start the room again: ${shownPaths(files)}`;
 
 export const nestedUnguardedWarning = (names: readonly string[], watching: boolean) =>
   `The workspace already has ${names.join(", ")} in subfolders that Codex's sandbox can't tell apart from new ones on this system, so sandboxed commands can create new ones in other folders without asking${quarantineClause(watching)}`;

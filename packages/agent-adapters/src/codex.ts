@@ -582,7 +582,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     await policy.protectLinks(links.protectedLinks);
     const { TMPDIR } = policyOptions.environment;
-    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, nestedInSensitive, repositories, ...(TMPDIR && path.isAbsolute(TMPDIR) ? { temporary: [TMPDIR] } : {}) });
+    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, nestedInSensitive, repositories, environment: policyOptions.environment, ...(TMPDIR && path.isAbsolute(TMPDIR) ? { temporary: [TMPDIR] } : {}) });
     for (const warning of profile.warnings) this.warn(warning);
     if (profile.nestedUnguarded.length) {
       const warning = nestedUnguardedWarning(profile.nestedUnguarded, !truncated);
