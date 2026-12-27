@@ -11,6 +11,7 @@ import {
   rawName,
   restoreWorkspacePaths,
   stageFile,
+  treeEntries,
   undoablePaths,
   utf8Name,
 } from "@multicode/workspace";
