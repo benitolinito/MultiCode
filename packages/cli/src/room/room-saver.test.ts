@@ -28,6 +28,8 @@ describe("RoomSaver", () => {
     ...["prompt.queued", "prompt.updated", "prompt.removed", "prompt.steered", "prompt.started"].map(message),
     ...["agent.config", "room.usage", "participant.capabilities", "workspace.checkpoint.available"].map(message),
     ...["turn.started", "turn.completed", "approval.requested", "input.requested", "agent.exited"].map(agentEvent),
+    // What the host decides about someone away reaches nobody.
+    undefined,
   ])("saves at once after %j", async (urgent) => {
     const { saver, saves } = harness();
     saver.enable();
@@ -42,7 +44,7 @@ describe("RoomSaver", () => {
     saver.saveSoon(agentEvent("text.delta"));
     await vi.advanceTimersByTimeAsync(3_000);
     saver.saveSoon(message("participant.joined"));
-    saver.saveSoon();
+    saver.saveSoon(message("participant.left"));
     await vi.advanceTimersByTimeAsync(1_999);
     expect(saves).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
@@ -52,7 +54,7 @@ describe("RoomSaver", () => {
   it("makes one save of urgent changes that come together, without waiting out an ordinary one", async () => {
     const { saver, saves } = harness();
     saver.enable();
-    saver.saveSoon();
+    saver.saveSoon(message("participant.joined"));
     await vi.advanceTimersByTimeAsync(1_000);
     for (const type of ["prompt.queued", "prompt.started", "room.usage"]) saver.saveSoon(message(type));
     saver.saveSoon();
