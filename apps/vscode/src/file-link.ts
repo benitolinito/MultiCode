@@ -188,7 +188,8 @@ export function followLinksInside(root: string, target: string, realpath: (targe
     const realRoot = realpath(root);
     return holds(realRoot) ? realRoot : undefined;
   };
-  const names = (file: string) => file.split(paths.sep === "\\" ? /[\\/]/ : "/").filter((name) => name && name !== ".");
+  const windows = paths.sep === "\\";
+  const names = (file: string) => file.split(windows ? /[\\/]/ : "/").filter((name) => name && name !== ".");
   let base = rootOf(target);
   if (base === undefined) return undefined;
   let at = base, links = 0;
@@ -203,14 +204,17 @@ export function followLinksInside(root: string, target: string, realpath: (targe
     const next = paths.join(at, name), link = linkTarget(next);
     if (link === undefined) { at = next; continue; }
     const steps = names(link);
-    // Systems disagree on where `..` leads after a name that is a link itself.
-    if (++links > maxLinks || steps.some((step, index) => step === ".." && index > 0 && steps[index - 1] !== "..")) return undefined;
+    // `..` after a name that is a link leads out of the link's target, as walked here, but Windows takes the name back.
+    if (++links > maxLinks || (windows && rest.includes(".."))) return undefined;
     if (paths.isAbsolute(link)) {
-      const absolute = paths.resolve(link);
+      // What comes before a `..` says which root this is; from there on it is walked as written.
+      const up = steps.indexOf("..");
+      if (up >= 0 && windows) return undefined;
+      const absolute = up < 0 ? paths.resolve(link) : `/${steps.slice(0, up).join("/")}`;
       base = rootOf(absolute);
       if (base === undefined) return undefined;
       at = base;
-      rest.unshift(...names(paths.relative(base, absolute)));
+      rest.unshift(...names(paths.relative(base, absolute)), ...(up < 0 ? [] : steps.slice(up)));
     } else rest.unshift(...steps);
   }
   return at;
