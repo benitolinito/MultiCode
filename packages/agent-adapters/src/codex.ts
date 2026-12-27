@@ -1131,6 +1131,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const thread = object(result.thread);
     const threadId = string(thread?.id);
     if (!threadId) throw new Error("Codex returned no thread ID");
+    // Looked at again: opening the thread is when Codex would come to trust the project, and load its .codex folder.
+    if (this.policy) {
+      const { layers } = await this.request("config/read", { includeLayers: true, cwd: options.cwd } satisfies ConfigReadParams);
+      const trusted = loadedProjectLayer(layers);
+      if (trusted) throw new Error(trusted);
+    }
     // Fail closed: a room whose mode Codex would not keep must not open.
     const refused = refusedThreadPolicy(result, codexApprovalPolicy(mode), this.profileActive && applied(result));
     if (refused) throw new Error(refused);

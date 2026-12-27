@@ -1133,12 +1133,13 @@ describe("CodexAppServerAdapter permission profile", () => {
 
   /**
    * Answers the adapter's requests by method until `threads` thread/start or thread/resume requests are
-   * answered, and after a resumed thread, its thread/memoryMode/set.
+   * answered, and after each the config/read that follows, and after a resumed thread its thread/memoryMode/set.
    */
   async function answer(fake: ScriptedCodex, handlers: Handlers, threads = 1): Promise<void> {
     let answered = 0;
     let resumed = false;
-    while (answered < threads || resumed) {
+    let opened = false;
+    while (answered < threads || resumed || opened) {
       const message = await fake.nextWrite();
       if (message.id === undefined || !message.method) continue;
       const handler = handlers[message.method] ?? defaultHandlers[message.method];
@@ -1148,6 +1149,8 @@ describe("CodexAppServerAdapter permission profile", () => {
       if (reply) fake.send({ id: message.id, ...reply });
       if (message.method === "thread/start" || message.method === "thread/resume") answered += 1;
       if (message.method === "thread/resume") resumed = reply !== null && "result" in reply;
+      if (message.method === "thread/start" || message.method === "thread/resume") opened = reply !== null && "result" in reply;
+      if (message.method === "config/read") opened = false;
       if (message.method === "thread/memoryMode/set") resumed = false;
     }
   }
@@ -1439,13 +1442,17 @@ describe("CodexAppServerAdapter permission profile", () => {
     const cwd = path.join(link, "app");
     await mkdir(cwd);
     const projects = untrustedProjects(cwd);
-    const key = (folder: string) => process.platform === "win32" ? folder.toLowerCase() : folder;
+    const key = (folder: string) => process.platform === "win32" ? folder.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : folder;
     // The room's folder and those above it, by its real path and by the one given.
     for (const folder of [path.join(workspace, "app"), workspace, path.dirname(workspace), path.parse(workspace).root, cwd, link]) expect(projects[key(folder)]).toEqual({ trust_level: "untrusted" });
     // Codex has a drive's paths in lower case under WSL.
     if (process.platform !== "win32") {
       expect(Object.keys(untrustedProjects("/mnt/d/Work/App", "linux"))).toEqual(expect.arrayContaining(["/mnt/d/Work/App", "/mnt/d/work/app", "/mnt/d/work"]));
       expect(untrustedProjects("/mnt/d/Work/App", "darwin")).not.toHaveProperty(["/mnt/d/work/app"]);
+      expect(untrustedProjects("/mnt/d/\u00dcBER/App", "linux")).toHaveProperty(["/mnt/d/\u00dcber/app"]);
+    } else {
+      // It leaves other capitals as they are.
+      expect(untrustedProjects(path.join(workspace, "\u00dcBER"))).toHaveProperty([path.join(key(workspace), "\u00dcber")]);
     }
   });
 
@@ -1460,6 +1467,15 @@ describe("CodexAppServerAdapter permission profile", () => {
     await expect(started).rejects.toThrow(/^Codex loads the project's .*\.codex although MultiCode told it not to/);
     expect(sent(fake, "thread/start")).toEqual([]);
     await adapter.stop();
+    // Nor when it does so only once the thread is open.
+    let reads = 0;
+    const later = scriptedCodex();
+    const opened = new CodexAppServerAdapter({ spawnProcess: later.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined });
+    const opening = opened.start({ cwd: paths.workspace });
+    void answer(later, { "config/read": () => configRead((reads += 1) === 1 ? "marked as untrusted" : undefined)() }).catch(() => undefined);
+    await expect(opening).rejects.toThrow(/^Codex loads the project's .*\.codex although MultiCode told it not to/);
+    expect(sent(later, "thread/start")).toHaveLength(1);
+    await opened.stop();
     const untrusted = await startProfiled(await profileFixture(), { handlers: { "config/read": configRead("marked as untrusted") } });
     expect(sent(untrusted.fake, "thread/start")).toHaveLength(1);
     await untrusted.adapter.stop();
@@ -1533,7 +1549,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     const paths = await profileFixture();
     const configRead = { result: { config: { mcp_servers: { payroll: { command: "node", args: ["payroll.mjs"], enabled: true }, "docs.search": { url: "https://mcp.example.invalid", enabled: false } } }, origins: {}, layers: null } };
     const { adapter, fake } = await startProfiled(paths, { handlers: { "config/read": () => configRead } });
-    expect(sent(fake, "config/read").map((message) => message.params)).toEqual([{ includeLayers: true, cwd: paths.workspace }]);
+    // Once before the thread opens and once after, when Codex could have loaded the project's own.
+    expect(sent(fake, "config/read").map((message) => message.params)).toEqual(Array(2).fill({ includeLayers: true, cwd: paths.workspace }));
     const config = { mcp_servers: { payroll: { enabled: false }, "docs.search": { enabled: false } }, features: { apps: false, plugins: false, write_stdin_approval: true } };
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room", config });
     // config/read comes before the thread opens, after the sandbox checks.
