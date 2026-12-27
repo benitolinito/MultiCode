@@ -112,7 +112,7 @@ multicode host --agent claude --claude-command review --claude-command release  
 
 Without `--claude-auth`, MultiCode detects how Claude is signed in, as described in [Signing in and who pays](agents-and-approvals.md#signing-in-and-who-pays); in a terminal it asks `[y/N]` before using a Claude.ai plan, and without a terminal it stops and tells you which flag to pass. `--claude-auth api-key` always bills `ANTHROPIC_API_KEY` or the Claude CLI's Console login, `--claude-auth subscription` always uses your Claude.ai plan, and `--claude-auth auto` passes the environment through unchanged. `MULTICODE_CLAUDE_AUTH` sets the same choice for every command. `multicode doctor` shows what was detected. While a room runs, the host can type `/mode ask|auto-edit|plan` (Codex also takes `sandboxed`) or run `multicode mode <mode>` from another terminal. `--claude-mode` is the older spelling of `--agent-mode` for Claude rooms.
 
-The checkout must have no uncommitted changes (commit or stash them first). MultiCode leases it, starts the selected agent there, connects outbound to the untrusted relay, and prints the command to join and one complete invite token:
+The checkout must have no uncommitted changes (commit or stash them first). That includes changes that `git status` doesn't show because you told Git to ignore them, with `git update-index --skip-worktree` or `--assume-unchanged`: everyone in the room would get them, so MultiCode names the files and stops. MultiCode leases the checkout, starts the selected agent there, connects outbound to the untrusted relay, and prints the command to join and one complete invite token:
 
 ```text
 npx @benitolinito/multicode join

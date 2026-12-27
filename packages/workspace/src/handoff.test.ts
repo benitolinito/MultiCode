@@ -491,6 +491,8 @@ describe("room handoff workspace", () => {
     await writeFile(path.join(fresh, "app.ts"), "my local settings\n");
     await git(fresh, "update-index", "--assume-unchanged", "app.ts");
     await expect(receiveHandoffBundle({ cwd: fresh, roomId: "room", baseCommit: base, ...await handoffCommit(old, base, { "app.ts": "room\n" }) })).rejects.toThrow(/app\.ts/);
+    // One the room didn't change would become part of the room.
+    await expect(inspectAdoptableCheckout({ cwd: fresh, baseCommit: base })).rejects.toThrow(/ignore your changes to app\.ts/);
     expect(await readFile(path.join(fresh, "app.ts"), "utf8")).toBe("my local settings\n");
     expect(await refs(fresh)).toBe(before);
     expect(await git(fresh, "symbolic-ref", "--short", "HEAD")).toBe("main");

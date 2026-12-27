@@ -203,8 +203,9 @@ export async function doctor(options: { agent?: string; agentExecutable?: string
   if (inFolder) {
     // Only hosting needs a repository, so none (or one that can't host yet) is a warning: joiners run doctor anywhere.
     try {
-      const { repository, sensitivePaths } = await inspectHosting(process.cwd());
-      const blockers = hostingBlockers(repository);
+      const readiness = await inspectHosting(process.cwd());
+      const { repository, sensitivePaths } = readiness;
+      const blockers = hostingBlockers(readiness);
       console.log(`${blockers.length ? chalk.yellow("!") : chalk.green("✓")} ${out.label("Repository")} ${out.value(repository.root)} ${out.muted(`HEAD ${repository.head.slice(0, 12)}`)}`);
       for (const blocker of blockers) console.log(`  ${out.muted(`Needed to host: ${blocker}`)}`);
       if (sensitivePaths.length) console.log(`  ${out.muted(`${sensitiveFilesSummary(sensitivePaths)} Hosting asks you to confirm (--include-sensitive).`)}`);
