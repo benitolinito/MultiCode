@@ -134,6 +134,26 @@ describe("DirectTransport participant limits", () => {
     room.socket.terminate();
   });
 
+  it("takes only so many connections that it turned away and that never close", async () => {
+    transport = new DirectTransport(code, { maxConnections: 0 });
+    transport.attach({ open: () => {}, data: () => {}, close: () => {} });
+    const { port } = await transport.listen({ host: "127.0.0.1", port: 0 });
+    const sockets: WebSocket[] = [];
+    const open = () => new Promise<number>((resolve) => {
+      const socket = new WebSocket(roomJoinUrl(`ws://127.0.0.1:${port}`, code));
+      sockets.push(socket);
+      socket.on("error", () => undefined);
+      socket.once("open", () => { (socket as unknown as { _socket: Socket | null })._socket?.pause(); resolve(101); });
+      socket.once("unexpected-response", (_request, response) => { resolve(response.statusCode ?? 0); socket.terminate(); });
+    });
+    const statuses = await Promise.all(Array.from({ length: 140 }, open));
+    expect(statuses.filter((status) => status === 101)).toHaveLength(128);
+    expect(statuses.filter((status) => status === 503)).toHaveLength(12);
+    for (const socket of sockets) socket.terminate();
+    await expect.poll(open).toBe(101);
+    sockets.at(-1)?.terminate();
+  });
+
   it("delivers a burst under both the frame and byte budgets", async () => {
     const room = await directRoom();
     await admit(room);

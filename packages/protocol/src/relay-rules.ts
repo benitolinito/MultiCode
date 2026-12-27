@@ -118,9 +118,12 @@ export function resumeTokens(room: ResumeTokens): string[] { return [room.resume
  */
 export const resumeProofHeader = "x-multicode-resume-proof";
 
+/** What `resumeProofHeader` holds the SHA-256 of, in lowercase hex. */
+export const resumeProofText = (token: string): string => `multicode resume proof\0${token}`;
+
 /** What `resumeProofHeader` holds for `token`. */
 export async function resumeProof(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`multicode resume proof\0${token}`));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(resumeProofText(token)));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 

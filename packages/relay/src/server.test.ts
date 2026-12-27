@@ -3,6 +3,7 @@ import { connect, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { closeCode, encodePipeData, pipeOp, type RelayControl } from "@multicode/protocol";
+import { resumeProof, resumeProofHeader } from "@multicode/protocol/relay-rules";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { admit, Peer, relayConformance } from "./conformance.js";
@@ -383,6 +384,69 @@ describe("Node relay", () => {
     sockets[0]?.send(JSON.stringify({ t: "create" }));
     await created;
     expect(await open("192.0.2.1")).toBe(101);
+    for (const socket of sockets) socket.terminate();
+  });
+
+  it("counts everyone it turned away or replaced among the connections without a place, until they have closed", async () => {
+    const { base, server } = await start({ trustProxy: { kind: "cloudflare" }, maxParticipantsPerRoom: 1 });
+    const sockets: WebSocket[] = [];
+    const silence = (socket: WebSocket) => (socket as unknown as { _socket: Socket | null })._socket?.pause();
+    // `silent`: it reads nothing, so it never answers a close.
+    const open = async (path: string, from: string, silent = false) => {
+      const socket = new WebSocket(`${base}${path}`, { headers: { "cf-connecting-ip": from } });
+      sockets.push(socket);
+      socket.on("error", () => undefined);
+      const status = await new Promise<number>((resolve) => {
+        socket.once("open", () => { if (silent) silence(socket); resolve(101); });
+        socket.once("unexpected-response", (_request, response) => { resolve(response.statusCode ?? 0); socket.terminate(); });
+      });
+      return { socket, status };
+    };
+    const host = new Peer((await open("/v3/host", "192.0.2.1")).socket);
+    host.send({ t: "create" });
+    const { code, resumeToken } = await host.control<Extract<RelayControl, { t: "created" }>>("created");
+    // The first gets the room's one place.
+    const joined = await Promise.all(Array.from({ length: 140 }, () => open(`/v3/rooms/${code}`, "192.0.2.2", true)));
+    expect(joined.filter(({ status }) => status === 101)).toHaveLength(129);
+    expect((await open("/v3/host", "192.0.2.2")).status).toBe(503);
+
+    silence(host.socket);
+    const idle = (server as unknown as { idle: Set<unknown> }).idle;
+    const before = idle.size;
+    const next = new Peer((await open(`/v3/host?room=${code}`, "192.0.2.3")).socket);
+    next.send({ t: "resume", code, resumeToken });
+    await next.control("resumed");
+    expect(idle.size).toBe(before + 1);
+    for (const socket of sockets) socket.terminate();
+    await expect.poll(() => idle.size).toBe(0);
+  });
+
+  it("lets a room's own host in past the connections without a place, a few at a time", async () => {
+    const { base } = await start({ authenticationTimeoutMs: 60_000 });
+    const sockets: WebSocket[] = [];
+    const open = (path: string, proof?: string) => new Promise<number>((resolve) => {
+      const socket = new WebSocket(`${base}${path}`, { headers: proof ? { [resumeProofHeader]: proof } : {} });
+      sockets.push(socket);
+      socket.once("open", () => resolve(101));
+      socket.once("unexpected-response", (_request, response) => { resolve(response.statusCode ?? 0); socket.terminate(); });
+      socket.on("error", () => undefined);
+    });
+    await open("/v3/host");
+    const host = new Peer(sockets[0]!);
+    host.send({ t: "create" });
+    const { code, resumeToken } = await host.control<Extract<RelayControl, { t: "created" }>>("created");
+    await Promise.all(Array.from({ length: 128 }, () => open("/v3/host")));
+    const proof = await resumeProof(resumeToken), resume = `/v3/host?room=${code}`;
+    expect(await open(resume)).toBe(503);
+    expect(await open(resume, await resumeProof("wrong"))).toBe(503);
+    expect(await open("/v3/host?room=23456-789AB", proof)).toBe(503);
+    expect(await open(resume, proof)).toBe(101);
+    const back = new Peer(sockets.at(-1)!);
+    back.send({ t: "resume", code, resumeToken });
+    await back.control("resumed");
+    const more: number[] = [];
+    for (let index = 0; index < 10; index += 1) more.push(await open(resume, proof));
+    expect(more).toEqual([...Array<number>(8).fill(101), 503, 503]);
     for (const socket of sockets) socket.terminate();
   });
 
