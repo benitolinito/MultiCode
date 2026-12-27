@@ -761,7 +761,8 @@ export async function applyPortableWorkspaceCheckpoint(options: {
       if (prerequisite !== undefined) throw new MirrorPrerequisiteMissingError(prerequisite);
       const entries = await readdir(workspacePath);
       if (entries.length) throw new Error("Refusing to initialize a MultiCode mirror over existing files");
-      await git(workspacePath, ["init"]);
+      // The room's own hash format, which its commit ids show; older git knows only the other one, and not the option.
+      await git(workspacePath, ["init", ...(options.checkpoint.commit.length === 64 ? ["--object-format=sha256"] : [])]);
     }
     // The mirror sits deep in the user's data folder, so paths that fit on the host can pass Windows' 260 characters here.
     // Links become files holding their target: VS Code opens the mirror by itself, and Windows signs in to a server a link names.
