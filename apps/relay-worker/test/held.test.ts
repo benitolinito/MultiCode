@@ -8,7 +8,7 @@ const holdMs = 15 * 60_000;
 function setup(state: HeldState = { slots: [] }) {
   let now = 1_000_000;
   const saved: HeldState[] = [];
-  const held = new HeldBacklogs<{ bufferedAmount: number }>(state, (value) => saved.push(value), { holdMs, placeBytes: place, now: () => now });
+  const held = new HeldBacklogs<{ bufferedAmount: number }>(state, (value) => saved.push(value), { holdMs, placeBytes: place, networkPlaces: 16, now: () => now });
   return { held, saved, advance: (ms: number) => { now += ms; } };
 }
 
@@ -76,6 +76,19 @@ describe("held backlogs", () => {
     expect(held(setup(structuredClone(first.saved.at(-1)!)).held)).toEqual([5, 2, 1, 0]);
     first.held.dropped(reader);
     expect(held(first.held)).toEqual([4, 1, 1, 0]);
+  });
+
+  it("lets one network's backlogs take only so many places, however many it left at once", () => {
+    const { held } = setup({ slots: [[1_000_000 + holdMs, place]] });
+    const readers = Array.from({ length: 31 }, () => ({ bufferedAmount: place }));
+    for (const reader of readers) held.closed(reader, "participant", "a");
+    expect(held.places({ network: "a" })).toBe(31);
+    expect(held.places()).toBe(17);
+    expect(held.places({ exceptHost: true })).toBe(17);
+    held.closed({ bufferedAmount: place }, "participant", "b");
+    expect(held.places()).toBe(18);
+    for (const reader of readers.slice(0, 20)) held.dropped(reader);
+    expect(held.places()).toBe(13);
   });
 
   it("leaves out only the latest host connection's backlog for a resume", () => {

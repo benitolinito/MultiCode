@@ -367,7 +367,7 @@ export class Room extends DurableObject<Env> {
   }
 
   private heldBacklogs(state: HeldState): HeldBacklogs<WebSocket> {
-    return new HeldBacklogs<WebSocket>(state, (saved) => { void this.ctx.storage.put("held", saved); }, { holdMs: heldBacklogMs, placeBytes: maxSocketBufferedBytes });
+    return new HeldBacklogs<WebSocket>(state, (saved) => { void this.ctx.storage.put("held", saved); }, { holdMs: heldBacklogMs, placeBytes: maxSocketBufferedBytes, networkPlaces: this.maxParticipants / 2 });
   }
 
   /**

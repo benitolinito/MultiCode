@@ -38,6 +38,8 @@ export interface HeldOptions {
   holdMs: number;
   /** The bytes that make one place: the relay's per-connection bound. One connection counts for at most this much. */
   placeBytes: number;
+  /** The most places one network's backlogs count for together, so that they can't take the whole room. */
+  networkPlaces: number;
   now?: () => number;
 }
 
@@ -94,8 +96,9 @@ export class HeldBacklogs<Socket extends Backlogged> {
   }
 
   /**
-   * How many places the held backlogs take: their bytes in whole `placeBytes`. `exceptHost` leaves out the latest
-   * host connection's, for a resume by that host. `network` counts only that network's participants.
+   * How many places the held backlogs take: their bytes in whole `placeBytes`, each network's up to `networkPlaces`.
+   * `exceptHost` leaves out the latest host connection's, for a resume by that host. `network` counts only that
+   * network's participants, and all of theirs.
    */
   places(options: { exceptHost?: boolean; network?: string } = {}): number {
     let changed = this.refresh();
@@ -104,10 +107,14 @@ export class HeldBacklogs<Socket extends Backlogged> {
     if (slots.length !== this.state.slots.length) { this.state.slots = slots; changed = true; }
     if (this.state.host && (this.state.host[0] <= now || this.state.host[1] <= 0)) { delete this.state.host; changed = true; }
     if (changed) this.persist();
-    const counted = options.network === undefined ? slots : slots.filter(([, , network]) => network === options.network);
-    let total = counted.reduce((sum, [, bytes]) => sum + bytes, 0);
-    if (!options.exceptHost && options.network === undefined && this.state.host) total += this.state.host[1];
-    return Math.floor(total / this.options.placeBytes);
+    const { placeBytes, networkPlaces } = this.options;
+    // `undefined` holds what is no known network's: earlier hosts', and what was saved without one.
+    const networks = new Map<string | undefined, number>();
+    for (const [, bytes, network] of slots) networks.set(network, (networks.get(network) ?? 0) + bytes);
+    if (options.network !== undefined) return Math.floor((networks.get(options.network) ?? 0) / placeBytes);
+    let total = !options.exceptHost && this.state.host ? this.state.host[1] : 0;
+    for (const [network, bytes] of networks) total += network === undefined ? bytes : Math.min(bytes, networkPlaces * placeBytes);
+    return Math.floor(total / placeBytes);
   }
 
   /** Free the charges of sockets at hand whose backlog has all been delivered. Returns whether anything changed. */
