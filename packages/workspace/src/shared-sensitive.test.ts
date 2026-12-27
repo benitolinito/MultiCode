@@ -1,7 +1,8 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { mkdir, open, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { egressTreeFilter, SharedSensitiveFiles } from "./index.js";
 import { captureTree, execFileAsync, gitOutput, initHostRepository } from "./mirror-test-support.js";
 
@@ -86,6 +87,63 @@ describe("sensitive files the host agreed to share", () => {
     expect(await leaves(resumed)).toMatchObject({ content: "SHARED=2", withheld: [] });
     await writeFile(file, "SHARED=3\r\n");
     expect(await leaves(resumed)).toMatchObject({ content: "SHARED=3", withheld: [] });
+  }, 30_000);
+
+  it("keeps holding back what was changed while the room was paused after a later edit, until it is gone again", async () => {
+    const { host, base, file, leaves } = await room();
+    await writeFile(file, "SHARED=1\nPAUSED=1\n");
+    await sleep(1_500);
+    const resumed = await SharedSensitiveFiles.start(host, base, { confirmed: false, sharedIn: base });
+    expect(await leaves(resumed)).toMatchObject({ content: "SHARED=1", withheld: ["web/.env"] });
+    await writeFile(file, "SHARED=1\nPAUSED=1\nPORT=1\n");
+    expect(await leaves(resumed)).toMatchObject({ content: "SHARED=1", withheld: ["web/.env"] });
+    await writeFile(`${file}.tmp`, "SHARED=1\nPAUSED=1\nPORT=2\n");
+    await rename(`${file}.tmp`, file);
+    expect(await leaves(resumed)).toMatchObject({ content: "SHARED=1", withheld: ["web/.env"] });
+    await writeFile(file, "SHARED=1\n");
+    expect(await leaves(resumed)).toMatchObject({ content: "SHARED=1", withheld: [] });
+    await writeFile(file, "SHARED=1\nPORT=2\n");
+    expect(await leaves(resumed)).toMatchObject({ content: "SHARED=1\nPORT=2", withheld: [] });
+  }, 30_000);
+
+  it("isn't taken in by a new change time on another file", async () => {
+    const { host, base, file, leaves, swap } = await room();
+    const consent = await SharedSensitiveFiles.start(host, base, { confirmed: true });
+    await swap();
+    await utimes(file, new Date(), new Date());
+    // Made an hour ago, which no test can wait for.
+    const other = (await stat(file, { bigint: true })).ino;
+    const handle = await open(file);
+    const prototype = Object.getPrototypeOf(handle) as typeof handle;
+    await handle.close();
+    const real = prototype.stat as (options: { bigint: true }) => Promise<BigIntStats>;
+    const stats = vi.spyOn(prototype, "stat").mockImplementation((async function (this: typeof handle) {
+      const found = await real.call(this, { bigint: true });
+      if (found.ino === other) found.birthtimeNs = found.ctimeNs - 3_600_000_000_000n;
+      return found;
+    }) as unknown as typeof handle.stat);
+    try { expect(await leaves(consent)).toMatchObject({ content: "SHARED=1", withheld: ["web/.env"] }); } finally { stats.mockRestore(); }
+  }, 30_000);
+
+  it("shows no committed content the room wasn't sent as the old side of a diff", async () => {
+    const { host, base, file, leaves, swap } = await room();
+    const commit = () => execFileAsync("git", ["-C", host, "commit", "-qam", "wip"]);
+    const consent = await SharedSensitiveFiles.start(host, base, { confirmed: true });
+    await writeFile(file, "SHARED=2\n");
+    await leaves(consent);
+    await commit();
+    await writeFile(file, "SHARED=3\n");
+    expect((await consent.diff(["web/.env"])).text).toContain("-SHARED=2\n+SHARED=3");
+    await sleep(1_500);
+    await consent.contents(["web/.env"]);
+    await swap();
+    await leaves(consent);
+    await commit();
+    await rename(path.join(host, "web"), path.join(host, "api"));
+    await rename(path.join(host, "away"), path.join(host, "web"));
+    expect(await consent.diff(["web/.env"])).toEqual({ text: "", withheld: new Set(["web/.env"]) });
+    await rm(file);
+    expect(await consent.diff(["web/.env"])).toEqual({ text: "", withheld: new Set(["web/.env"]) });
   }, 30_000);
 
   it("shares nothing new from a host that another one handed the room to", async () => {
