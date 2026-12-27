@@ -339,6 +339,8 @@ export class RoomHost {
   private readonly ownWindows = new Set<string>();
   /** Whose prompter role the host took away, by participant ID; see `newcomersView`. */
   private readonly demoted: Set<string>;
+  /** Who starts as a viewer for now and the host was told of, by participant ID, so a reconnect doesn't repeat it. */
+  private readonly toldHeld = new Set<string>();
   /** The key the window the host hosts from proved itself with (`grantOwnWindow`). */
   private ownWindowKey: string | undefined;
   /**
@@ -538,9 +540,9 @@ export class RoomHost {
   /** Every name someone was here under, people who have left included, so a share can leave them all out. */
   names(): string[] { return [...this.admittedNames]; }
 
-  /** People who aren't here but whom the room gives a role to act with when they come back, for the host to see and change. */
+  /** The people the room remembers who aren't here, with the roles they come back with, for the host to see and change. */
   awayParticipants(): RolePerson[] {
-    return this.returning.people(this.newcomersView()).filter(({ id, capabilities }) => !this.findParticipant(id) && capabilities.some((capability) => capability !== "viewer"));
+    return this.returning.people(this.newcomersView()).filter(({ id }) => !this.findParticipant(id));
   }
 
   /** `images`: what the host's terminal UI attached (already checked against their types), kept as a participant's are. */
@@ -810,8 +812,22 @@ export class RoomHost {
     this.requireUnsealed();
     const allowed = this.newcomersView();
     this.demoted.clear();
-    if (allowed) this.options.onChange?.();
+    if (allowed) { this.releaseHeld(); this.options.onChange?.(); }
     return { allowed };
+  }
+
+  /** Newcomers can prompt again: so can everyone here who had to start as a viewer meanwhile, as they could by joining again. */
+  private releaseHeld(): void {
+    this.returning.release();
+    this.toldHeld.clear();
+    for (const connection of this.connections.values()) {
+      if (connection.stage !== "admitted" || !connection.roles.held) continue;
+      connection.roles = { ...connection.roles, held: false };
+      const { participant } = connection;
+      if (participant.capabilities.includes("prompter")) continue;
+      participant.capabilities = [...participant.capabilities, "prompter"];
+      this.broadcast({ type: "participant.capabilities", participantId: participant.id, capabilities: participant.capabilities });
+    }
   }
 
   /**
@@ -849,6 +865,7 @@ export class RoomHost {
     if (target) this.broadcast({ type: "participant.capabilities", participantId, capabilities: person.capabilities, ...(target.participant.hostWindow ? { hostWindow: true as const } : {}) });
     else this.options.onChange?.();
     if (hadPrompter && !hasPrompter) this.dropRefusedPrompts();
+    if (!newcomersPrompted && !this.newcomersView()) this.releaseHeld();
     const name = this.labelOf(person), warnings: string[] = [];
     // The invite proves itself under any key, so a newcomer who proves it isn't held to viewing either.
     if (invited && ((hadReviewer && !hasReviewer) || (hadPrompter && !hasPrompter))) {
@@ -884,7 +901,7 @@ export class RoomHost {
     if (!wantsToPrompt || capabilities.includes("reviewer")) return;
     const handle = shortParticipantId(participant.id);
     if (!capabilities.includes("prompter")) {
-      this.options.onWarning?.(`${name} ${known ? "was away when you stopped someone from prompting, so they are back as a viewer" : "is new to this room and joined as a viewer, because you stopped someone from prompting"}. To let them prompt: /grant ${handle} prompter. To let every newcomer: /allow-newcomers.`);
+      this.options.onWarning?.(`${name} ${known ? "is back as a viewer, because you stopped someone from prompting when they weren't here" : "is new to this room and joined as a viewer, because you stopped someone from prompting"}. To let them prompt: /grant ${handle} prompter. To let every newcomer: /allow-newcomers.`);
       return;
     }
     if (limit === null) return;
@@ -1084,7 +1101,10 @@ export class RoomHost {
     // Any reviewer, remembered ones included: a room resumed after the host updated may have them rejoin on an older client.
     if (capabilities.includes("reviewer")) this.warnOlderReviewer(participant, features, false);
     else this.warnedReviewers.delete(participant.id);
-    if (!remembered || (remembered.held && this.newcomersView())) this.noteNewcomer(participant, hello.requestedRole !== "viewer", Boolean(remembered));
+    const held = roles.held && !capabilities.includes("prompter");
+    if (!remembered || (held && !this.toldHeld.has(participant.id))) this.noteNewcomer(participant, hello.requestedRole !== "viewer", Boolean(remembered));
+    if (held) this.toldHeld.add(participant.id);
+    if (this.toldHeld.size > maxReturningParticipants) this.toldHeld.delete(this.toldHeld.values().next().value as string);
     this.options.transport.send(conn, this.session.accepted(channel));
     this.welcome(conn, {
       type: "room.welcome",
