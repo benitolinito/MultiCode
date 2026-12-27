@@ -410,7 +410,7 @@ export function workspaceActionSummary(event: WorkspaceActionSummaryInput): stri
   // A file's name can hold line breaks and characters that reorder text: spelled out, it stays one name in this line.
   const names = (paths: readonly string[]) => paths.map(spellOutHidden).join(", ");
   const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
-  const kept = (event.skipped.length ? `; kept ${files(event.skipped.length)} changed since then (${names(event.skipped)})` : "")
+  const kept = (event.skipped.length ? `; kept ${files(event.skipped.length)} that changed since or can't be undone safely (${names(event.skipped)})` : "")
     + (event.withheld ? `; left ${files(event.withheld)} that can hold secrets as ${event.withheld === 1 ? "it is" : "they are"}` : "");
   const forgotten = event.conversation?.turnIds.length ?? 0;
   if (event.action === "undo-turn" && forgotten) {

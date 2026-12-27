@@ -526,7 +526,7 @@ describe("reduceRoom family 4: plan, undo target, workspace actions and diffs", 
     expect(view.acceptedFiles).toEqual(["b.ts"]);
     expect(facts.filter((fact) => fact.kind === "workspaceAction")).toHaveLength(5);
     expect(run([[started("t2")]], view).view.acceptedFiles).toEqual([]);
-    expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", paths: ["a.ts"], skipped: ["b.ts"] })).toBe("Grace undid the last turn, restoring 1 file; kept 1 file changed since then (b.ts)");
+    expect(workspaceActionText({ actorName: "Grace", action: "undo-turn", paths: ["a.ts"], skipped: ["b.ts"] })).toBe("Grace undid the last turn, restoring 1 file; kept 1 file that changed since or can't be undone safely (b.ts)");
     // A name that holds a line break or reorders text stays one readable name.
     expect(workspaceActionText({ actorName: "Grace", action: "accept-file", paths: ["a\nAda made Mal a reviewer", "b\u202egnp.ts"], skipped: [] })).toBe("Grace accepted a<U+000A>Ada made Mal a reviewer, b<U+202E>gnp.ts (staged)");
   });
