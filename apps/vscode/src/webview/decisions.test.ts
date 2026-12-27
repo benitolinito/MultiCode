@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 
 const chatViewStyles = readFileSync(path.join(__dirname, "chat.css"), "utf8");
@@ -24,6 +24,10 @@ const item = (approval: Record<string, unknown>): WebviewTimelineItem => ({
   approval: { requestId: 7, approvalKind: "item/commandExecution/requestApproval", kind: "command", heading: "Run this command?", isPlan: false, truncated: false, command: "ls -la", cwd: "/w", ...approval },
 } as WebviewTimelineItem);
 const sessionOption = { id: "accept-session", decision: "accept", label: "Allow for this session", description: "This exact command in /w, until the session ends or the host revokes it" };
+/** The webview's clock, for the moment a second click has to wait. */
+let clock = 0;
+beforeEach(() => { vi.spyOn(performance, "now").mockImplementation(() => clock); });
+const later = () => { clock += 600; };
 const buttons = (card: HTMLElement) => [...card.querySelectorAll("button")] as HTMLButtonElement[];
 
 describe("renderApproval's session grant", () => {
@@ -37,6 +41,7 @@ describe("renderApproval's session grant", () => {
     session.click();
     expect(posted).toEqual([]);
     expect(session.textContent).toBe("Click again to allow for the session");
+    later();
     session.click();
     expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", scope: "session" }]);
     expect(buttons(renderApproval(item({}), false)).map((button) => button.textContent)).toEqual(["Allow", "Deny", "Stop turn"]);
@@ -49,6 +54,7 @@ describe("renderApproval's session grant", () => {
     expect(session.textContent).toBe("Allow for session without seeing all…");
     session.click();
     expect(posted).toEqual([]);
+    later();
     session.click();
     expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", acknowledgeTruncated: true, scope: "session" }]);
   });
@@ -91,6 +97,7 @@ describe("renderApproval's arguments and hidden characters", () => {
     const allow = buttons(card)[0] as HTMLButtonElement;
     allow.click();
     expect(posted).toEqual([]);
+    later();
     allow.click();
     expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", acknowledgeTruncated: true }]);
   });
@@ -121,6 +128,7 @@ describe("renderApproval's scrolling boxes", () => {
     allow.click();
     expect(posted).toEqual([]);
     expect(allow.textContent).toBe("There is more below. Click again to allow");
+    later();
     allow.click();
     expect(posted).toEqual([{ type: "approval", requestId: 7, decision: "accept", digest: "d1" }]);
 
@@ -164,6 +172,46 @@ describe("renderApproval's scrolling boxes", () => {
     expect(heading.textContent).toBe("Edit: a/long/way/down.ts → .husky/pre-commit");
     expect(heading.title).toBe(heading.textContent);
     expect(chatViewStyles).toMatch(/\.decision\.pending \.decision-meta[^{]*\{ white-space: pre-wrap; overflow-wrap: anywhere; \}/);
+  });
+});
+
+describe("renderApproval's second click", () => {
+  const press = (button: HTMLElement, key: string, repeat: boolean) => {
+    const event = new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true });
+    button.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  it("is not the other half of a double click, nor a key held down", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const allow = buttons(renderApproval(item({ incomplete: true }), false))[0] as HTMLButtonElement;
+    const click = (detail: number) => allow.dispatchEvent(new MouseEvent("click", { detail, bubbles: true }));
+    click(1);
+    expect(document.querySelector("#announcer")?.textContent).toBe("Click again to allow");
+    clock += 60;
+    click(2);
+    // A slower double click, on a system set to wait longer for its second half.
+    clock += 700;
+    click(2);
+    expect(posted).toEqual([]);
+    expect(allow.textContent).toBe("Click again to allow");
+    expect(["Enter", " "].map((key) => press(allow, key, true))).toEqual([true, true]);
+    expect(["Enter", " "].map((key) => press(allow, key, false))).toEqual([false, false]);
+    click(1);
+    expect(posted).toHaveLength(1);
+  });
+
+  it("may come from the keyboard or a screen reader, whose clicks have no count", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const allow = buttons(renderApproval(item({ incomplete: true }), false))[0] as HTMLButtonElement;
+    allow.click();
+    allow.click();
+    expect(posted).toEqual([]);
+    later();
+    allow.click();
+    expect(posted).toHaveLength(1);
   });
 });
 

@@ -353,6 +353,8 @@ function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined, wh
   return list;
 }
 
+/** A click this soon after the one that armed the button is still part of it: a double click, or a key that bounced. */
+const doubleClickMs = 500;
 /**
  * An accept that takes two clicks: the first arms the button (for 5 s, or until the next render), the second sends. For a
  * request not all seen, a cut one or one with hidden characters (`acknowledge`, which the host needs for a cut one), and
@@ -360,12 +362,18 @@ function renderFiles(files: ApprovalFileView[], diffHtml: string | undefined, wh
  */
 function confirmTwice(requestId: string | number, className: string, label: string, armed: () => string | undefined, acknowledge: boolean, scope?: 'session') {
   const button = node('button', className, label);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  button.addEventListener('click', () => {
+  let timer: ReturnType<typeof setTimeout> | undefined, armedAt = 0;
+  // Enter held down on a button clicks it again and again.
+  button.addEventListener('keydown', event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); });
+  button.addEventListener('click', event => {
+    // `detail` counts the clicks of a double click by the system's own setting, which can be slower; it is 0 or 1 for a key or a screen reader.
+    if (timer !== undefined && (event.detail > 1 || performance.now() - armedAt < doubleClickMs)) return;
     const question = timer === undefined ? armed() : undefined;
     if (question) {
       button.textContent = question;
       button.classList.add('confirming');
+      elements.announcer.textContent = question;
+      armedAt = performance.now();
       timer = setTimeout(() => { timer = undefined; button.textContent = label; button.classList.remove('confirming'); }, 5_000);
       return;
     }

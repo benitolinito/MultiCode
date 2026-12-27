@@ -271,7 +271,7 @@ function resetDocument(): void {
 }
 
 async function mount(options: { store?: Store; actions?: Partial<ChatActions> } = {}): Promise<Mounted> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame", "Date", "performance"] });
   vi.setSystemTime(fixedNow);
   consoleError = vi.spyOn(console, "error");
   const onError = (event: Event) => { errors.push((event as ErrorEvent).error ?? event); };
@@ -1037,6 +1037,7 @@ describe("decisions", () => {
     await settle(5_000);
     expect(text(allow)).toBe("Allow without seeing all…");
     await click(allow);
+    await settle(600);
     await click(allow);
     expect(m.actions.approve).toHaveBeenCalledWith(8, "accept", { acknowledgeTruncated: true, digest: shown });
   });
@@ -1062,6 +1063,7 @@ describe("decisions", () => {
     expect(text(card)).toContain("This request changed after it was first shown");
     await click(buttonByText("Allow the changed request…", card));
     expect(m.actions.approve).not.toHaveBeenCalled();
+    await settle(600);
     await click(buttonByText("Click again to allow", card));
     expect(m.actions.approve).toHaveBeenLastCalledWith(7, "accept", { acknowledgeTruncated: true, digest: digest(real) });
     // A click that was on its way to the card before it changed still names the request that card showed, so the host refuses it.
