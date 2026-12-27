@@ -128,6 +128,29 @@ describe("host git and a submodule whose .git an agent wrote", () => {
     expect(await git("show", `${linked}:f.txt`)).toBe("two");
   }, 60_000);
 
+  it.each([["beside a submodule", true], ["without one", false]])("captures every other change when a repository inside has no commit yet, %s", async (_name, submodule) => {
+    const { base, root, sub, git, gitlink } = await planted();
+    if (!submodule) {
+      await rm(sub, { recursive: true, force: true });
+      await git("commit", "-qam", "no submodule");
+    }
+    const snapshotter = await WorkspaceSnapshotter.open({ root, indexPath: path.join(base, "session", "index") });
+    await snapshotter.capture();
+    for (const name of ["[fresh]", "born"]) {
+      await mkdir(path.join(root, "apps", name), { recursive: true });
+      await run("git", ["init", "-q"], { cwd: path.join(root, "apps", name) });
+      await writeFile(path.join(root, "apps", name, "a.txt"), "a\n");
+    }
+    await run("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "--allow-empty", "-qm", "n"], { cwd: path.join(root, "apps", "born") });
+    await writeFile(path.join(root, "f.txt"), "two\n");
+    await writeFile(path.join(root, "apps", "new.txt"), "new\n");
+    for (const tree of [await captureWorkspaceTree(root), (await snapshotter.capture()).tree, (await snapshotter.capture()).tree]) {
+      expect(await git("show", `${tree}:f.txt`)).toBe("two");
+      expect(await git("ls-tree", "--name-only", `${tree}:apps`)).toBe("born\nnew.txt");
+      expect(await gitlink(tree)).toBe(submodule ? await gitlink("HEAD") : undefined);
+    }
+  }, 60_000);
+
   it("leaves out only the submodule, whatever its name, and keeps a folder's recorded case", async () => {
     const { root, git } = await planted();
     const names = ["!bang/s[1]", "^hat/sub", "-dash/sub", "]b/sub", "日本/sub", "vendor/sub"], marker = path.join(root, "..", "ran").replaceAll("\\", "/");

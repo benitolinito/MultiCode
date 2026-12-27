@@ -344,9 +344,16 @@ export async function addWorkingTree(root: string, options: { file?: string; env
   const listed = (await gitRaw(root, ["--literal-pathspecs", "ls-files", "-s", "-z", "--full-name", ...only], { ...run, encoding: "latin1" })).split("\0");
   const pathOf = (record: string) => record.slice(record.indexOf("\t") + 1);
   const gitlinks = listed.flatMap((record) => record.startsWith(`${gitlinkMode} `) ? [pathOf(record)] : []);
+  /** Repositories with no commit yet, which git can't record and refuses the whole `add` for. */
+  let unborn: string[] = [];
   if (!gitlinks.length) {
-    await gitRaw(root, [...committedAttributesArgs, ...(file === undefined ? [] : ["--literal-pathspecs"]), "add", "-A", "--", file ?? "."], run);
-    return;
+    try {
+      await gitRaw(root, [...committedAttributesArgs, ...(file === undefined ? [] : ["--literal-pathspecs"]), "add", "-A", "--", file ?? "."], run);
+      return;
+    } catch (error) {
+      if (file === undefined) unborn = await unbornRepositories(root, run);
+      if (!unborn.length) throw error;
+    }
   }
   const updateIndex = async (flags: string[], paths: string[]) => {
     if (paths.length) await gitRaw(root, [...committedAttributesArgs, "update-index", ...flags, "-z", "--stdin"], { ...run, input: Buffer.from(`${paths.join("\0")}\0`, "latin1") });
@@ -357,12 +364,36 @@ export async function addWorkingTree(root: string, options: { file?: string; env
   await updateIndex(["--force-remove"], gone);
   if (file === undefined) {
     const bracketed = listed.map(pathOf).filter((tracked) => tracked.startsWith("["));
-    const excluded: string[] = [];
-    for (const gitlink of kept) excluded.push(await excluding(root, gitlink, bracketed));
-    const input = Buffer.from([".", ...excluded].map((pathspec) => `${pathspec}\0`).join(""), "latin1");
-    await gitRaw(root, [...committedAttributesArgs, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...run, input });
+    const addAll = async () => {
+      const excluded: string[] = [];
+      for (const gitlink of kept) excluded.push(await excluding(root, gitlink, bracketed));
+      // Git names an untracked repository with a slash at the end.
+      for (const repository of unborn) excluded.push(`${await excluding(root, repository, bracketed)}/**`);
+      const input = Buffer.from([".", ...excluded].map((pathspec) => `${pathspec}\0`).join(""), "latin1");
+      await gitRaw(root, [...committedAttributesArgs, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { ...run, input });
+    };
+    try {
+      await addAll();
+    } catch (error) {
+      if (!unborn.length) unborn = await unbornRepositories(root, run);
+      if (!unborn.length) throw error;
+      await addAll();
+    }
   }
   await updateIndex(["--add", "--remove"], kept);
+}
+
+/** The untracked repositories inside `root` that have no commit yet, such as one a command just made with `git init`. */
+async function unbornRepositories(root: string, run: { env?: NodeJS.ProcessEnv; maxBuffer: number }): Promise<string[]> {
+  const others = (await gitRaw(root, ["ls-files", "--others", "--exclude-standard", "-z", "--full-name"], { ...run, encoding: "latin1" })).split("\0");
+  const unborn: string[] = [];
+  // Git lists the files of a folder, but a repository as the folder itself.
+  for (const repository of others.flatMap((other) => other.endsWith("/") ? [other.slice(0, -1)] : [])) {
+    // Records the commit it is at, as `add` would, without running git inside it; and fails when there is none.
+    const recorded = await gitRaw(root, [...committedAttributesArgs, "update-index", "--add", "-z", "--stdin"], { ...run, input: Buffer.from(`${repository}\0`, "latin1") }).then(() => true, () => false);
+    if (!recorded) unborn.push(repository);
+  }
+  return unborn;
 }
 
 /**
