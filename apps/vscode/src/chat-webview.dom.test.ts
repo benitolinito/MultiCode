@@ -1217,11 +1217,11 @@ describe("decisions", () => {
 
 describe("changes", () => {
   const files = [{ path: "src/a.ts", additions: 1, deletions: 1 }, { path: "src/b.ts", additions: 2, deletions: 0 }];
-  const changedTurn = () => [
+  const changedTurn = (changed = files) => [
     turnStarted("t1"),
     commandStarted("t1", "c1", "npm run fix"),
     commandExited("t1", "c1"),
-    workspaceDiff("t1", files, diffText([{ path: "src/a.ts", before: "old", after: "new" }, { path: "src/b.ts", before: "x", after: "y" }])),
+    workspaceDiff("t1", changed, diffText([{ path: "src/a.ts", before: "old", after: "new" }, { path: "src/b.ts", before: "x", after: "y" }])),
     turnCompleted("t1"),
   ];
 
@@ -1234,8 +1234,6 @@ describe("changes", () => {
     expect(document.querySelector('[aria-label="Accept src/a.ts"]')).not.toBeNull();
   });
 
-  it("accepts, reverts, undoes and opens a pull request from the latest card", async () => {
-    const m = await mountRoom();
   it("offers Accept again once a turn that changed nothing else on the card is over", async () => {
     const m = await mountRoom();
     // The card's own state is the same before, during and after the turn: nothing to undo, nothing staged.
@@ -1246,11 +1244,16 @@ describe("changes", () => {
     }
   });
 
-    await m.room(...changedTurn());
+  it("accepts, reverts, undoes and opens a pull request from the latest card", async () => {
+    const m = await mountRoom();
+    await m.room(...changedTurn([{ ...files[0], version: "100644 abc" }, files[1]] as typeof files));
     const card = $("#conversation .changes");
     expect(text($(".changes-title", card))).toBe("2 files changed");
     await click($('[aria-label="Accept src/a.ts"]', card));
-    expect(m.actions.acceptFile).toHaveBeenCalledWith("src/a.ts", "t1");
+    expect(m.actions.acceptFile).toHaveBeenLastCalledWith("src/a.ts", { turnId: "t1", version: "100644 abc" });
+    // A host before 0.8.3 names no versions.
+    await click($('[aria-label="Accept src/b.ts"]', card));
+    expect(m.actions.acceptFile).toHaveBeenLastCalledWith("src/b.ts", { turnId: "t1" });
     await click($('[aria-label="Discard changes to src/b.ts"]', card));
     expect(m.actions.revertFile).toHaveBeenCalledWith("src/b.ts");
     await click($("button.undo", card));

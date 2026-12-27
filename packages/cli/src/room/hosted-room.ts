@@ -11,7 +11,7 @@ import { adapterFor, agentConfigChanged, agentPolicyOptions, changeAgentMode, de
 import { activeAgentDisplayName, out, setActiveAgentDisplayName } from "../output.js";
 import { type HostRoomOptions, defaultRelayUrl, inviteUrl, joinInstructions, type JoinInstructions, parsePort, prepareHostedWorkspace, remoteUrl } from "../room-common.js";
 import { AgentPreviewWatcher, HostGitSafety, HostWorkspaceWatcher, RoomAuthority, WorkspaceWatch, commitsSince, readTurnStart, readWorkspaceDiff, type TurnStart } from "../room-workspace.js";
-import { PartialRewindError, TurnHistory, expandFileMentionsWithReport, withLastTurn } from "../workspace-actions.js";
+import { FileChangedError, PartialRewindError, TurnHistory, expandFileMentionsWithReport, withLastTurn } from "../workspace-actions.js";
 import { openPullRequest, previewPullRequest } from "../pull-request.js";
 import { executeHostCommand, type HostEngine } from "../host-commands.js";
 import { SessionGrants } from "../session-grants.js";
@@ -825,7 +825,7 @@ export class HostedRoom implements HostEngine {
         const warnTurn = (error: unknown) => { if (!safety.pausedBy(error)) reporter.warn(`Could not record the finished turn: ${error instanceof Error ? error.message : String(error)}`); };
         // The new version is announced before the turn's diff, as mirroring clients expect.
         await turns.turnCompleted(event.turnId).then(() => this.checkpoints.publish()).then(() => this.checkpoints.mirrored()).catch(warnTurn);
-        await readWorkspaceDiff(this.workspacePath, event.turnId, safety.consent).then(async (diff) => {
+        await turns.withVersions(() => readWorkspaceDiff(this.workspacePath, event.turnId, safety.consent)).then(async (diff) => {
           const commits = this.turnStart && await commitsSince(this.workspacePath, this.turnStart);
           room.publishWorkspaceDiff({ ...diff, ...(commits ? { commits } : {}) });
         }).catch(warnTurn);
@@ -841,6 +841,18 @@ export class HostedRoom implements HostEngine {
     const { relayUrl, publicUrl } = this;
     if (!this.relay) return joinInstructions(inviteUrl({ ...(publicUrl ? { publicUrl } : {}), listenHost: this.listenHost, port: this.boundPort, code: this.code, token }));
     return joinInstructions(token, relayUrl);
+  }
+
+  /** Shows the room the last turn's changes as they are now. A running turn shows its own once it ends. */
+  private async refreshDiff(): Promise<void> {
+    const shown = this.room.shownDiff;
+    if (!shown || this.turns.running) return;
+    try {
+      const diff = await this.turns.withVersions(() => readWorkspaceDiff(this.workspacePath, shown.revision, this.safety?.consent));
+      if (this.room.shownDiff === shown && !this.turns.running) this.room.publishWorkspaceDiff({ ...diff, ...(shown.commits ? { commits: shown.commits } : {}) });
+    } catch (error) {
+      if (!this.safety?.pausedBy(error)) this.deps.reporter.warn(`Could not show the latest changes: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   private publishConfig(): void {
@@ -897,11 +909,15 @@ export class HostedRoom implements HostEngine {
     } catch (error) {
       // A rewind that stopped partway: the turns it did undo are reported, so everyone's undo state stays true.
       if (error instanceof PartialRewindError) this.applied(error.applied);
+      // What to look at before accepting it after all.
+      if (error instanceof FileChangedError) await this.refreshDiff();
       throw error;
     }
     // The files first, so a rewind that fails leaves the agent remembering the turns whose files are still there.
     if (conversation && parsed.action === "rewind") event = { ...event, ...await this.rewindConversation(parsed.turnId) };
     this.applied(event);
+    // The rest of that file can then be accepted, and the change that is gone is no longer shown.
+    if (event.hunk) await this.refreshDiff();
     return event;
   }
 

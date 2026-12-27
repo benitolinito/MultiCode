@@ -43,8 +43,8 @@ export interface ChatActions {
   revertFile(file: string): void | Promise<void>;
   /** `hunk`: the `diffHunkId` the diff preview tagged the hunk with. */
   revertHunk(file: string, hunk: string): void | Promise<void>;
-  /** `turnId`: the turn whose diff the person looked at. */
-  acceptFile(file: string, turnId?: string): void | Promise<void>;
+  /** `turnId` and `version`: the turn whose changes were shown, and which content of the file (WorkspaceDiffFile.version). */
+  acceptFile(file: string, shown: { turnId?: string; version?: string }): void | Promise<void>;
   searchFiles(query: string): Promise<string[]>;
   /** `images`: pasted or dropped images, already shrunk by the webview to fit one prompt. */
   submit(text: string, settings: { model?: string; effort?: string }, images?: PromptImage[]): void | Promise<void>;
@@ -207,7 +207,7 @@ export class MultiCodeChatView implements vscode.WebviewViewProvider, vscode.Dis
       // A file's path and a prompt's id go on exactly as they are: ` a.ts` and `a.ts` are two files.
       case "revertFile": if (nonEmpty(message.file)) await this.actions.revertFile(message.file); break;
       case "revertHunk": if (nonEmpty(message.file) && typeof message.hunk === "string" && /^[A-Za-z0-9_-]{22}$/.test(message.hunk)) await this.actions.revertHunk(message.file, message.hunk); break;
-      case "acceptFile": if (nonEmpty(message.file)) await this.actions.acceptFile(message.file, ...(nonEmpty(message.turnId) ? [message.turnId] : [])); break;
+      case "acceptFile": if (nonEmpty(message.file)) await this.actions.acceptFile(message.file, { ...(nonEmpty(message.turnId) ? { turnId: message.turnId } : {}), ...(nonEmpty(message.version) ? { version: message.version } : {}) }); break;
       case "fileSearch": {
         const files = await this.actions.searchFiles(String(message.query ?? "").slice(0, 200)).catch(() => []);
         this.post({ type: "fileResults", ...(typeof message.requestId === "number" ? { requestId: message.requestId } : {}), files });

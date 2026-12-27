@@ -38,7 +38,7 @@ export interface TimelineItem {
   changes?: {
     additions: number;
     deletions: number;
-    files: Array<{ path: string; additions: number; deletions: number; binary?: boolean }>;
+    files: Array<{ path: string; additions: number; deletions: number; binary?: boolean; version?: string }>;
     /** Made during the turn; `files` are what it left uncommitted. */
     commits?: { count: number; subjects: string[] };
   };

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +8,7 @@ import { AgentPolicy } from "@multicode/agent-adapters";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffHunks } from "@multicode/protocol";
 import { WorkspaceSnapshotter, captureWorkspaceTree } from "@multicode/workspace";
+import { readWorkspaceDiff } from "./room-workspace.js";
 import { PartialRewindError, TurnHistory, expandFileMentions, expandFileMentionsWithReport, withLastTurn } from "./workspace-actions.js";
 
 const run = promisify(execFile);
@@ -206,6 +207,56 @@ describe("TurnHistory", () => {
     await turns.turnCompleted("t2");
     await turns.apply({ action: "accept-file", path: "b.txt", turnId: "t2" }, "Ben");
     expect(await staged(root)).toEqual(["a.txt", "b.txt"]);
+  });
+
+  it("accepts a file only as the diff shows it, when the request names that version", async () => {
+    const root = await repository();
+    const turns = new TurnHistory(root);
+    await writeFile(path.join(root, ".gitattributes"), "* text=auto\n");
+    await run("git", ["add", ".gitattributes"], { cwd: root });
+    await run("git", ["commit", "-q", "-m", "attributes"], { cwd: root });
+    await writeFile(path.join(root, "a.txt"), "one\ntwo\n");
+    await writeFile(path.join(root, "new.txt"), "new\n");
+    await rm(path.join(root, "b.txt"));
+    const shown = async () => new Map((await turns.withVersions(() => readWorkspaceDiff(root, "t1"))).files?.map((file) => [file.path, file.version as string]));
+    const accept = (file: string, version: string | undefined) => turns.apply({ action: "accept-file", path: file, version: version as string }, "Ben");
+    const first = await shown();
+    expect([...first.keys()].sort()).toEqual(["a.txt", "b.txt", "new.txt"]);
+
+    // Changed, created again or deleted since: none of it is what was shown.
+    await writeFile(path.join(root, "a.txt"), "one\ntwo\nthree\n");
+    await writeFile(path.join(root, "b.txt"), "back\n");
+    await rm(path.join(root, "new.txt"));
+    for (const file of first.keys()) await expect(accept(file, first.get(file)), file).rejects.toThrow(/it changed since that diff/);
+    expect(await staged(root)).toEqual([]);
+
+    // The same again, if with other line endings, which git stores alike.
+    await writeFile(path.join(root, "a.txt"), "one\r\ntwo\r\n");
+    await writeFile(path.join(root, "new.txt"), "new\n");
+    await rm(path.join(root, "b.txt"));
+    for (const file of first.keys()) await accept(file, first.get(file));
+    expect(await staged(root)).toEqual(["a.txt", "b.txt", "new.txt"]);
+  });
+
+  it.skipIf(process.platform === "win32")("doesn't accept a file that was made executable since the diff", async () => {
+    const root = await repository();
+    const turns = new TurnHistory(root);
+    await writeFile(path.join(root, "a.txt"), "changed\n");
+    const version = (await turns.withVersions(() => readWorkspaceDiff(root, "t1"))).files?.[0]?.version as string;
+    await chmod(path.join(root, "a.txt"), 0o755);
+    await expect(turns.apply({ action: "accept-file", path: "a.txt", version }, "Ben")).rejects.toThrow(/it changed since that diff/);
+  });
+
+  it("doesn't let a file that changed while the diff was read be accepted from it", async () => {
+    const root = await repository();
+    const turns = new TurnHistory(root);
+    await writeFile(path.join(root, "a.txt"), "shown\n");
+    const diff = await turns.withVersions(async () => {
+      const read = await readWorkspaceDiff(root, "t1");
+      await writeFile(path.join(root, "a.txt"), "not shown\n");
+      return read;
+    });
+    await expect(turns.apply({ action: "accept-file", path: "a.txt", version: diff.files?.[0]?.version as string }, "Ben")).rejects.toThrow(/it changed since that diff/);
   });
 
   it("reverts and accepts single files", async () => {

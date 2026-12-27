@@ -7,7 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
-import { clientFeature, closeCode, decisionDigest, decodeTransferPackage, delegatedHostIdentity, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent, type TransferOffer } from "@multicode/protocol";
+import { clientFeature, closeCode, decisionDigest, decodeTransferPackage, delegatedHostIdentity, diffHunks, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent, type TransferOffer, type WorkspaceAction, type WorkspaceDiff } from "@multicode/protocol";
 import { CodexAppServerAdapter, type CodexSpawn, createAgentAdapter, readProjectCommands } from "@multicode/agent-adapters";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
@@ -723,6 +723,40 @@ describe("HostedRoom", () => {
     const second = await turn(2, async () => undefined);
     expect(second).toMatchObject({ revision: "turn-2", files: [] });
     expect(second).not.toHaveProperty("commits");
+  });
+
+  it("shows the last turn's changes anew when one was discarded, or when a file to accept has changed since", async () => {
+    await freshRepo();
+    const lines = Array.from({ length: 30 }, (_, index) => `line ${index}`), write = (edited: string[]) => writeFile(path.join(repo, "long.txt"), `${edited.join("\n")}\n`);
+    await write(lines);
+    await run("git", ["add", "long.txt"], { cwd: repo });
+    await run("git", ["commit", "-q", "-m", "long"], { cwd: repo });
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    const published = vi.spyOn(room.room, "publishWorkspaceDiff");
+    room.room.submitHostPrompt("prompt 1");
+    await vi.waitFor(() => expect(agent.log).toContain("prompt:prompt 1"), { timeout: 10_000 });
+    const edited = lines.map((line, index) => index === 0 ? "first" : index === 29 ? "last" : line);
+    await write(edited);
+    agent.emit({ type: "turn.completed", threadId: "thread-1", turnId: "turn-1", status: "completed" });
+    await vi.waitFor(() => expect(published).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    const shown = () => published.mock.lastCall?.[0] as WorkspaceDiff;
+    const act = (action: WorkspaceAction) => room.applyWorkspaceAction(action);
+    const accept = () => act({ action: "accept-file", path: "long.txt", turnId: shown().revision, version: shown().files?.[0]?.version as string });
+
+    await act({ action: "revert-hunk", path: "long.txt", hunk: diffHunks(shown().text)[0]?.id as string });
+    expect(published).toHaveBeenCalledTimes(2);
+    expect(shown()).toMatchObject({ revision: "turn-1", files: [{ path: "long.txt", additions: 1, deletions: 1 }] });
+    expect(shown().text).not.toContain("+first");
+
+    await write(edited.map((line, index) => index === 15 ? "middle" : line));
+    await expect(accept()).rejects.toThrow(/it changed since that diff/);
+    expect(published).toHaveBeenCalledTimes(3);
+    expect(shown().text).toContain("+middle");
+    await accept();
+    expect((await run("git", ["diff", "--cached", "--name-only"], { cwd: repo })).stdout.trim()).toBe("long.txt");
+    expect(published).toHaveBeenCalledTimes(3);
   });
 
   it("(d) settles done with 'ended' after an IPC end", async () => {

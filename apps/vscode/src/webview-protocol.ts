@@ -38,7 +38,7 @@ export type WebviewMessage =
   | { type: "rewindToPrompt"; promptId?: string | undefined }
   | { type: "revertFile"; file?: string | undefined }
   | { type: "revertHunk"; file?: string | undefined; hunk?: string | undefined }
-  | { type: "acceptFile"; file?: string | undefined; turnId?: string | undefined }
+  | { type: "acceptFile"; file?: string | undefined; turnId?: string | undefined; version?: string | undefined }
   | { type: "fileSearch"; requestId?: number | undefined; query?: string | undefined }
   | { type: "submit"; requestId?: number | undefined; text?: string | undefined; model?: string | undefined; effort?: string | undefined; images?: unknown }
   | { type: "agentSettings"; model?: string | undefined; effort?: string | undefined }
