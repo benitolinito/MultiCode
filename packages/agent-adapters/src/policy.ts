@@ -1,4 +1,4 @@
-import { type FileHandle, lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
+import { type FileHandle, lstat, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -84,8 +84,9 @@ export interface PolicyAccess {
  * unreadable, and it can hold registry publish tokens. Only an install from a
  * private registry that needs those tokens fails in the sandbox. Claude Code's
  * and Codex's own settings can hold an API key or the tokens of MCP servers,
- * and `.claude/backups` holds copies of `.claude.json`. The agents read them
- * outside the sandbox.
+ * `.claude/backups` holds copies of `.claude.json`, and Codex keeps its logins
+ * to MCP servers in `.codex/.credentials.json`. The agents read them outside
+ * the sandbox. presentCredentialPaths adds more, for files that are there.
  */
 export const credentialPathNames: readonly string[] = [
   ".ssh",
@@ -97,6 +98,7 @@ export const credentialPathNames: readonly string[] = [
   ".config/git/credentials",
   ".codex/auth.json",
   ".codex/config.toml",
+  ".codex/.credentials.json",
   ".claude/.credentials.json",
   ".claude/settings.json",
   ".claude/backups",
@@ -127,7 +129,7 @@ export const credentialPathVariables: Readonly<Record<string, readonly string[]>
   CLOUDSDK_CONFIG: [""],
   DOCKER_CONFIG: ["config.json"],
   NPM_CONFIG_USERCONFIG: [""],
-  CODEX_HOME: ["auth.json", "config.toml"],
+  CODEX_HOME: ["auth.json", "config.toml", ".credentials.json"],
   CLAUDE_CONFIG_DIR: [".credentials.json", ".claude.json", "settings.json", "backups"],
   GNUPGHOME: [""],
   AWS_SHARED_CREDENTIALS_FILE: [""],
@@ -162,6 +164,25 @@ export function relocatedCredentialPaths(environment: NodeJS.ProcessEnv, platfor
     }
   }
   return [...new Set(found)];
+}
+
+/**
+ * More credential files, of those that are there: Codex's named profiles (`<name>.config.toml`), which hold what its
+ * `config.toml` can, the copies older versions of Claude Code left of `.claude.json`, and Yarn's settings when they
+ * hold a token, since Yarn doesn't run at all where it can't read them.
+ */
+async function presentCredentialPaths(home: string, environment: NodeJS.ProcessEnv): Promise<string[]> {
+  const moved = (variable: string) => { const folder = environment[variable]?.trim(); return folder && path.isAbsolute(folder) ? [folder] : []; };
+  const named = async (folder: string, name: RegExp) => (await readdir(folder).catch(() => [])).filter((entry) => name.test(entry)).map((entry) => path.join(folder, entry));
+  const yarn = path.join(home, ".yarnrc.yml");
+  const yarnToken = await readFile(yarn, "utf8").then((settings) => /npmAuth(?:Token|Ident)/.test(settings), () => false);
+  return [
+    ...await Promise.all([
+      ...[path.join(home, ".codex"), ...moved("CODEX_HOME")].map((folder) => named(folder, /\.config\.toml$/i)),
+      ...[home, ...moved("CLAUDE_CONFIG_DIR")].map((folder) => named(folder, /^\.claude\.json\.backup/i)),
+    ]),
+    yarnToken ? [yarn] : [],
+  ].flat();
 }
 
 /** Whether a `path.relative` result leaves its base; a name like `..foo` does not. */
@@ -363,12 +384,14 @@ export class AgentPolicy {
     const platform = options.platform ?? process.platform;
     const home = path.resolve(options.home ?? homedir());
     const workspace = await realpath(options.workspace);
+    const environment = options.environment ?? process.env;
     const dataDirectory = options.dataDirectory ?? path.join(home, ".multicode");
     const [hostControl, credentials, gitDirectories] = await Promise.all([
       Promise.all([dataDirectory, ...(options.hostControlPaths ?? [])].filter(Boolean).map(anchor)),
       Promise.all([
         ...credentialPathNames.map((name) => path.join(home, name)),
-        ...relocatedCredentialPaths(options.environment ?? process.env, platform, home),
+        ...relocatedCredentialPaths(environment, platform, home),
+        ...await presentCredentialPaths(home, environment),
       ].map(anchor)),
       Promise.all([path.join(workspace, ".git"), ...(options.gitDirectories ?? [])].map(anchor)),
     ]);

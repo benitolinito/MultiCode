@@ -668,6 +668,7 @@ describe("codexRoomProfile", () => {
       ["home/.config/git/credentials", "none"],
       ["home/.codex/auth.json", "none"],
       ["home/.codex/config.toml", "none"],
+      ["home/.codex/.credentials.json", "none"],
       ["home/.claude/.credentials.json", "none"],
       ["home/.claude/settings.json", "none"],
       ["home/.claude/backups", "none"],
@@ -1089,7 +1090,7 @@ describe("codexRoomProfile", () => {
     const expected = [
       moved("cargo", "credentials"), moved("cargo", "credentials.toml"), moved("xdg", "gh"), moved("xdg", "gcloud"), moved("xdg", "git", "credentials"),
       moved("codex", "auth.json"), moved("codex", "config.toml"), moved("npmrc"), moved("kube", "a"), moved("kube", "b"),
-      ...[".credentials.json", ".claude.json", "settings.json", "backups"].map((name) => moved("claude", name)),
+      ...[".credentials.json", ".claude.json", "settings.json", "backups"].map((name) => moved("claude", name)), moved("codex", ".credentials.json"),
     ];
     expect(relocatedCredentialPaths(environment).sort()).toEqual([...expected].sort());
     const policy = await AgentPolicy.create({ workspace: paths.workspace, home: paths.home, environment });
@@ -1101,6 +1102,21 @@ describe("codexRoomProfile", () => {
     const profile = await codexRoomProfile({ policy });
     for (const target of expected) expect(profile.filesystem, target).toContainEqual([target, "none"]);
     expect(profile.filesystem.some(([target]) => target.includes("relative") || target === moved("bin"))).toBe(false);
+  });
+
+  it("covers Codex's named profiles, old copies of Claude Code's settings and a Yarn token, where they are", async () => {
+    const paths = await fixture();
+    const moved = path.join(paths.base, "moved-codex");
+    for (const folder of [path.join(paths.home, ".codex"), moved]) await mkdir(folder, { recursive: true });
+    const secret = [path.join(paths.home, ".codex", "work.config.toml"), path.join(moved, "home.config.toml"), path.join(paths.home, ".claude.json.backup"), path.join(paths.home, ".claude.json.backup.1700000000000")];
+    for (const file of secret) await writeFile(file, "token");
+    const yarn = path.join(paths.home, ".yarnrc.yml");
+    const denied = async () => (await AgentPolicy.create({ workspace: paths.workspace, home: paths.home, environment: { CODEX_HOME: moved } })).credentialPaths();
+    await writeFile(yarn, "nodeLinker: node-modules\n");
+    expect(await denied()).toEqual(expect.arrayContaining([...secret, path.join(paths.home, ".codex", ".credentials.json")]));
+    expect(await denied()).not.toContain(yarn);
+    await writeFile(yarn, "npmRegistries:\n  //registry.example:\n    npmAuthToken: t\n");
+    expect(await denied()).toContain(yarn);
   });
 
   it("leaves out a moved store that is the home directory, holds it or is a filesystem root", async () => {
