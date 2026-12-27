@@ -257,7 +257,7 @@ const maxRateParticipants = 512;
 /** How long a request counts against its rate limit. */
 const rateWindowMs = 60_000;
 
-/** How many people's worth of requests everyone who arrived within `rateWindowMs` may make together. */
+/** How many people's worth of prompts and changes to the queue or settings everyone who arrived within `rateWindowMs` may make together. */
 const newcomerRateShare = 4;
 
 type RateWindows = Map<string, { startedAt: number; count: number }>;
@@ -1117,8 +1117,10 @@ export class RoomHost {
       fail(roleRefusal(capability));
       return false;
     };
-    const allow = (key: string, limit: number) => {
-      if (this.allowRate(participant.id, key, limit)) return true;
+    // `share`: for what costs the host or everyone in the room. The rest is only bounded so that joining again and again
+    // gets no more than a full room of people: they all ask for the files, and may all press stop, as soon as they are in.
+    const allow = (key: string, limit: number, share = this.maxParticipants) => {
+      if (this.allowRate(participant, key, limit, share)) return true;
       fail("Slow down: too many requests");
       return false;
     };
@@ -1194,7 +1196,7 @@ export class RoomHost {
         return;
       }
       case "agent.settings.update": {
-        if (!allow("settings", 20) || !can("prompter")) return;
+        if (!allow("settings", 20, newcomerRateShare) || !can("prompter")) return;
         if (!this.agentConfig) { fail("Agent settings are not available yet"); return; }
         if (this.handoff) { fail(this.handoff); return; }
         const refusal = this.settingsRefusal(message.model, message.effort);
@@ -1211,7 +1213,7 @@ export class RoomHost {
       case "prompt.update":
       case "prompt.remove":
       case "prompt.steer": {
-        if (!allow("queue", 60) || !can("prompter")) return;
+        if (!allow("queue", 60, newcomerRateShare) || !can("prompter")) return;
         if (this.sealed) { fail(sealedMessage); return; }
         const index = this.queue.findIndex((prompt) => prompt.promptId === message.promptId);
         const queued = this.queue[index];
@@ -1272,7 +1274,7 @@ export class RoomHost {
         return;
       }
       case "prompt.submit": {
-        if (!allow("prompt", 20) || !can("prompter")) return;
+        if (!allow("prompt", 20, newcomerRateShare) || !can("prompter")) return;
         if (this.sealed) { fail(sealedMessage); return; }
         if (this.seenPromptIds.has(message.promptId)) { fail("That prompt was already submitted"); return; }
         const limited = this.promptLimitRefusal(participant);
@@ -1392,9 +1394,10 @@ export class RoomHost {
 
   /**
    * A 60-second window per participant and key, shared by every connection that participant opens. Leaving and joining
-   * again as someone new costs nothing, so people the room met less than a window ago share a further one.
+   * again as someone new costs nothing, so people the room met less than a window ago share a further one, `share` people
+   * wide. The host's own window is no newcomer.
    */
-  private allowRate(participantId: string, key: string, limit: number): boolean {
+  private allowRate({ id: participantId, hostWindow }: RoomParticipant, key: string, limit: number, share: number): boolean {
     let windows = this.rates.get(participantId);
     if (!windows) {
       windows = new Map();
@@ -1402,7 +1405,7 @@ export class RoomHost {
       if (this.rates.size > maxRateParticipants) this.rates.delete(this.rates.keys().next().value as string);
     }
     if (!countRequest(windows, key, limit)) return false;
-    return Date.now() - (this.arrivals.get(participantId) ?? -Infinity) >= rateWindowMs || countRequest(this.newcomerRates, key, limit * newcomerRateShare);
+    return hostWindow === true || Date.now() - (this.arrivals.get(participantId) ?? -Infinity) >= rateWindowMs || countRequest(this.newcomerRates, key, limit * share);
   }
 
   /** Why the prompt limit keeps a participant from one more prompt, or undefined when it doesn't; reviewers are exempt. */

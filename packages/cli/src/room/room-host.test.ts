@@ -1732,6 +1732,32 @@ describe("RoomHost over the relay", () => {
     expect((await back.next("room.error")).message).toBe("Selected model is not available in this room");
   });
 
+  it("lets everyone who joins at once ask for the files and stop the agent", async () => {
+    const onCheckpointRequest = vi.fn();
+    const own = newRejoinIdentity();
+    const { room, join, calls } = await setUp({ onCheckpointRequest, maxParticipants: 6 });
+    room.grantOwnWindow(rejoinPublicKey(own));
+    room.announceWorkspaceCheckpoint({ sequence: 1, baseCommit: "b".repeat(40), commit: "a".repeat(40), ref: "refs/multicode/checkpoints/1", bundleBytes: 10, bundleHash: "c".repeat(64), chunkCount: 1, createdAt: "2026-01-01T00:00:00.000Z" });
+    room.submitHostPrompt("Go");
+    room.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: "turn-1" });
+    const people = await Promise.all(Array.from({ length: 6 }, (_, index) => join(`Student ${index}`)));
+    for (const person of people) {
+      for (let index = 0; index < 30; index += 1) person.send({ type: "workspace.checkpoint.request", sequence: 1 });
+      for (let index = 0; index < 10; index += 1) person.send({ type: "agent.interrupt.request" });
+    }
+    await vi.waitFor(() => { expect(onCheckpointRequest).toHaveBeenCalledTimes(180); expect(calls.interrupts).toHaveLength(60); });
+    // Someone who takes the place of one who left has none left to add.
+    people[0]!.socket.terminate();
+    await vi.waitFor(() => expect(room.participants()).toHaveLength(5));
+    const late = await join("Student 0");
+    late.send({ type: "workspace.checkpoint.request", sequence: 1 });
+    expect((await late.next("room.error")).message).toBe("Slow down: too many requests");
+    // The host's own window has just joined as well, and is nobody new.
+    const window = await join("Ada", undefined, undefined, { rejoin: own });
+    window.send({ type: "workspace.checkpoint.request", sequence: 1 });
+    await vi.waitFor(() => expect(onCheckpointRequest).toHaveBeenCalledTimes(181));
+  });
+
   it("keeps a place in a full room for people it knows, and for the host's own window", async () => {
     const onWarning = vi.fn();
     const own = newRejoinIdentity();
