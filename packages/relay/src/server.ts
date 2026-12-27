@@ -557,8 +557,10 @@ export class RelayServer {
     if (resumeOnly) { this.refuse(socket, relayText.createRefused, closeCode.busy); return; }
     const full = this.networkLimitReached(ownerIp);
     if (full) { this.refuse(socket, relayText.networkFull(full), closeCode.busy); return; }
-    if (this.rooms.size >= this.maxRooms) this.abandonedRoom()?.close(relayText.hostGone);
-    if (this.rooms.size >= this.maxRooms || this.lastRoomsReserved(ownerIp)) { this.refuse(socket, "The relay has reached its room limit; try again later", closeCode.busy); return; }
+    // Asked first: a room is closed only for one that then opens.
+    const reserved = this.lastRoomsReserved(ownerIp);
+    if (!reserved && this.rooms.size >= this.maxRooms) this.abandonedRoom()?.close(relayText.hostGone);
+    if (reserved || this.rooms.size >= this.maxRooms) { this.refuse(socket, "The relay has reached its room limit; try again later", closeCode.busy); return; }
     let code = generateRoomCode();
     while (this.rooms.has(code)) code = generateRoomCode();
     const resumeToken = randomBytes(32).toString("base64url");

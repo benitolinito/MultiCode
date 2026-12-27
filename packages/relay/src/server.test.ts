@@ -450,6 +450,34 @@ describe("Node relay", () => {
     for (const socket of sockets) socket.terminate();
   });
 
+  it("closes no abandoned room for a network it then refuses", async () => {
+    const { base } = await start({ maxRooms: 4, maxRoomsPerIp: 2, trustProxy: { kind: "cloudflare" } });
+    const hosts: Peer[] = [];
+    const ask = async (from: string, path: string, message: object) => {
+      const host = new Peer(new WebSocket(`${base}${path}`, { headers: { "cf-connecting-ip": from } }));
+      hosts.push(host);
+      await new Promise((resolve) => host.socket.once("open", resolve));
+      host.send(message);
+      return { host, reply: await host.next<{ t: string; code: string; resumeToken: string }>((value) => "text" in value) };
+    };
+    const create = (from: string) => ask(from, "/v3/host", { t: "create" });
+    const [away] = [await create("192.0.2.1"), await create("192.0.2.2"), await create("192.0.2.3"), await create("192.0.2.4")];
+    const { code, resumeToken } = away!.reply;
+    const waiting = new WebSocket(`${base}/v3/rooms/${code}`);
+    await new Promise((resolve) => waiting.once("open", resolve));
+    const hostAway = new Promise((resolve) => waiting.on("message", (data) => { if (data.toString().includes("away")) resolve(undefined); }));
+    away!.host.socket.terminate();
+    await hostAway;
+    waiting.terminate();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 90_000);
+    try {
+      expect((await create("192.0.2.2")).reply.t).toBe("error");
+      expect((await ask("192.0.2.1", `/v3/host?room=${code}`, { t: "resume", code, resumeToken })).reply.t).toBe("resumed");
+    } finally { clock.mockRestore(); }
+    for (const { socket } of hosts) socket.terminate();
+  });
+
   it("keeps its last rooms for networks that have none", async () => {
     const { base } = await start({ maxRooms: 8, maxRoomsPerIp: 3, trustProxy: { kind: "cloudflare" } });
     const hosts: Peer[] = [];
