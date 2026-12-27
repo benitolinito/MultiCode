@@ -1,4 +1,4 @@
-import { closeCode, maxPipeFrameBytes, type RelayControl } from "@multicode/protocol";
+import { closeCode, generateRoomCode, maxPipeFrameBytes, type RelayControl } from "@multicode/protocol";
 import { resumeProof, resumeProofHeader } from "@multicode/protocol/relay-rules";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -79,6 +79,29 @@ describe("Cloudflare Worker relay bounds", { timeout: 90_000 }, () => {
     while (codes.length < 1_300 && !codes.includes(closeCode.busy)) codes.push(...await Promise.all(Array.from({ length: 50 }, () => outcome("198.51.100.9"))));
     expect(new Set(codes)).toEqual(new Set([closeCode.notFound, closeCode.busy]));
     expect(await outcome("203.0.113.9")).toBe(closeCode.notFound);
+  });
+
+  it("lets a room's host back in however many connections its network makes, and not everyone who says they hold a room", async () => {
+    const worker = await startWorker();
+    workers.push(worker);
+    const [home, neighbour] = ["2001:db8:1:1::1", "2001:db8:1:2::1"];
+    const host = await open(worker, "/v3/host", home);
+    host.send({ t: "create" });
+    const { code, resumeToken } = await host.control<Created>("created");
+    const resume = async (room: string, token: string) => {
+      const peer = await open(worker, `/v3/host?room=${room}`, home, { [resumeProofHeader]: await resumeProof(token) });
+      peer.send({ t: "resume", code: room, resumeToken: token });
+      return await Promise.race([peer.closed.then((close) => close.code), peer.control("resumed").then(() => "resumed" as const, () => 0)]);
+    };
+    // Each names another room, since a room itself also limits how often one network may ask.
+    const flood = () => Promise.all(Array.from({ length: 50 }, () => resume(generateRoomCode(), "made up")));
+    const results: Array<number | string> = [];
+    for (let round = 0; round < 40 && !results.includes(closeCode.busy); round += 1) results.push(...await flood());
+    expect(new Set(results)).toEqual(new Set([closeCode.notFound, closeCode.busy]));
+    // The rest of the /48 is not held to what one /64 did.
+    const other = await open(worker, "/v3/rooms/23456-789AB", neighbour);
+    expect((await other.closed).code).toBe(closeCode.notFound);
+    await expect.poll(() => resume(code, resumeToken), { timeout: 15_000, interval: 50 }).toBe("resumed");
   });
 
   it("goes on counting an open room against its network, however old its claim", async () => {

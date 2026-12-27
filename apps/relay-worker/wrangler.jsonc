@@ -9,11 +9,14 @@
       { "name": "NETWORKS", "class_name": "Network" }
     ]
   },
-  // What one network (an IPv4 address or IPv6 /48) may ask of the rooms a minute, counted by Cloudflare before a room is
-  // woken: connections, and reads by people who watch in a browser (about 50 a minute each). The numbers in
-  // `namespace_id` only have to be unique in the account.
+  // What one network may ask of the rooms a minute, counted by Cloudflare before a room is woken: connections, by IPv4
+  // address or IPv6 /64 and, for all of an IPv6 /48 together, four times as many; hosts let on to their room past those
+  // (see `resumeChance`); and reads by people who watch in a browser (about 50 a minute each), by IPv4 address or IPv6
+  // /48. The numbers in `namespace_id` only have to be unique in the account.
   "ratelimits": [
     { "name": "CONNECTION_RATE", "namespace_id": "3301", "simple": { "limit": 600, "period": 60 } },
+    { "name": "WIDE_CONNECTION_RATE", "namespace_id": "3303", "simple": { "limit": 2400, "period": 60 } },
+    { "name": "RESUME_RATE", "namespace_id": "3304", "simple": { "limit": 300, "period": 60 } },
     { "name": "VIEWER_RATE", "namespace_id": "3302", "simple": { "limit": 3000, "period": 60 } }
   ],
   // The free plan supports only SQLite-backed Durable Objects.

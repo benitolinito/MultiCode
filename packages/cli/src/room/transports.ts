@@ -25,7 +25,7 @@ import {
   type Place,
   type RelayControl,
 } from "@multicode/protocol";
-import { resumeProof, resumeProofHeader } from "@multicode/protocol/relay-rules";
+import { idleLimitReached, resumeProof, resumeProofHeader } from "@multicode/protocol/relay-rules";
 import { KeyedBuckets, TokenBucket, networkGroup, networkKey, relayDefaults, relayLimits, roomJoinLimit } from "@multicode/protocol/limits";
 import { deliver, refuse, turnAway } from "@multicode/relay";
 import WebSocket, { WebSocketServer } from "ws";
@@ -502,6 +502,8 @@ export class DirectTransport implements RoomTransport {
   private events: RoomTransportEvents | undefined;
   private readonly connections = new Map<number, DirectConnection>();
   private readonly joins = new KeyedBuckets(roomJoinLimit);
+  /** Connections turned away or dropped that are still closing, with their wider network. */
+  private readonly idle = new Map<WebSocket, string>();
   private nextConnection = 1;
   private boundPort = 0;
   private readonly maxConnections: number;
@@ -518,7 +520,13 @@ export class DirectTransport implements RoomTransport {
       port,
       maxPayload: maxPipeFrameBytes,
       perMessageDeflate: false,
-      verifyClient: (info: { req: IncomingMessage }) => this.admits(info.req),
+      verifyClient: (info: { req: IncomingMessage }, answer: (admitted: boolean, status?: number) => void) => {
+        if (!this.admits(info.req)) { answer(false, 401); return; }
+        // As a relay does, for the ones that hold no place in the room.
+        const group = networkGroup(networkKey(info.req.socket.remoteAddress ?? "unknown"));
+        const crowded = idleLimitReached(this.idle.size, [...this.idle.values()].filter((other) => other === group).length);
+        answer(!crowded, 503);
+      },
     });
     this.server = server;
     server.on("connection", (socket, request) => this.accept(socket, networkKey(request.socket.remoteAddress ?? "unknown")));
@@ -594,9 +602,9 @@ export class DirectTransport implements RoomTransport {
     // A malformed frame is an error, which would end the host if nothing listened, as on a connection being refused.
     socket.on("error", () => socket.terminate());
     const busy = { code: closeCode.busy, reason: relayText.placesBusy, fatal: false };
-    if (!this.joins.take(networkGroup(network)).allowed) { turnAway(socket, busy); return; }
+    if (!this.joins.take(networkGroup(network)).allowed) { this.release(socket, network, busy); return; }
     const place = findPlace([...this.connections.values()], { network, limit: this.maxConnections, hostPresent: true, now: Date.now() });
-    if (!place.ok) { turnAway(socket, place); return; }
+    if (!place.ok) { this.release(socket, network, place); return; }
     if (place.displaces) this.dropConnection(place.displaces, busy);
     const conn = this.nextConnection++;
     const connection: DirectConnection = {
@@ -620,9 +628,18 @@ export class DirectTransport implements RoomTransport {
 
   /** As a relay does: one the host admitted, if it has a backlog, keeps its place until that is gone with it, within seconds; any other gives it up at once. */
   private dropConnection(connection: DirectConnection, verdict: { code: number; reason: string; fatal: boolean }): void {
-    const behind = connection.stage === "admitted" && connection.socket.bufferedAmount > 0;
-    turnAway(connection.socket, verdict);
-    if (!behind) this.forget(connection);
+    if (connection.stage === "admitted" && connection.socket.bufferedAmount > 0) { turnAway(connection.socket, verdict); return; }
+    this.release(connection.socket, connection.network, verdict);
+    this.forget(connection);
+  }
+
+  /** Drop a connection that has no place, or gives it up now: it counts against its network until it has closed. */
+  private release(socket: WebSocket, network: string, verdict: { code: number; reason: string; fatal: boolean }): void {
+    if (socket.readyState !== WebSocket.CLOSED) {
+      this.idle.set(socket, networkGroup(network));
+      socket.once("close", () => this.idle.delete(socket));
+    }
+    turnAway(socket, verdict);
   }
 
   private forget(connection: DirectConnection): void {

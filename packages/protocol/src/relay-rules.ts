@@ -20,6 +20,7 @@ export const relayText = Object.freeze({
   setupTimedOut: "Room setup timed out",
   badSetup: "Expected a room create or resume request",
   createRefused: "Could not create the room; try again",
+  networkBusy: "This network has made too many connections to the relay; try again in a minute",
   networkFull: (limit: number) => `This network already has ${limit} open rooms`,
   hostReconnecting: "The host is reconnecting; that message was not delivered.",
   rateLimited: "Rate limit exceeded",
@@ -118,9 +119,12 @@ export function resumeTokens(room: ResumeTokens): string[] { return [room.resume
  */
 export const resumeProofHeader = "x-multicode-resume-proof";
 
+/** What `resumeProofHeader` holds the SHA-256 of, in lowercase hex. */
+export const resumeProofText = (token: string): string => `multicode resume proof\0${token}`;
+
 /** What `resumeProofHeader` holds for `token`. */
 export async function resumeProof(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`multicode resume proof\0${token}`));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(resumeProofText(token)));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
