@@ -4076,6 +4076,20 @@ describe("Codex turns that overlap", () => {
     await adapter.stop();
   });
 
+  it.each(["ask", "sandboxed"] as const)("stops a sub-agent from Sandboxed mode that still works when the room's turn goes on in a stricter one (%s)", async (mode) => {
+    const { fake, adapter, events, turn } = await running({ permissionMode: "sandboxed" });
+    turn("turn/completed", "thr_1", "turn_1", "completed");
+    await adapter.setPermissionMode(mode);
+    const steering = adapter.steer({ promptId: "prompt_2", text: "Also this" });
+    await reply(fake, "turn_2");
+    await steering;
+    await fake.flush();
+    const stopped = mode === "ask" ? [{ threadId: "thr_child", turnId: "child_1" }] : [];
+    expect(written(fake, "turn/interrupt").map((message) => message.params)).toEqual(stopped);
+    expect(events.filter((event) => event.type === "agent.status" && event.text.startsWith("A sub-agent from Sandboxed mode"))).toEqual(stopped.map(() => expect.objectContaining({ threadId: "thr_1", turnId: "turn_1", tone: "warning" })));
+    await adapter.stop();
+  });
+
   it("gives Codex a message sent while only its sub-agents work, in the same room turn", async () => {
     const { fake, adapter, events, turn } = await running();
     turn("turn/completed", "thr_1", "turn_1", "completed");

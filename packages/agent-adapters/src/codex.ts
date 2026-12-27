@@ -1273,6 +1273,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Records the policy the turn Codex just started runs under, and says so if the room's mode changed meanwhile. */
   private turnApplied(state: CodexAdapterPolicyState): void {
     this.applied = state;
+    // One still working from an earlier Codex turn of the room's turn would go on without asking.
+    if (state.approval !== "on-request") {
+      const free = [...this.childTurns].filter(([, child]) => this.childApprovals.get(child.threadId) === "on-request");
+      for (const [turnId, child] of free) this.stopSubagent(child.threadId, turnId);
+      if (free.length) this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "warning", "A sub-agent from Sandboxed mode was still working without asking, so it was stopped. Codex can start a new one.", { turnId: free[0]?.[0], tone: "warning" })));
+    }
     if (state.mode !== undefined && state.mode !== this.permissionMode) this.noteModeLater();
   }
 

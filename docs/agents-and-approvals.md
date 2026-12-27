@@ -47,7 +47,7 @@ MultiCode refuses to start Codex when its own configuration forces full access, 
 
 ### Sub-agents
 
-Codex can start sub-agents that work beside it. The room sees the commands they run, the files they change and the tools they call as steps of the turn that started them, but not what they write, which is their report to Codex. They work under the same mode, and one that Codex started in Sandboxed mode is stopped if it gets more work after the room moves to a stricter mode. Their approval requests come to the room like Codex's own. The turn ends once Codex and its sub-agents are done, and **Stop** stops them all; a message sent while only sub-agents are still working goes to Codex in the same turn.
+Codex can start sub-agents that work beside it. The room sees the commands they run, the files they change and the tools they call as steps of the turn that started them, but not what they write, which is their report to Codex. They work under the same mode, and one that Codex started in Sandboxed mode is stopped if it gets more work, or is still working when Codex's next turn starts, after the room moves to a stricter mode. Their approval requests come to the room like Codex's own. The turn ends once Codex and its sub-agents are done, and **Stop** stops them all; a message sent while only sub-agents are still working goes to Codex in the same turn.
 
 ### Background processes
 
