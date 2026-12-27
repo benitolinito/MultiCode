@@ -2,6 +2,50 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
+## Unreleased
+
+- Security: update if you host rooms with people you don't fully trust. This release closes gaps in how credentials, approvals and undo are handled; the points below are the ones you may notice.
+- **Undo and rewind no longer delete or overwrite newer work** where a file and a folder swapped places in a turn, where git now ignores a file, or where only the case of a name changed and the file was edited since. Such files are left as they are and named.
+- **If you run your own relay, update it.** One network can no longer hold more connections open than its limit by having them refused, and a full relay no longer closes a room whose host is away for someone it then refuses. On Cloudflare, `wrangler.jsonc` has two new rate limits (`WIDE_CONNECTION_RATE` and `RESUME_RATE`): take them over if you keep your own copy.
+
+**Rooms and people**
+
+- When a room is full, someone you stopped from prompting no longer takes the place of someone else.
+- A whole group can join at once and get the files or press **Stop** without being told to slow down.
+- After you hand a room you started to someone else, the prompts you had waiting still run, even with a prompt limit.
+- `/participants` lists everyone who has left, viewers included, so you can give any of them a role by ID. A role you change for someone who has left is saved at once.
+- `/allow-newcomers`, or giving the role back to whoever lost it, now also lets everyone prompt who had to start as a viewer meanwhile.
+- A host whose connection dropped gets back into its room even when others on the same network have used up the connections the relay allows it.
+
+**Agents**
+
+- Claude in Plan only asks the room before it fetches a web page, as it does in the other modes, and so does a subagent that a repository's settings give auto mode.
+- **Stop** also works in the moment a Claude prompt is starting with another model or reasoning level.
+- Sandboxed commands, and Codex's file access, no longer reach Codex's MCP logins and named profiles, older copies of `~/.claude.json`, or a `~/.yarnrc.yml` that holds a registry token.
+- Claude's sandboxed commands no longer get variables such as `GITHUB_PAT`, `OPENAI_KEY`, `SENTRY_DSN` or `SLACK_WEBHOOK_URL`. A command that needs one asks to run outside the sandbox.
+- Codex rooms find credential files also in a workspace with thousands of links, such as a pnpm monorepo, and no longer switch to ask mode there.
+- Codex rooms on Windows: Codex no longer loads the project's `.codex` folder when the workspace's path has a capital letter such as `É`.
+- Codex rooms: a sub-agent from Sandboxed mode that is still working after the room moved to a stricter mode is stopped when Codex's next turn starts.
+- Codex rooms: a link with a credential-like name no longer hides the system, the programs commands run or `.git` from commands, and a Python virtual environment stays open whatever its name. A folder that can no longer be looked into is named.
+- Agents no longer ask before they edit files that only have Lefthook in their name, such as `docs/lefthook.md`. Lefthook's settings still ask, in `.config` too.
+- On Windows, Claude can use a path as Git Bash writes it (`/c/project/a.ts`) for a file in the workspace.
+
+**Sharing files and undo**
+
+- A tracked `.env` that was changed while the room was paused stays on the host's machine, also after later edits, until the host resumes with `--include-sensitive`. The live diff no longer shows a committed version the room wasn't sent.
+- A room doesn't start, and isn't taken over, while the checkout has changes that Git was told to ignore (`--skip-worktree` or `--assume-unchanged`), since everyone would get them. MultiCode names the files and says how to settle them. Sparse checkouts work as before.
+- A Git repository that a turn created or cloned inside the workspace no longer blocks undo, and one without a commit no longer stops the room from sharing files. Undo leaves such repositories, and submodules, as they are.
+- On Windows, undo no longer writes through a link that took a folder's place.
+- Rooms in SHA-256 repositories can be mirrored to participants.
+
+**VS Code**
+
+- A plan's code blocks and tables no longer scroll inside the plan: long lines wrap, and scrolling the plan to its end shows all of it.
+- Allowing a request taller than the conversation takes a second click until you have had its first and last lines on screen, and the "decision waiting" button takes you to the start of such a request first. A double click, or Enter held down, no longer counts as both steps.
+- Accept comes back on the changes card when a turn ends. It stages a file only as the diff showed it: if the file changed since, MultiCode says so and shows the current changes (needs a 0.8.3 host).
+- After you discard one change in a file, the changes card shows what is left.
+- The warning about changed settings files in a trusted shared workspace also covers folders reached through links such as `sub/../config`, and chat links through them open.
+
 ## 0.8.2
 
 - Security: update if you host rooms with people you don't fully trust, or take rooms over from others. This release closes more ways around the room's approvals and file protections; the points below are the ones you may notice.

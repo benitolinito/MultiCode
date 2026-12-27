@@ -1,6 +1,10 @@
 <h1>Changelog</h1>
 <p>What changed in MultiCode for VS Code and the terminal.</p>
 <p>For downloads and release dates, visit <a href="https://github.com/benitolinito/MultiCode/releases">GitHub Releases</a>.</p>
+<h2>0.8.3</h2>
+<p><strong>Security:</strong> update if you host rooms with people you don’t fully trust. More credential files and secret variables are kept from the agents’ sandboxed commands, Claude asks the room before it fetches a web page in Plan only, and accepting a file stages it only as the diff showed it.</p>
+<p>Undo and rewind no longer delete or overwrite newer work when a file and a folder swapped places, git now ignores a file, or only the case of a name changed. Files that can’t be undone safely are left as they are and named.</p>
+<p>A room doesn’t start while the checkout has changes that Git was told to ignore, since everyone would get them. If you run your own relay, update it.</p>
 <h2>0.8.2</h2>
 <p><strong>Security:</strong> update if you host rooms with people you don’t fully trust, or take rooms over from others. MultiCode no longer runs programs it finds in the project itself, more kinds of credential, hook and CI files are protected, and Codex rooms no longer load the project’s <code>.codex</code> folder.</p>
 <p>If you host with <code>npx</code>, install MultiCode instead: <code>npm install -g @benitolinito/multicode</code>, then <code>multicode host</code>. In a repository, <code>npx</code> would run a copy that the project itself contains.</p>
