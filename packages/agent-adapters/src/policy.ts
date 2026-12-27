@@ -851,7 +851,7 @@ const readmePolicyRows: ReadonlyArray<{ label: string; provider: AgentProvider; 
  * publish; policy-docs.test.ts keeps the page in step with it.
  */
 export function agentPolicyMarkdown(): string {
-  const cell = (items: readonly string[]) => items.length ? items.join("; ").replaceAll("|", "\\|") : "Nothing";
+  const cell = (items: readonly string[]) => items.length ? items.join("; ").replace(/[|*]/g, "\\$&") : "Nothing";
   const rows = readmePolicyRows.map(({ label, provider, mode, enforcement, claudeShell, nestedUnblocked }) => {
     const summary = agentPolicySummary(provider, mode, enforcement, [], claudeShell, undefined, nestedUnblocked ? nestedGlobbedNames : []);
     return `| ${label} | ${cell(summary.withoutApproval)} | ${cell(summary.alwaysAsks)} | ${cell(summary.neverAllowed)} |`;
@@ -869,7 +869,7 @@ const protectedNames: readonly string[] = protectedWorkspaceRules.flatMap((rule)
  */
 export const codexProtectedIfPresent: readonly string[] = [
   "CLAUDE.local.md", "AGENTS.override.md", "*.code-workspace",
-  ".pre-commit-config.yaml", "lefthook.*", ".lefthook.*", "lefthook-local.*", ".lefthook-local.*",
+  ".pre-commit-config.yaml", "*lefthook*.yml", "*lefthook*.yaml", "*lefthook*.toml", "*lefthook*.json*",
   ".yarnrc.yml", ".yarnrc",
   ".github/actions", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "bitbucket-pipelines.yml", "Jenkinsfile",
 ];
