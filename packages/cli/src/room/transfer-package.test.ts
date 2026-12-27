@@ -3,7 +3,7 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { HostIdentity, newHostIdentity, newRejoinIdentity, rejoinPublicKey, type TranscriptEntry, type TransferOffer } from "@multicode/protocol";
+import { HostIdentity, delegatedHostIdentity, newHostIdentity, newRejoinIdentity, promptOwner, rejoinPublicKey, type TranscriptEntry, type TransferOffer } from "@multicode/protocol";
 import { captureWorkspaceTree, createHandoffBundle, egressConsent } from "@multicode/workspace";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RoomHostSnapshot } from "./room-host.js";
@@ -103,6 +103,24 @@ describe("HandoffTarget", () => {
     const resumed = HostIdentity.restore(loaded.room.code, loaded.room.secret, loaded.room.hostIdentity);
     expect(resumed?.delegations).toEqual([expect.objectContaining({ key: rejoinPublicKey(identity) })]);
     expect(JSON.stringify(loaded.room)).not.toContain(saved.privateKey);
+  });
+
+  it("tells the prompts of the host who started the room from those of a host who was given it", async () => {
+    const { secret, saved } = newHostIdentity(), between = newRejoinIdentity(), code = "ABCDE-FGHJK";
+    const first = new HostIdentity(code, secret, saved);
+    const second = new HostIdentity(code, secret, delegatedHostIdentity(code, secret, first.delegate(rejoinPublicKey(between)), between));
+    const queue = [{ ...prompt("host", "One"), editedBy: [] }, { ...prompt("u1", "Theirs"), editedBy: [{ participantId: "host", participantName: "Ada" }] }];
+    const owners = async (from: HostIdentity) => {
+      const { fresh, base, bundle, offer, header } = await handoff();
+      const { store, identity, handoffTarget } = await target(fresh, putInPlace("installed"));
+      await handoffTarget.applyPackage(offer, (await encodePackage({ baseCommit: base, handoff: bundle, summary: "" })).plaintext);
+      await handoffTarget.applyCommit(offer, encodeCommit({ ...header, room: { ...header.room, secret, hostDelegations: from.delegate(rejoinPublicKey(identity)) }, room_state: { ...header.room_state, queue } }));
+      const loaded = await store.load(fresh);
+      if (loaded.status !== "ok") throw new Error(`expected a saved room, got ${loaded.status}`);
+      return loaded.room.room.queue.map((entry) => promptOwner(entry).id);
+    };
+    expect(await owners(first)).toEqual(["original-host", "original-host"]);
+    expect(await owners(second)).toEqual(["previous-host", "previous-host"]);
   });
 
   it("refuses a room whose secret isn't the invite's, or that came without its host's signature", async () => {
@@ -321,6 +339,8 @@ describe("HandoffTarget", () => {
     expect(handed.promptRecords).toEqual([{ name: "Ada", text: "Fix #1" }]);
     const usage = new RoomUsage(null, handed);
     expect(["host", "u3", "u1"].map((id) => usage.promptsRun(id))).toEqual([0, 2, 2]);
+    // The windows the old host hosted from are the old host too.
+    expect(stateToHandOver(state, undefined, ["u1"]).queue).toMatchObject([{ participantId: "previous-host" }]);
     // All of it still counts toward the room's cap.
     expect(usage.spentUsd()).toBe(3);
     expect(usage.report().usage.map(({ name, prompts }) => [name, prompts])).toEqual([["Ada", 4], ["Bob", 2]]);

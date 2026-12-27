@@ -238,6 +238,13 @@ export const defaultQueueLimits: Readonly<QueueLimits> = Object.freeze({ perPart
 /** People whose prompter role the host took away, by participant ID; one is enough to keep newcomers from prompting. */
 const maxDemoted = 512;
 
+/**
+ * Whose the prompts are that the host who started the room had waiting when they handed it over. No prompt limit held for
+ * them, so none does now. Those of a host who got the room from someone else are `previous-host`'s, for whom one does
+ * as for anyone else.
+ */
+export const originalHostId = "original-host";
+
 /** One fewer than the transports carry, so that someone can still reach a full room to be given another's place (see `takePlace`). */
 const defaultMaxParticipants = relayDefaults.maxParticipantsPerRoom - 1;
 
@@ -1439,7 +1446,7 @@ export class RoomHost {
   private ownerRefusal(prompt: QueuedPrompt): string | undefined {
     const owner = promptOwner(prompt), limit = this.usage.promptLimit;
     if (!this.mayPrompt(owner.id)) return `${this.labelOf(owner)} can't prompt any more.`;
-    if (limit === null || this.isHostSelf(owner.id) || this.isReviewer(owner.id) || this.usage.promptsRun(owner.id) < limit) return undefined;
+    if (limit === null || this.isHostSelf(owner.id) || owner.id === originalHostId || this.isReviewer(owner.id) || this.usage.promptsRun(owner.id) < limit) return undefined;
     return `${this.labelOf(owner)} has reached the room's limit of ${limit === 1 ? "1 prompt" : `${limit} prompts`} per participant.`;
   }
 
@@ -1472,7 +1479,7 @@ export class RoomHost {
   private queueRefusal(prompt: QueuedPrompt): string | undefined {
     const { perParticipant, prompts, bytes } = this.queueLimits;
     const own = this.queue.filter((queued) => queued.participantId === prompt.participantId).length;
-    if (own >= perParticipant) return `You already have ${perParticipant === 1 ? "1 prompt" : `${perParticipant} prompts`} waiting in the queue. Wait for one to run, or remove one.`;
+    if (own >= perParticipant && prompt.participantId !== originalHostId) return `You already have ${perParticipant === 1 ? "1 prompt" : `${perParticipant} prompts`} waiting in the queue. Wait for one to run, or remove one.`;
     if (this.queue.length >= prompts || this.queuedBytes() + queuedBytes(prompt) > bytes) return queueFullMessage;
     return undefined;
   }

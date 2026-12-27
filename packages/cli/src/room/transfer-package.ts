@@ -17,7 +17,7 @@ import { exportClaudeTranscript, installClaudeTranscript, parseSandboxDomains, t
 import { canonicalRoomCode, decodeTransferPackage, delegatedHostIdentity, encodeTransferPackage, hostDelegationsSchema, invitedHostKey, promptAuthorText, type RejoinIdentity, type TranscriptEntry, type TransferOffer } from "@multicode/protocol";
 import { adoptDirectHostedWorkspace, inspectAdoptableCheckout, receiveHandoffBundle } from "@multicode/workspace";
 import { z } from "zod";
-import type { RoomHostSnapshot } from "./room-host.js";
+import { originalHostId, type RoomHostSnapshot } from "./room-host.js";
 import { defaultRelayUrl, remoteUrl } from "../room-common.js";
 import { currentRoomStateVersion, parseSavedRoom } from "./room-state-schema.js";
 import { savedAgentMode, savedAgentModeFields, type RoomStateStore, type SavedRoom } from "./room-state.js";
@@ -184,12 +184,15 @@ export function installedAgent(offer: TransferOffer["agent"]): Omit<SavedRoom["a
 }
 
 /** A participant ID as a room makes them (a UUID), and never the host's own. */
-const participantId = /^(?!host$|previous-host$)[A-Za-z0-9_-]{1,64}$/;
+const participantId = /^(?!host$|previous-host$|original-host$)[A-Za-z0-9_-]{1,64}$/;
 
-/** The room's state as it moves to another host: people keep their prompting role, and nobody is a reviewer or host there. */
-export function stateToHandOver(state: RoomHostSnapshot, limits: TransferOffer["limits"]): RoomHostSnapshot {
+/**
+ * The room's state as it moves to another host: people keep their prompting role, and nobody is a reviewer or host there.
+ * `ownWindows`: the ids of the VS Code windows the old host hosted from.
+ */
+export function stateToHandOver(state: RoomHostSnapshot, limits: TransferOffer["limits"], ownWindows: readonly string[] = []): RoomHostSnapshot {
   // "host" is whoever hosts: a prompt the old host queued or changed is one more participant's now, not the new host's own.
-  const past = <T extends { participantId: string }>(entry: T): T => entry.participantId === "host" ? { ...entry, participantId: "previous-host" } : entry;
+  const past = <T extends { participantId: string }>(entry: T): T => entry.participantId === "host" || ownWindows.includes(entry.participantId) ? { ...entry, participantId: "previous-host" } : entry;
   return {
     ...state,
     returning: state.returning.filter(([, remembered]) => participantId.test(remembered.id)).map(([key, { id, name, capabilities, byHost, held }]) => [key, { id, ...(name !== undefined ? { name } : {}), capabilities: capabilities.filter((capability) => capability !== "reviewer" && capability !== "host"), ...(byHost ? { byHost } : {}), ...(held ? { held } : {}) }]),
@@ -343,7 +346,12 @@ export class HandoffTarget {
     const check = parseSavedRoom(JSON.parse(JSON.stringify(draft(root, header.handoff.commit))));
     if (!check.ok) throw new Error(`The room's state can't be resumed here (${check.reason})`);
     // Whatever the old host's version sent.
-    check.room.room = stateToHandOver(check.room.room, offer.limits);
+    const state = check.room.room = stateToHandOver(check.room.room, offer.limits);
+    // One signature in the chain: whoever hands the room over is who started it.
+    if (hostIdentity?.delegations.length === 1) {
+      const original = <T extends { participantId: string }>(entry: T): T => entry.participantId === "previous-host" ? { ...entry, participantId: originalHostId } : entry;
+      state.queue = state.queue.map((prompt) => ({ ...original(prompt), ...(prompt.editedBy ? { editedBy: prompt.editedBy.map(original) } : {}) }));
+    }
 
     const branch = `multicode/handoff-${roomId.toLowerCase()}`;
     const droppedDomains = offer.agent.sandboxed && !offer.agent.sandboxDomains ? header.agent.claudeSandbox?.allowedDomains ?? [] : [];

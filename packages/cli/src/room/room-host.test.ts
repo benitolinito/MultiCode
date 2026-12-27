@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { wireFrames } from "../../../protocol/src/testing/wire-fixtures.js";
 import WebSocket, { WebSocketServer } from "ws";
 import { relayDefaults, relayLimits } from "@multicode/protocol/limits";
-import { PromptStoppedError, RoomHost, defaultQueueLimits, type RoomHostOptions, type RoomHostSnapshot, type RoomTransport } from "./room-host.js";
+import { PromptStoppedError, RoomHost, defaultQueueLimits, originalHostId, type RoomHostOptions, type RoomHostSnapshot, type RoomTransport } from "./room-host.js";
 import { SessionGrants } from "../session-grants.js";
 import { CompositeTransport, DirectTransport, RelayRefusal, RelayTransport } from "./transports.js";
 
@@ -1756,6 +1756,27 @@ describe("RoomHost over the relay", () => {
     const window = await join("Ada", undefined, undefined, { rejoin: own });
     window.send({ type: "workspace.checkpoint.request", sequence: 1 });
     await vi.waitFor(() => expect(onCheckpointRequest).toHaveBeenCalledTimes(181));
+  });
+
+  it("runs what the host who started the room had waiting whatever the prompt limit, but not a later host's", async () => {
+    const { room } = await setUp();
+    const { transport } = await setUp();
+    const waiting = (participantId: string) => Array.from({ length: defaultQueueLimits.perParticipant + 2 }, (_, index): QueuedPrompt => ({ promptId: `${participantId}-${index}`, participantId, participantName: "Ada", text: `${index}`, submittedAt: "2026-01-01T00:00:00.000Z" }));
+    const ran = async (participantId: string) => {
+      const { options } = callbacks(), prompts: string[] = [];
+      const next: RoomHost = new RoomHost({ roomId: "ABCDEFGHJK", hostName: "Grace", key: randomBytes(32), transport, ...options, promptLimit: 1, onPrompt: async ({ text }) => {
+        prompts.push(text);
+        setTimeout(() => {
+          next.publishAgentEvent({ type: "turn.started", threadId: "t", turnId: text });
+          next.publishAgentEvent({ type: "turn.completed", threadId: "t", turnId: text, status: "completed" });
+        }, 0);
+      }, restore: { ...room.snapshot(), queue: waiting(participantId), promptLimit: 1 } });
+      next.startDispatch();
+      await vi.waitFor(() => expect(next.snapshot().queue).toEqual([]));
+      return prompts.length;
+    };
+    expect(await ran(originalHostId)).toBe(defaultQueueLimits.perParticipant + 2);
+    expect(await ran("previous-host")).toBe(1);
   });
 
   it("keeps a place in a full room for people it knows, and for the host's own window", async () => {
