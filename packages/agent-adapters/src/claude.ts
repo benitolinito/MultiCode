@@ -39,7 +39,7 @@ import type {
   PromptImage,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
+import { agentStatus, isGitMetadataPath, PromptStoppedError } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactRequestSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, openedTarget, type PolicyVerdict, resolveRealTarget } from "./policy.js";
@@ -460,6 +460,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private consumeTask: Promise<void> | undefined;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
+  /** The prompt sendPrompt is preparing, and whether it was stopped meanwhile. */
+  private starting: { interrupt: boolean } | undefined;
   private interruptedTurnId: string | undefined;
   /**
    * The active turn's prompt, or the steering resent in its place, and whether Claude Code has started on it: it may still
@@ -1090,6 +1092,20 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   async sendPrompt(given: AgentPrompt): Promise<{ turnId: string }> {
+    if (this.starting) throw new Error("A Claude turn is already starting; queue or interrupt it first");
+    const starting = this.starting = { interrupt: false };
+    try {
+      const prompt = await this.preparePrompt(given);
+      // Claude Code has nothing to interrupt yet, so the prompt must not reach it.
+      if (starting.interrupt) throw new PromptStoppedError("The prompt was stopped before Claude got it");
+      return this.startTurn(prompt);
+    } finally {
+      this.starting = undefined;
+    }
+  }
+
+  /** The prompt as Claude gets it, once Claude Code is ready for it and has taken its model and effort. */
+  private async preparePrompt(given: AgentPrompt): Promise<AgentPrompt> {
     if (this.relaunching) await this.relaunching;
     if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
@@ -1102,8 +1118,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       await this.query.applyFlagSettings({ effortLevel: claudeEffort(prompt.effort) }).catch(redacted);
       this.config.effort = prompt.effort;
     }
+    return prompt;
+  }
+
+  private startTurn(prompt: AgentPrompt): { turnId: string } {
     // Claude may have exited while the model or effort change was awaited.
-    if (!this.query) throw new Error("Claude adapter is not started");
+    if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
     const turnId = randomUUID();
     this.activeTurnId = turnId;
     this.normalizer.turnId = turnId;
@@ -1233,6 +1253,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   async interrupt(): Promise<void> {
+    // sendPrompt has not handed the prompt over yet, and doesn't once it sees this.
+    if (this.starting) { this.starting.interrupt = true; return; }
     if (!this.query || !this.activeTurnId) return;
     this.pendingSteers.length = 0;
     this.interruptedTurnId = this.activeTurnId;
@@ -1541,7 +1563,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // Refusals, not errors: a throw means the relaunch failed and the agent is gone.
     if (this.relaunching) return { rewound: false, reason: "Claude's conversation was already being rewound" };
     if (!this.query || !this.threadId) return { rewound: false, reason: "Claude isn't running" };
-    if (this.activeTurnId) return { rewound: false, reason: "a turn started before Claude's conversation could be rewound" };
+    if (this.activeTurnId || this.starting) return { rewound: false, reason: "a turn started before Claude's conversation could be rewound" };
     const index = this.conversation.findIndex((turn) => turn.turnId === turnId);
     if (index < 0) return { rewound: false, reason: `the host has no record of that turn in Claude's conversation (it keeps the last ${maxConversationTurns})` };
     const target = this.conversation[index] as AgentConversationTurn;

@@ -259,8 +259,15 @@ export class HostedRoom implements HostEngine {
         this.turnStart = await readTurnStart(workspacePath);
         // Last, as the agent has nothing to interrupt before this; then the notes, which only a prompt that goes out uses up.
         if (stopped()) throw new PromptStoppedError();
+        const { arrival, workspaceChanges } = this;
         const text = this.withArrivalNote(this.withWorkspaceNote(composed));
-        await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) });
+        const usedChanges = this.workspaceChanges === workspaceChanges ? [] : workspaceChanges;
+        await adapter.sendPrompt({ promptId: prompt.promptId, text, ...(prompt.model ? { model: prompt.model } : {}), ...(prompt.effort ? { effort: prompt.effort } : {}), ...(images?.length ? { images } : {}) }).catch((error: unknown) => {
+          // The agent got none of it, so the next prompt takes the notes.
+          this.arrival = arrival;
+          this.workspaceChanges = [...usedChanges, ...this.workspaceChanges].slice(-10);
+          throw error;
+        });
         // Names the conversation (its first prompt does) and moves it to the top of `multicode conversations`.
         if (this.threadId) void rememberAgentSession(adapter, this.threadId, prompt.text);
       },

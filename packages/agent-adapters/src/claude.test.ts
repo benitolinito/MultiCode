@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { HookCallbackMatcher, PermissionMode, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decisionDigest, type AgentEvent } from "@multicode/protocol";
+import { decisionDigest, PromptStoppedError, type AgentEvent } from "@multicode/protocol";
 import {
   ClaudeAgentAdapter,
   type ClaudeAgentAdapterOptions,
@@ -987,6 +987,30 @@ describe("ClaudeAgentAdapter", () => {
     });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-token-redaction-"));
     await expect(adapter.start({ cwd })).rejects.toThrow("Tokens [REDACTED] and [REDACTED] must stay private");
+  });
+
+  it("keeps back a prompt stopped while Claude Code takes its model or effort", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-early-stop-")) });
+    const events = adapter.events()[Symbol.asyncIterator](); await events.next();
+    let answer: (() => void) | undefined;
+    const answered = () => new Promise<void>((resolve) => { answer = resolve; });
+    fake.query.setModel = answered;
+    fake.query.applyFlagSettings = answered;
+    for (const change of [{ model: "claude-other" }, { effort: "low" }]) {
+      const sending = adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000c", text: "Stop me", ...change });
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      await adapter.interrupt();
+      answer!(); answer = undefined;
+      await expect(sending).rejects.toBeInstanceOf(PromptStoppedError);
+    }
+    expect(fake.query.interrupts).toBe(0);
+    // The stop was for that prompt alone, and nothing of it reached Claude or the room.
+    const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000d", text: "Go on" });
+    expect((await fake.prompts().next()).value).toMatchObject({ message: { content: "Go on" } });
+    expect((await events.next()).value).toMatchObject({ type: "turn.started", turnId });
+    await adapter.stop();
   });
 
   it("validates effort levels before passing them to the SDK", async () => {

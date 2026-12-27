@@ -46,6 +46,7 @@ import {
   type ReviewerExchange,
   type ReviewerVerifier,
   PromptNotSentError,
+  PromptStoppedError,
   type RolePerson,
   type RoomClientMessage,
   type RoomParticipant,
@@ -170,8 +171,7 @@ export interface RoomHostOptions {
 /** Who a handoff can go to: an admitted participant with a verified rejoin key whose client can take a room over. */
 export interface TransferPeer { participantId: string; name: string; rejoinKey: string }
 
-/** Thrown by `RoomHostOptions.onPrompt` for a prompt someone stopped before the agent got it: it leaves the room and counts for nobody. */
-export class PromptStoppedError extends Error { override readonly name = "PromptStoppedError"; }
+export { PromptStoppedError };
 
 type Connection =
   | { stage: "challenged"; challenge: string; timer: ReturnType<typeof setTimeout>; exchange?: ReviewerExchange }
