@@ -2137,11 +2137,12 @@ describe("CodexAppServerAdapter permission profile", () => {
   });
 
   // Root lists any folder, and Windows has no such mode.
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("switches to ask mode when a command leaves a folder it can't look in, but not for one there before", async () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("names a new folder it can't look in, switches to ask mode if a command may have left it, and goes on checking", async () => {
     const paths = await profileFixture();
     const before = path.join(paths.workspace, "before");
     const after = path.join(paths.workspace, "after");
-    for (const folder of [before, after]) await mkdir(path.join(folder, ".git"), { recursive: true });
+    const database = path.join(paths.workspace, "database");
+    for (const folder of [before, after, database]) await mkdir(path.join(folder, ".git"), { recursive: true });
     await chmod(before, 0o311);
     try {
       const { adapter, fake } = await startProfiled(paths);
@@ -2150,15 +2151,28 @@ describe("CodexAppServerAdapter permission profile", () => {
       await events.next();
       fake.send(commandExited(paths, "cmd_1"));
       expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+      const says = async (itemId: string) => {
+        fake.send(commandExited(paths, itemId));
+        expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId });
+        return ((await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>).text;
+      };
+      // One of another user, such as a container's database, isn't a command's doing.
+      const owner = vi.spyOn(process, "getuid").mockReturnValue((process.getuid?.() ?? 0) + 1);
+      await chmod(database, 0o311);
+      const foreign = await says("cmd_2");
+      owner.mockRestore();
+      expect(foreign).toMatch(/^MultiCode can't look inside new folders in the workspace.*: database$/);
+      expect(foreign).not.toContain("ask mode");
+      expect(adapter.configuration().permissionMode).toBe("sandboxed");
       await chmod(after, 0o311);
-      fake.send(commandExited(paths, "cmd_2"));
-      expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
-      const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
-      expect(stopped.text).toMatch(/^MultiCode could not finish checking the workspace/);
+      expect(await says("cmd_3")).toMatch(/^MultiCode can't look inside new folders in the workspace.*switched the room to ask mode.*: after$/);
       expect(adapter.configuration().permissionMode).toBe("ask");
+      // What arrives later is still found.
+      await mkdir(path.join(paths.workspace, "late", ".vscode"), { recursive: true });
+      expect(await says("cmd_4")).toMatch(renamedPattern(path.join("late", ".vscode")));
       await adapter.stop();
     } finally {
-      for (const folder of [before, after]) await chmod(folder, 0o755);
+      for (const folder of [before, after, database]) await chmod(folder, 0o755);
     }
   });
 

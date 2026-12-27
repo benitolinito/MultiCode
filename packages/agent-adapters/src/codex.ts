@@ -25,7 +25,7 @@ import { type ItemOf, type JsonRpcMessage, type Loose, approvalNotShown, codexMo
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexProjectInstructions, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, loadedProjectLayer, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, letsRenameHolders } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, linkedRepositoryWarning, linksUncheckedWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, renamableHoldersWarning, sandboxReasons, scanTruncatedWarning, unreadableFoldersWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, linkedRepositoryWarning, linksUncheckedWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, renamableHoldersWarning, sandboxReasons, scanTruncatedWarning, unreadableArrivedWarning, unreadableFoldersWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName, roomPath } from "./tools.js";
@@ -620,7 +620,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * waits for at most the running walk and one more, and the commands Codex reports meanwhile add none. A walk
    * that stops early (too many files, too slow) or fails can't show what is missing, so the room and the host
    * are told once that checking has stopped, with whatever that walk did find, nothing is checked after it, and
-   * a sandboxed or auto-edit room stops its turn and switches to ask mode.
+   * a sandboxed or auto-edit room stops its turn and switches to ask mode. So does one where a folder can no longer
+   * be listed, which is named, and checking the rest goes on.
    */
   private checkNestedArrivals(turnId: string | undefined, last = false): Promise<void> {
     const watch = this.nestedWatch;
@@ -672,14 +673,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
           watch.linksUnchecked = true;
           this.diagnose({ level: "notice", text: `${linksUncheckedWarning}.` });
         }
-        // A folder that can no longer be listed (`chmod 311`) can still be opened by name, and hold a repository.
-        const complete = scan !== undefined && !scan.truncated && scan.unreadable.every((folder) => watch.unreadable.has(path.relative(workspace, folder)));
+        const complete = scan !== undefined && !scan.truncated;
         if (!complete) this.nestedWatch = undefined;
+        // A folder that can no longer be listed (`chmod 311`) can still be opened by name, and hold a repository. One that
+        // belongs to another user, such as a database's in a container, isn't a sandboxed command's doing, which has no
+        // other user's rights: that one is only named. Each is new again once it could be listed in between.
+        const unreadable = (scan?.unreadable ?? []).map((folder) => path.relative(workspace, folder));
+        const closed = unreadable.filter((folder) => !watch.unreadable.has(folder));
+        if (complete) watch.unreadable = new Set(unreadable);
+        const own = await Promise.all(closed.map((folder) => this.ownedByHost(path.join(workspace, folder))));
         // Unchecked, sandboxed commands and auto-edit's patches (which may write a HEAD, objects and refs anywhere) could
         // bring a repository in unseen for the rest of the room, and a command or patch can stop the walk on purpose (by
         // making 50,000 files first): so the room fails closed, to asking before each command and file change, and the
         // turn that may be doing it stops. Ask asks already, plan allows nothing; once Codex is stopped nothing runs.
-        const heldBack = !complete && !this.stopping && (this.permissionMode === "sandboxed" || this.permissionMode === "auto-edit");
+        const heldBack = (!complete || own.includes(true)) && !this.stopping && (this.permissionMode === "sandboxed" || this.permissionMode === "auto-edit");
         if (heldBack) {
           // Set before the notice below, an agent.status, which is when the host republishes the agent's mode.
           this.permissionMode = "ask";
@@ -689,6 +696,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           ...quarantined.length ? [nestedQuarantinedWarning(quarantined)] : [],
           ...left.length ? [nestedArrivedWarning(left)] : [],
           ...linked.length ? [linkedRepositoryWarning(linked)] : [],
+          ...closed.length ? [unreadableArrivedWarning(closed, heldBack)] : [],
           ...complete ? [] : [nestedUncheckableWarning(heldBack)],
         ];
         for (const text of warnings) {
@@ -700,6 +708,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.nestedCheck = undefined;
     })();
     return check.done;
+  }
+
+  /** Whether `folder` is the host user's, or may be: Windows doesn't say, nor does a folder that can't be looked at. */
+  private async ownedByHost(folder: string): Promise<boolean> {
+    const user = process.getuid?.();
+    return user === undefined || await lstat(folder).then((entry) => entry.uid === user, () => true);
   }
 
   /** What is looked at after a command ends, when a turn ends and once Codex is stopped. */

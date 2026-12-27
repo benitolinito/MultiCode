@@ -163,7 +163,7 @@ It looks inside `node_modules` and `dist` folders, and folders with credential-l
 
 A link to a repository outside the workspace is not renamed, since what it leads to isn't the room's: when a new one appears, the room and the host are told, naming it.
 
-A folder MultiCode can't look inside when the room starts, because its permissions don't let it, is named in a warning. A new one that appears later counts as an error, as below.
+A folder MultiCode can't look inside when the room starts, because its permissions don't let it, is named in a warning. A new one that appears later is named too, and MultiCode goes on checking the rest. A command could make a folder unreadable on purpose, so in sandboxed or auto-edit mode MultiCode then also stops Codex's turn and switches the room to ask mode, as below, unless the folder belongs to another user of the computer, such as a container's database.
 
 MultiCode follows links last, in time of their own (1 second), so a workspace with thousands of them, as pnpm makes, is still checked whole. If the time runs out, only the warning about a new link to a repository outside the workspace may be missing, and the host is told so.
 

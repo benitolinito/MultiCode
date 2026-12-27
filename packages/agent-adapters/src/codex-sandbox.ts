@@ -98,6 +98,10 @@ export const nestedArrivedWarning = (files: readonly string[]) =>
 export const linkedRepositoryWarning = (links: readonly string[]) =>
   `New links to a git repository outside the workspace appeared during the room. MultiCode doesn't check what they lead to. Look before you open them in VS Code or run git there: ${shownPaths(links)}`;
 
+/** Folders MultiCode can't list that appeared during the room: `heldBack` when a command may have made them so, and Codex was stopped for it. */
+export const unreadableArrivedWarning = (folders: readonly string[], heldBack: boolean) =>
+  `MultiCode can't look inside new folders in the workspace, so it can't tell whether they hold a protected name such as .git, or a repository${heldBack ? ". So that this can't be used to bring one in unseen, MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command or changes a file. Make them readable or remove them before you change the mode back" : ""}. Check them before you open them or run git there: ${shownPaths(folders)}`;
+
 /** Host only: nothing but the warning about links to repositories depends on it. */
 export const linksUncheckedWarning = "The workspace has more links than MultiCode has time to follow, so it may not say when a new one leads to a git repository outside the workspace";
 
