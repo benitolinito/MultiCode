@@ -2707,7 +2707,7 @@ describe("Claude skill and slash-command shell", () => {
 
   it("starts with skill shell off and the hook registered, and turns it on once Claude Code shows it runs the hook", async () => {
     const { fake, matcher, diagnostics, finish } = await skillShell("enabled");
-    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
+    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true, permissions: { disableAutoMode: "disable" } });
     // A slow room answer must not reach Claude Code's hook timeout, after which it would run the command.
     expect(matcher?.timeout).toBe(24 * 60 * 60);
     expect(matcher?.onFailure).toBeUndefined();
@@ -2730,7 +2730,7 @@ describe("Claude skill and slash-command shell", () => {
       const query = new FakeQuery();
       setup(query);
       const { fake, diagnostics, finish } = await skillShell("off", query);
-      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
+      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true, permissions: { disableAutoMode: "disable" } });
       expect(fake.query.flagChanges, label).toEqual([]);
       expect(notices(diagnostics), label).toEqual([{ level: "notice", text: expect.stringMatching(why) }]);
       expect(notices(diagnostics)[0]?.text, label).toMatch(/^Shell commands in skills and slash commands are turned off/);

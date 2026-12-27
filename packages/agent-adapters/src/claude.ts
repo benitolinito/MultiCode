@@ -679,7 +679,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // outrank project settings, so a project cannot turn either back on. The host's claude.ai connectors stay out
       // too: settingSources below does not cover them, and on a Claude.ai plan Claude Code would otherwise connect
       // them, signed in as the host, and read their resources without asking the room.
-      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true },
+      // Without disableAutoMode, plan mode takes auto mode's rules, and so does a subagent that a project gives that mode:
+      // a check of Claude Code's own then decides on a WebFetch and the like, and the room never hears of it.
+      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true, permissions: { disableAutoMode: "disable" } },
       // Without an explicit list the SDK loads user, project, and local
       // settings, whose allow rules would skip the room's approvals.
       settingSources: loadProjectSettings ? ["project"] : [],
