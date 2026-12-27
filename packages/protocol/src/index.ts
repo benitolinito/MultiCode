@@ -517,6 +517,7 @@ export const workspaceDiffSchema = z.object({
     additions: z.number().int().nonnegative(),
     deletions: z.number().int().nonnegative(),
     binary: z.boolean().optional(),
+    version: z.string().max(128).optional(),
   })).max(64).optional(),
 });
 
@@ -597,6 +598,8 @@ export interface WorkspaceDiffFile {
   additions: number;
   deletions: number;
   binary?: boolean;
+  /** Which content of the file this diff shows, for `accept-file` to name. Only the host reads it. Absent on a running turn's preview, and from hosts before 0.8.3. */
+  version?: string;
 }
 
 export interface WorkspaceCheckpoint {

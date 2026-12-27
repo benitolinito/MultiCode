@@ -147,7 +147,7 @@ describe("MultiCodeChatView", () => {
     for (const type of ["revertFile", "acceptFile", "openChangedFile"]) await receive({ type, file: "app.ts " });
     await receive({ type: "revertHunk", file: " app.ts", hunk });
     for (const type of ["queueRemove", "queueSteer"]) await receive({ type, promptId: "p1 " });
-    expect(calls).toEqual([["revertFile", "app.ts "], ["acceptFile", "app.ts "], ["openChangedFile", "app.ts "], ["revertHunk", " app.ts", hunk], ["removeQueuedPrompt", "p1 "], ["steerQueuedPrompt", "p1 "]]);
+    expect(calls).toEqual([["revertFile", "app.ts "], ["acceptFile", "app.ts ", {}], ["openChangedFile", "app.ts "], ["revertHunk", " app.ts", hunk], ["removeQueuedPrompt", "p1 "], ["steerQueuedPrompt", "p1 "]]);
   });
 
   it("shows the rest of the room when one item can't be rendered", async () => {

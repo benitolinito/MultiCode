@@ -731,6 +731,9 @@ export class RoomHost {
     this.broadcast({ type: "agent.config", config });
   }
 
+  /** The diff the room sees now. */
+  get shownDiff(): WorkspaceDiff | null { return this.latestDiff; }
+
   publishWorkspaceDiff(diff: WorkspaceDiff): void {
     this.latestDiff = diff;
     this.broadcast({ type: "workspace.diff", diff });

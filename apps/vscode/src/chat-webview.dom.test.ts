@@ -271,7 +271,7 @@ function resetDocument(): void {
 }
 
 async function mount(options: { store?: Store; actions?: Partial<ChatActions> } = {}): Promise<Mounted> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame", "Date", "performance"] });
   vi.setSystemTime(fixedNow);
   consoleError = vi.spyOn(console, "error");
   const onError = (event: Event) => { errors.push((event as ErrorEvent).error ?? event); };
@@ -1037,6 +1037,7 @@ describe("decisions", () => {
     await settle(5_000);
     expect(text(allow)).toBe("Allow without seeing all…");
     await click(allow);
+    await settle(600);
     await click(allow);
     expect(m.actions.approve).toHaveBeenCalledWith(8, "accept", { acknowledgeTruncated: true, digest: shown });
   });
@@ -1062,6 +1063,7 @@ describe("decisions", () => {
     expect(text(card)).toContain("This request changed after it was first shown");
     await click(buttonByText("Allow the changed request…", card));
     expect(m.actions.approve).not.toHaveBeenCalled();
+    await settle(600);
     await click(buttonByText("Click again to allow", card));
     expect(m.actions.approve).toHaveBeenLastCalledWith(7, "accept", { acknowledgeTruncated: true, digest: digest(real) });
     // A click that was on its way to the card before it changed still names the request that card showed, so the host refuses it.
@@ -1215,11 +1217,11 @@ describe("decisions", () => {
 
 describe("changes", () => {
   const files = [{ path: "src/a.ts", additions: 1, deletions: 1 }, { path: "src/b.ts", additions: 2, deletions: 0 }];
-  const changedTurn = () => [
+  const changedTurn = (changed = files) => [
     turnStarted("t1"),
     commandStarted("t1", "c1", "npm run fix"),
     commandExited("t1", "c1"),
-    workspaceDiff("t1", files, diffText([{ path: "src/a.ts", before: "old", after: "new" }, { path: "src/b.ts", before: "x", after: "y" }])),
+    workspaceDiff("t1", changed, diffText([{ path: "src/a.ts", before: "old", after: "new" }, { path: "src/b.ts", before: "x", after: "y" }])),
     turnCompleted("t1"),
   ];
 
@@ -1232,13 +1234,26 @@ describe("changes", () => {
     expect(document.querySelector('[aria-label="Accept src/a.ts"]')).not.toBeNull();
   });
 
+  it("offers Accept again once a turn that changed nothing else on the card is over", async () => {
+    const m = await mountRoom();
+    // The card's own state is the same before, during and after the turn: nothing to undo, nothing staged.
+    await m.room(...changedTurn(), { type: "agent.event", event: { type: "workspace.undoable", turnId: null } });
+    for (const accept of ["offered", "gone", "offered"]) {
+      expect(document.querySelector('[aria-label="Accept src/a.ts"]') ? "offered" : "gone").toBe(accept);
+      await m.room(accept === "offered" ? turnStarted("t2") : turnCompleted("t2"));
+    }
+  });
+
   it("accepts, reverts, undoes and opens a pull request from the latest card", async () => {
     const m = await mountRoom();
-    await m.room(...changedTurn());
+    await m.room(...changedTurn([{ ...files[0], version: "100644 abc" }, files[1]] as typeof files));
     const card = $("#conversation .changes");
     expect(text($(".changes-title", card))).toBe("2 files changed");
     await click($('[aria-label="Accept src/a.ts"]', card));
-    expect(m.actions.acceptFile).toHaveBeenCalledWith("src/a.ts", "t1");
+    expect(m.actions.acceptFile).toHaveBeenLastCalledWith("src/a.ts", { turnId: "t1", version: "100644 abc" });
+    // A host before 0.8.3 names no versions.
+    await click($('[aria-label="Accept src/b.ts"]', card));
+    expect(m.actions.acceptFile).toHaveBeenLastCalledWith("src/b.ts", { turnId: "t1" });
     await click($('[aria-label="Discard changes to src/b.ts"]', card));
     expect(m.actions.revertFile).toHaveBeenCalledWith("src/b.ts");
     await click($("button.undo", card));

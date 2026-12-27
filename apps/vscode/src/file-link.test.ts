@@ -95,11 +95,23 @@ describe("followLinksInside", () => {
     expect(windows("cfg/x.json", { "C:\\repo\\cfg": "c:\\repo\\real" })?.toLowerCase()).toBe("c:\\repo\\real\\x.json");
   });
 
-  it("refuses a link that leaves the root, a loop, and one that systems read differently", () => {
+  it("follows a link that goes into a folder and back out", () => {
+    expect(posix("cfg/x.json", { "/repo/cfg": "sub/../real" })).toBe("/repo/real/x.json");
+    expect(posix("cfg/x.json", { "/repo/cfg": "/repo/sub/../real" })).toBe("/repo/real/x.json");
+    expect(windows("cfg/x.json", { "C:\\repo\\cfg": "sub\\..\\real" })).toBe("C:\\repo\\real\\x.json");
+    // Back out of a folder that is a link itself: from where that one leads, except on Windows, which is left alone.
+    expect(posix("cfg", { "/repo/cfg": "sub/../real", "/repo/sub": "deep/er" })).toBe("/repo/deep/real");
+    expect(posix("cfg", { "/repo/cfg": "/repo/sub/../real", "/repo/sub": "deep/er" })).toBe("/repo/deep/real");
+    expect(windows("cfg", { "C:\\repo\\cfg": "sub\\..\\real", "C:\\repo\\sub": "deep\\er" })).toBeUndefined();
+  });
+
+  it("refuses a link that leaves the root, and a loop", () => {
     for (const share of ["\\\\share.example\\x", "//share.example/x", "\\??\\UNC\\share.example\\x", "D:\\x", "..\\..\\x"]) expect(windows("cfg/x.json", { "C:\\repo\\cfg": share }), share).toBeUndefined();
     expect(posix("cfg", { "/repo/cfg": "../repo-two" })).toBeUndefined();
     expect(posix("cfg", { "/repo/cfg": "cfg" })).toBeUndefined();
-    expect(posix("cfg", { "/repo/cfg": "sub/../real" })).toBeUndefined();
+    for (const outside of ["sub/../../x", "/repo/sub/../../x", "/other/../repo/real", "/repo/../repo/real"]) expect(posix("cfg", { "/repo/cfg": outside }), outside).toBeUndefined();
+    for (const outside of ["sub\\..\\..\\x", "\\\\share.example\\x\\..\\y"]) expect(windows("cfg", { "C:\\repo\\cfg": outside }), outside).toBeUndefined();
+    expect(posix("cfg", { "/repo/cfg": "sub/../real", "/repo/sub": "/other/deep" })).toBeUndefined();
   });
 
   it("looks at nothing past a link that leaves the root", () => {

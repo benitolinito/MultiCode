@@ -813,8 +813,8 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
   it("warns of a changed file behind a linked settings folder, and in a folder git takes for a repository", async () => {
     const link = (file: string, target: string) => `M 120000 inline ${file}\ndata ${target.length}\n${target}`;
     const { repository, commits } = await importedCommits(
-      [link(".vscode", "config"), link("config/team", "../shared"), ...["config/tasks.json", "shared/x.json", "lib/a/HEAD", "lib/a/config", "lib/a/objects/x", "lib/a/refs/x", "lib/b/HEAD", "lib/b/config"].map((file) => `M 100644 :1 ${file}`)],
-      ...["config/tasks.json", "shared/x.json", "lib/a/config", "lib/b/config"].map((file) => [`M 100644 :2 ${file}`]),
+      [link(".vscode", "config"), link("config/team", "../shared"), link(".idea", "lib/../ide"), ...["config/tasks.json", "shared/x.json", "ide/run.xml", "lib/a/HEAD", "lib/a/config", "lib/a/objects/x", "lib/a/refs/x", "lib/b/HEAD", "lib/b/config"].map((file) => `M 100644 :1 ${file}`)],
+      ...["config/tasks.json", "shared/x.json", "ide/run.xml", "lib/a/config", "lib/b/config"].map((file) => [`M 100644 :2 ${file}`]),
     );
     // Not every Windows account may make links; git then writes them as files, which no tool follows.
     const last = commits.at(-1) as string;
@@ -824,7 +824,7 @@ describe("CollaborationBridge control-file changes in the mirror", () => {
     trust.isTrusted = true;
     const changes = new MirrorChanges();
     for (const [index, commit] of commits.entries()) if (index) await apply(changes, repository, commits[index - 1], commit);
-    expect(warnings().map((message) => /Changed: (.*)$/.exec(message)?.[1])).toEqual([...(linked ? [`"config/tasks.json".`, `"shared/x.json".`] : []), `"lib/a/config".`]);
+    expect(warnings().map((message) => /Changed: (.*)$/.exec(message)?.[1])).toEqual([...(linked ? [`"config/tasks.json".`, `"shared/x.json".`, `"ide/run.xml".`] : []), `"lib/a/config".`]);
   });
 
   it("warns when the changed files can't be listed", async () => {

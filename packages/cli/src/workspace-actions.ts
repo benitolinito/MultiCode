@@ -8,12 +8,13 @@ import {
   changedPathsBetween,
   discardFileChanges,
   discardFileHunk,
+  rawName,
   restoreWorkspacePaths,
   stageFile,
   undoablePaths,
   utf8Name,
 } from "@multicode/workspace";
-import { mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceAction, type WorkspaceActionAppliedEvent } from "@multicode/protocol";
+import { mayLeaveHost, type EgressConsent, type EgressPoint, type WorkspaceAction, type WorkspaceActionAppliedEvent, type WorkspaceDiff } from "@multicode/protocol";
 import { safeRoomFile } from "./room-workspace.js";
 
 const noConsent: EgressConsent = { sharedSensitive: new Set() };
@@ -51,6 +52,11 @@ export class PartialRewindError extends Error {
   constructor(readonly applied: WorkspaceActionAppliedEvent, cause: unknown) {
     super(`Rewound ${applied.turnIds?.length ?? 0} of the turns, then stopped: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
   }
+}
+
+/** An accept of a file that is no longer as the diff it names showed it. */
+export class FileChangedError extends Error {
+  constructor(file: string) { super(`Not accepting ${file}: it changed since that diff. Look at its latest changes first.`); }
 }
 
 export interface TurnRecord {
@@ -175,6 +181,27 @@ export class TurnHistory {
     while (this.completed.length > maxRememberedTurns) this.completed.shift();
   }
 
+  /** Whether a turn is running. */
+  get running(): boolean { return this.activeTurns.size > 0; }
+
+  /**
+   * The diff `read` gives, with the version of each file it shows. Those are taken first: a file that changes while the
+   * diff is read then can't be accepted from it, rather than be staged with lines the diff doesn't show.
+   */
+  async withVersions(read: () => Promise<WorkspaceDiff>): Promise<WorkspaceDiff> {
+    const tree = await this.capture().catch(() => undefined);
+    const diff = await read();
+    if (!tree || !diff.files?.length) return diff;
+    const versions = await this.versions(tree, diff.files.map((file) => file.path)).catch(() => undefined);
+    return versions ? { ...diff, files: diff.files.map((file) => ({ ...file, version: versions.get(file.path) as string })) } : diff;
+  }
+
+  /** What accepting each file would stage, from the workspace as `tree`: its mode and content after the clean filters. */
+  private async versions(tree: string, files: string[]): Promise<Map<string, string>> {
+    const entries = await treeEntries(this.cwd, tree, files.map(rawName));
+    return new Map(files.map((file) => [file, entries.get(rawName(file)) ?? "deleted"]));
+  }
+
   async apply(action: WorkspaceAction, actorName: string): Promise<WorkspaceActionAppliedEvent> {
     return this.lock(async () => {
       if (action.action === "undo-turn") return this.undo(action.turnId, actorName);
@@ -186,6 +213,7 @@ export class TurnHistory {
       this.policy ??= AgentPolicy.create({ workspace: this.cwd });
       const resolved = await resolveRoomTarget(await this.policy, this.cwd, file, "workspace-action");
       if ("refused" in resolved) throw new Error(`Not changing ${file}: ${resolved.refused}. Change it on the host directly.`);
+      if (action.action === "accept-file" && action.version !== undefined && (await this.versions(await this.capture(), [file])).get(file) !== action.version) throw new FileChangedError(file);
       if (action.action === "revert-hunk") {
         await discardFileHunk(this.cwd, file, action.hunk);
         // Reported as a revert with `hunk`: older clients read an action they don't know as an accept.
