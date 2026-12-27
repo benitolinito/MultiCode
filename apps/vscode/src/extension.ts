@@ -30,7 +30,7 @@ import { closeCode, handoffOfferText, parseInvite, publicRelayUrl, validDisplayN
 import type { AgentPermissionMode, AgentProvider, RoomAlert, SessionStatusEvent, TransferOffer } from "@multicode/protocol";
 import { programPath } from "@multicode/protocol/windows-command";
 import type { RoomClientFatalInfo } from "@multicode/room-client";
-import { inspectHosting, inspectManagedRoomWorktree } from "@multicode/workspace";
+import { hiddenChangesMessage, inspectHosting, inspectManagedRoomWorktree } from "@multicode/workspace";
 
 type Connection = { relay: string; token: string; name: string; role: "viewer" | "participant" };
 /** Everything about the current room. clearRoom replaces it whole. */
@@ -202,8 +202,8 @@ export class MultiCodeController implements vscode.Disposable {
     if (!cwd) return;
     let includeSensitive = false;
     try {
-      const { repository, sensitivePaths } = await inspectHosting(cwd);
-      const warning = hostingRepositoryWarning(repository);
+      const { repository, sensitivePaths, hiddenPaths } = await inspectHosting(cwd);
+      const warning = hostingRepositoryWarning(repository) ?? (hiddenPaths.length ? hiddenChangesMessage(hiddenPaths) : undefined);
       if (warning) {
         const choice = await notify.warn(warning, { modal: true }, ...(repository.dirty ? ["Open Source Control"] : []));
         if (choice === "Open Source Control") void vscode.commands.executeCommand("workbench.view.scm");

@@ -1,8 +1,8 @@
-import { lstatSync, unlinkSync, type Stats } from "node:fs";
-import { lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { lstatSync, readdirSync, rmdirSync, unlinkSync, type Stats } from "node:fs";
+import { lstat, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { diffHunks } from "@multicode/protocol";
+import { diffHunks, foldPolicyCase } from "@multicode/protocol";
 import { addWorkingTree, committedAttributesArgs, git, gitDiffArgs, gitlinkMode, gitRaw, gitWithEnv, inspectRepository, listingBuffer, onDisk, rawName, utf8Name } from "./git.js";
 
 /** Reject paths that are absolute, contain `..`, or are otherwise not plain repository-relative file paths. */
@@ -47,30 +47,133 @@ export async function treeEntries(cwd: string, treeish: string, paths: string[])
   return entries;
 }
 
+/** Whatever is at `target`, a link itself rather than what it leads to; undefined when nothing is. */
+function look(target: string | Buffer): Stats | undefined {
+  try { return lstatSync(target); } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  }
+}
+
+/** The folders on the way to `file`, outermost first. */
+function foldersTo(file: string): string[] {
+  const folders: string[] = [];
+  for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1)) folders.push(file.slice(0, slash));
+  return folders;
+}
+
+/**
+ * Which of `files`, the paths that differ between the trees `before` and `after`, an undo can put back as in `before`
+ * with nothing lost but what `after` holds. `current` is the working tree now. The rest is left alone: a file changed
+ * since `after`; one whose place is taken by something no snapshot holds, such as a file git ignores, or by a file under
+ * another case; a submodule or nested repository, whose files git doesn't have; and whatever stood above, below or in the
+ * place of one of those, since the turn swapped them.
+ */
+export async function undoablePaths(cwd: string, trees: { before: string; after: string; current: string }, files: readonly string[]): Promise<Set<string>> {
+  const { root } = await inspectRepository(cwd);
+  const [before, after, current] = await Promise.all([trees.before, trees.after, trees.current].map((tree) => treeEntries(cwd, tree, [...files]))) as [Map<string, string>, Map<string, string>, Map<string, string>];
+  const isGitlink = (entry: string | undefined) => entry?.startsWith(`${gitlinkMode} `) === true;
+  const folded = new Map(files.map((file) => [file, foldPolicyCase(utf8Name(file))]));
+  const sameName = new Map<string, string[]>();
+  for (const [file, name] of folded) sameName.set(name, [...sameName.get(name) ?? [], file]);
+  const undoable = new Set(files);
+  /** The folded names left alone, and the folders on the way to them. */
+  const kept = new Set<string>(), above = new Set<string>();
+  const leave = (file: string) => {
+    undoable.delete(file);
+    const name = folded.get(file) as string;
+    kept.add(name);
+    for (const folder of foldersTo(name)) above.add(folder);
+  };
+  for (const file of files) if (after.get(file) !== current.get(file) || isGitlink(before.get(file)) || isGitlink(after.get(file))) leave(file);
+
+  const folders = new Set<string>();
+  /** The first thing on the way to `file` that is no folder, else what is at `file`; undefined when its place is free. */
+  const inPlaceOf = async (file: string) => {
+    const at = async (name: string) => lstat(onDisk(root, name), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+      throw error;
+    });
+    for (const name of foldersTo(file)) {
+      if (folders.has(name)) continue;
+      const found = await at(name);
+      if (!found) return undefined;
+      if (!found.isDirectory()) return { name, found };
+      folders.add(name);
+    }
+    const found = await at(file);
+    return found && { name: file, found };
+  };
+  const removed = (file: string) => undoable.has(file) && !before.has(file);
+  const onlyRemoved = async (folder: string): Promise<boolean> => {
+    for (const entry of await readdir(onDisk(root, folder), { withFileTypes: true, encoding: "buffer" })) {
+      const name = `${folder}/${entry.name.toString("latin1")}`;
+      if (!(entry.isDirectory() ? await onlyRemoved(name) : removed(name))) return false;
+    }
+    return true;
+  };
+  const isClear = async (file: string): Promise<boolean> => {
+    const there = await inPlaceOf(file);
+    if (!there) return true;
+    if (after.has(file)) return there.name === file && !there.found.isDirectory();
+    if (there.found.isDirectory()) return onlyRemoved(file);
+    // Where names ignore case, this can be a file the undo removes under the name the turn gave it.
+    for (const name of sameName.get(foldPolicyCase(utf8Name(there.name))) ?? []) {
+      if (!removed(name)) continue;
+      const same = name === there.name ? there.found : (await inPlaceOf(name))?.found;
+      if (same && same.dev === there.found.dev && same.ino === there.found.ino) return true;
+    }
+    return false;
+  };
+  // Leaving one path alone can keep another's place taken, so go round until nothing more is left alone.
+  for (let size = -1; size !== undoable.size;) {
+    size = undoable.size;
+    for (const file of undoable) {
+      const name = folded.get(file) as string;
+      if (kept.has(name) || above.has(name) || foldersTo(name).some((folder) => kept.has(folder)) || !await isClear(file)) leave(file);
+    }
+  }
+  return undoable;
+}
+
+/** Refuse to write or delete `file` where a link stands in its path: that would reach outside the workspace, perhaps. False when its folder is gone, or a file is there instead. */
+function inOwnFolder(root: string, file: string, action: string): boolean {
+  for (const name of foldersTo(file)) {
+    const folder = look(onDisk(root, name));
+    if (folder?.isSymbolicLink()) throw new Error(`Not ${action} ${utf8Name(file)}: ${utf8Name(name)} is a link now.`);
+    if (!folder?.isDirectory()) return false;
+  }
+  return true;
+}
+
 /**
  * Delete one file of the working tree, and never one that a link in its path leads to, outside the workspace perhaps. In
  * one step after the look, since a command that still runs could put such a link there. A file that is gone is fine.
  */
 function unlinkInside(root: string, file: string): void {
-  const look = (target: string | Buffer): Stats | undefined => {
-    try { return lstatSync(target); } catch (error) {
-      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
-      throw error;
-    }
-  };
-  for (let slash = file.indexOf("/"); slash >= 0; slash = file.indexOf("/", slash + 1)) {
-    const folder = look(onDisk(root, file.slice(0, slash)));
-    if (folder?.isSymbolicLink()) throw new Error(`Not deleting ${utf8Name(file)}: ${utf8Name(file.slice(0, slash))} is a link now.`);
-    if (!folder?.isDirectory()) return;
-  }
+  if (!inOwnFolder(root, file, "deleting")) return;
   const target = onDisk(root, file);
   if (look(target)) unlinkSync(target);
 }
 
+/** Make sure git can write `file` without deleting anything else: it would replace a folder there with all that is in it, and a file or link in the place of a folder on the way. */
+function makeWay(root: string, file: string): void {
+  if (!inOwnFolder(root, file, "restoring")) {
+    const taken = foldersTo(file).find((name) => { const found = look(onDisk(root, name)); return found && !found.isDirectory(); });
+    if (taken !== undefined) throw new Error(`Not restoring ${utf8Name(file)}: ${utf8Name(taken)} is a file now.`);
+    return;
+  }
+  const removeEmpty = (folder: string) => {
+    for (const entry of readdirSync(onDisk(root, folder), { withFileTypes: true, encoding: "buffer" })) if (entry.isDirectory()) removeEmpty(`${folder}/${entry.name.toString("latin1")}`);
+    try { rmdirSync(onDisk(root, folder)); } catch (error) { throw new Error(`Not restoring ${utf8Name(file)}: the folder ${utf8Name(folder)} is in its place.`, { cause: error }); }
+  };
+  if (look(onDisk(root, file))?.isDirectory()) removeEmpty(file);
+}
+
 /**
  * Make the working-tree copies of `paths` match `sourceTree`: files present in
- * the tree are written from it, files absent from it are deleted. The real
- * index and HEAD are not touched.
+ * the tree are written from it, files absent from it are deleted. Nothing else
+ * is written over or deleted. The real index and HEAD are not touched.
  */
 export async function restoreWorkspacePaths(cwd: string, sourceTree: string, paths: string[]): Promise<void> {
   const files = [...new Set(paths.map(assertRepositoryPath))];
@@ -79,12 +182,14 @@ export async function restoreWorkspacePaths(cwd: string, sourceTree: string, pat
   const present = await treeEntries(cwd, sourceTree, files);
   const temporaryDirectory = await mkdtemp(path.join(tmpdir(), "multicode-restore-"));
   try {
+    const restore = files.filter((file) => present.has(file));
+    const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
+    if (restore.length) await gitWithEnv(repository.root, ["read-tree", sourceTree], environment);
     // First, so a file that took a folder's place, or the other way round, is out of the way of what goes back there.
     for (const file of files.filter((candidate) => !present.has(candidate))) unlinkInside(repository.root, file);
-    const restore = files.filter((file) => present.has(file));
     if (restore.length) {
-      const environment = { GIT_INDEX_FILE: path.join(temporaryDirectory, "index") };
-      await gitWithEnv(repository.root, ["read-tree", sourceTree], environment);
+      // Git leaves the folder of a submodule as it is.
+      for (const file of restore) if (!present.get(file)?.startsWith(`${gitlinkMode} `)) makeWay(repository.root, file);
       await gitRaw(repository.root, [...committedAttributesArgs, "checkout-index", "-f", "-z", "--stdin"], { env: environment, input: Buffer.from(`${restore.join("\0")}\0`, "latin1") });
     }
   } finally {
@@ -113,6 +218,11 @@ async function assertSingleFile(root: string, relative: string, head?: Map<strin
     return { mode: record.slice(0, record.indexOf(" ")), name: record.slice(tab + 1) };
   });
   if ([...indexed.map(({ name }) => name), ...(head?.keys() ?? [])].some((name) => name !== relative)) throw refuse();
+  // Putting it back would replace a file, or go through a link, that took the place of its folder.
+  if (head?.has(relative)) for (const folder of foldersTo(relative)) {
+    const found = look(path.join(root, ...folder.split("/")));
+    if (found && !found.isDirectory()) throw new Error(`Not reverting ${relative}: ${folder} is no longer a folder. Revert or move that first.`);
+  }
   if (!entry || entry.isFile() || entry.isSymbolicLink()) return;
   const indexGitlink = indexed.some(({ mode }) => mode === gitlinkMode);
   if (head && !head.has(relative) && indexGitlink) throw new Error(`Not reverting ${relative}: it is a newly added submodule. Remove it on the host directly.`);

@@ -4,13 +4,16 @@ import { connect } from "node:net";
 import path from "node:path";
 import { controlAddress, endpointAt, sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
 import { createWorkspaceCheckpoint } from "./checkpoints.js";
-import { git, inspectRepository } from "./git.js";
+import { git, hiddenChanges, inspectRepository } from "./git.js";
+import { hiddenChangesMessage } from "./hosting.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace, type RepositoryInfo } from "./types.js";
 
 export async function inspectDirectCheckout(options: { cwd: string; expectedBaseCommit?: string }): Promise<RepositoryInfo & { initialTree: string }> {
   const repository = await inspectRepository(options.cwd);
   if (repository.operationInProgress) throw new Error("Finish the current merge, rebase, cherry-pick, or revert before starting a direct room");
   if (repository.dirty) throw new Error("Commit or stash all tracked and untracked changes before starting a direct room");
+  const hidden = await hiddenChanges(repository.root);
+  if (hidden.length) throw new Error(hiddenChangesMessage(hidden));
   if (options.expectedBaseCommit && repository.head !== options.expectedBaseCommit) {
     throw new Error(`Checkout HEAD ${repository.head.slice(0, 12)} does not match room base ${options.expectedBaseCommit.slice(0, 12)}`);
   }

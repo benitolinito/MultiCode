@@ -20,7 +20,8 @@ import { sanitizeSessionId, sessionEndpoint } from "@multicode/session-core";
 import { assertReceivedBundle, egressConsent, egressTreeFilter, mirrorCheckoutLimits, type MirrorCheckoutLimits } from "./checkpoints.js";
 import { repositoryControlFiles } from "./control-files.js";
 import { acquireDirectCheckoutLease, releaseDirectCheckoutLease } from "./direct-host.js";
-import { changedPaths, git, gitRaw, gitStream, gitWithEnv, gitlinkMode, inspectRepository, listForMessage, listingBuffer, onDisk, utf8Name, type ChangedPath } from "./git.js";
+import { changedPaths, git, gitRaw, gitStream, gitWithEnv, gitlinkMode, hiddenChanges, inspectRepository, listForMessage, listingBuffer, onDisk, utf8Name, type ChangedPath } from "./git.js";
+import { hiddenChangesMessage } from "./hosting.js";
 import { type DirectCheckoutLease, type DirectHostedWorkspace } from "./types.js";
 
 const handoffIdentity = {
@@ -87,6 +88,8 @@ export async function inspectAdoptableCheckout(options: { cwd: string; baseCommi
   const repository = await inspectRepository(options.cwd);
   if (repository.operationInProgress) throw new Error("Finish the current merge, rebase, cherry-pick, or revert in this checkout first");
   if (repository.dirty) throw new Error("This checkout has uncommitted changes; commit or stash them, or run from a clean clone of the room's repository");
+  const hidden = await hiddenChanges(repository.root);
+  if (hidden.length) throw new Error(hiddenChangesMessage(hidden, "taking the room over"));
   if (!commitPattern.test(options.baseCommit)) throw new Error("The room's base commit is malformed");
   const present = await git(repository.root, ["cat-file", "-e", `${options.baseCommit}^{commit}`]).then(() => true, () => false);
   if (!present) throw new Error(`This checkout doesn't have the room's base commit ${options.baseCommit.slice(0, 12)}; fetch it (or run from a clone of the room's repository) first`);

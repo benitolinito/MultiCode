@@ -1,7 +1,7 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { access, lstat, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { access, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { programPath } from "@multicode/protocol/windows-command";
@@ -440,6 +440,26 @@ export async function inspectRepository(cwd: string): Promise<RepositoryInfo> {
     changedPaths: statusPaths(status).slice(0, maxListedChanges),
     operationInProgress,
   };
+}
+
+/**
+ * Tracked files that differ from the commit while `git status` says nothing, since git was told not to look at them
+ * (`git update-index --skip-worktree` or `--assume-unchanged`): often local settings. A room's own index has no such mark,
+ * so it would share them. A file that isn't there doesn't count: a sparse checkout marks those it leaves out the same way.
+ */
+export async function hiddenChanges(root: string): Promise<string[]> {
+  const listed = await gitRaw(root, ["ls-files", "-v", "-s", "-z", "--full-name"], { encoding: "latin1", maxBuffer: listingBuffer });
+  // `S` is skip-worktree, and a small letter assume-unchanged; then what update-index reads.
+  const marked = listed.split("\0").flatMap((record) => /^[Sa-z] /.test(record) && !record.startsWith(`${gitlinkMode} `, 2) ? [`${record.slice(2)}\0`] : []);
+  if (!marked.length) return [];
+  const directory = await mkdtemp(path.join(tmpdir(), "multicode-hidden-"));
+  try {
+    const run = { env: { GIT_INDEX_FILE: path.join(directory, "index") }, maxBuffer: listingBuffer };
+    await gitRaw(root, ["update-index", "-z", "--index-info"], { ...run, input: Buffer.from(marked.join(""), "latin1") });
+    return (await gitRaw(root, [...committedAttributesArgs, "-c", "diff.autoRefreshIndex=true", ...gitDiffArgs(["--name-only", "-z", "--diff-filter=d"])], run)).split("\0").filter(Boolean);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 /** How many uncommitted paths `inspectRepository` keeps for messages. */

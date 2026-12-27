@@ -255,7 +255,7 @@ export class HostGitSafety {
     if (fresh.length) console.error(err.info("◆", `Not sharing ${fresh.length === 1 ? "a sensitive file" : `${fresh.length} sensitive files`} with the room: ${fresh.slice(0, 5).join(", ")}${fresh.length > 5 ? ", …" : ""}`));
     // Said when the room started if it came from another host.
     const replaced = this.handedOver ? [] : fresh.filter((file) => this.consent.sharedSensitive.has(file));
-    if (replaced.length) console.error(err.info("◆", `You agreed to share ${listForMessage(replaced)}, but what is there now didn't get there by changing it, so it may be another file. ${howToShare}`));
+    if (replaced.length) console.error(err.info("◆", `You agreed to share ${listForMessage(replaced)}, but what is there now was changed while the room was paused, or is another file moved there, so it stays on this machine. ${howToShare}`));
   }
 }
 

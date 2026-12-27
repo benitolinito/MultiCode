@@ -198,13 +198,7 @@ describe("thin mirror bundles", () => {
   it("applies full and thin SHA-256 bundles to a SHA-256 mirror", async ({ skip }) => {
     const [major = 0, minor = 0] = (await gitOutput(tmpdir(), ["version"])).replace(/^git version /, "").split(".").map(Number);
     if (major < 2 || (major === 2 && minor < 29)) skip("git before 2.29 has no SHA-256 repositories");
-    // A participant whose git makes SHA-256 repositories by default gets a SHA-256 mirror.
-    const previous = process.env.GIT_DEFAULT_HASH;
-    process.env.GIT_DEFAULT_HASH = "sha256";
-    try {
-      await deltaRoundTrip("thin-sha256", "sha256");
-    } finally {
-      if (previous === undefined) delete process.env.GIT_DEFAULT_HASH; else process.env.GIT_DEFAULT_HASH = previous;
-    }
+    // Whatever kind of repository the participant's git makes by default.
+    await deltaRoundTrip("thin-sha256", "sha256");
   }, 30_000);
 });
