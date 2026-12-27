@@ -1,7 +1,7 @@
 // The conversation: messages, grouped agent activity, decisions and changes, reconciled in place by key.
 import type { WebviewTimelineItem } from "../webview-protocol.js";
 import { hasChanges, renderChanges, renderPlainDiff } from "./changes.js";
-import { answerByKey, renderApproval, renderInput, updatePendingPill } from "./decisions.js";
+import { answerByKey, cardUnread, noteDecisionsInView, renderApproval, renderInput, updatePendingPill } from "./decisions.js";
 import { actionButton, chevron, elements, enterOnce, follower, glyph, icon, markdownNode, node, reconcileConversationChildren, reducedMotion, rememberActivityScrollState, rememberOpen, renderSignature, signElement, syncActivityScrollers, toggleDetailsInPlace, whoDisc } from "./dom.js";
 import { activitySummary, agentStatusLabel, clock, isActivity, isFailure, messageTime, plural, shortDuration, stepPresentation } from "./format.js";
 import { agentName, agentStatus, state, type AgentStatusView } from "./state.js";
@@ -417,6 +417,8 @@ export function renderConversation() {
   restoreScroll();
   requestAnimationFrame(() => {
     if (renderVersion !== conversationRenderVersion) return;
+    // Not put off by a stream that draws again and again under someone who is reading.
+    if (restTimer === undefined) noteViewAtRest();
     if (following) {
       // Someone who scrolled up since the content changed stays where they went.
       if (follower.held()) follower.scroll(structureChanged);
@@ -435,22 +437,31 @@ export function renderConversation() {
     }
   });
 }
+let restTimer: ReturnType<typeof setTimeout> | undefined;
+/** Tells the pending cards what is on screen once nothing has scrolled for a moment. */
+function noteViewAtRest() {
+  clearTimeout(restTimer);
+  restTimer = setTimeout(() => { restTimer = undefined; if (!follower.held()) noteDecisionsInView(); }, 120);
+}
 export function installConversationListeners() {
   follower.installListeners();
   elements.pending.addEventListener('click', () => {
     const target = elements.conversation.querySelector<HTMLElement>('[data-decision="pending"]');
     if (!target) return;
     const actions = target.querySelector<HTMLElement>('.decision-actions');
-    const destination = actions && target.offsetHeight > elements.conversation.clientHeight ? actions : target;
+    const tall = target.offsetHeight > elements.conversation.clientHeight;
+    // A tall card is read from its first line; from there the pill leads on to its choices.
+    const fromStart = tall && cardUnread(target) === 'above';
+    const destination = actions && tall && !fromStart ? actions : target;
     follower.release();
-    destination.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+    destination.scrollIntoView({ block: fromStart ? 'start' : 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
     target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash');
     destination.querySelector<HTMLElement>('button, input, textarea')?.focus({ preventScroll: true });
   });
   document.addEventListener('keydown', answerByKey);
   // A wrapped composer or a newly expanded queue also changes the visible area.
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(updatePendingPill).observe(elements.conversation);
-  elements.conversation.addEventListener('scroll', () => updatePendingPill(), { passive: true });
+  elements.conversation.addEventListener('scroll', () => { updatePendingPill(); noteViewAtRest(); }, { passive: true });
   // The extension decides what a chat link may open. Stop the click here, in the capture phase,
   // so VS Code's own webview link handler (which ignores preventDefault) never opens it as well.
   elements.conversation.addEventListener('click', event => {

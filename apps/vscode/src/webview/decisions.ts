@@ -113,7 +113,8 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
   /** Offers "Allow" again, once a long file is shown whole. */
   let offerAccept = () => {};
   if (pending && approval.files?.length) body.append(renderFiles(approval.files, item.diffHtml, wholeFiles, () => { seen.boxes.clear(); offerAccept(); }));
-  const unread = watchBoxes(body, seen.boxes);
+  const boxUnread = watchBoxes(body, seen.boxes);
+  if (pending) cards.set(wrap, seen);
   if (pending && state.canApprove && item.approval) {
     const requestId = item.approval.requestId;
     const decide = (className: string, label: string, decision: 'accept' | 'decline' | 'cancel', scope?: 'session') => {
@@ -130,8 +131,10 @@ export function renderApproval(item: WebviewTimelineItem, expanded: boolean) {
     // holds hidden characters, or it changed under them. Allowing then takes two clicks.
     const despite = () => approval.incomplete === true || (approval.files ?? []).some((file, index) => isLong(file) && !wholeFiles.has(index)) ? ' without seeing all…'
       : cautions.length ? ' despite hidden characters…' : item.replaced === true ? ' the changed request…' : '';
-    // Lines below the edge of a box that scrolls are unseen too; that can only be told once the card is laid out, so on the click.
-    const again = (question: string) => (unread() ? 'There is more below. ' : '') + question;
+    // Lines past the edge of a box that scrolls are unseen too, and so is an end of a tall card that was never on screen.
+    // That can only be told once the card is laid out, so on the click.
+    const unread = () => boxUnread() || cardUnread(wrap);
+    const again = (question: string) => { const where = unread(); return (where ? 'There is more ' + where + '. ' : '') + question; };
     const accept = () => despite() ? confirmTwice(requestId, '', 'Allow' + despite(), () => again('Click again to allow'), true)
       : confirmTwice(requestId, '', label('accept', isPlan ? 'Approve plan' : 'Allow'), () => unread() ? again('Click again to allow') : undefined, false);
     const choices = [accept()];
@@ -260,24 +263,46 @@ const runHeading = 'Run this command?';
 /** Lines of a new or overwritten file shown before "Show all". */
 const collapsedFileLines = 40;
 const isLong = (file: ApprovalFileView) => (file.change === 'create' || file.change === 'overwrite') && file.content.split('\n').length > collapsedFileLines;
-/** What someone went through of the request a card shows: the long files opened with "Show all" and the boxes scrolled to their end, by place in it. */
-interface Seen { files: Set<number>; boxes: Set<number> }
+/** What someone went through of the request a card shows: the long files opened with "Show all" and the boxes scrolled to their end, by place in it, and whether the card's first and last lines were on screen. */
+interface Seen { files: Set<number>; boxes: Set<number>; start: boolean; end: boolean }
+const nothingSeen = (): Seen => ({ files: new Set(), boxes: new Set(), start: false, end: false });
 const seenRequests = new Map<string, Seen & { digest: string | undefined }>();
 function seenOf(item: WebviewTimelineItem): Seen {
-  if (item.status !== 'pending' && item.status !== 'resolving') { seenRequests.delete(item.id); return { files: new Set(), boxes: new Set() }; }
+  if (item.status !== 'pending' && item.status !== 'resolving') { seenRequests.delete(item.id); return nothingSeen(); }
   let seen = seenRequests.get(item.id);
-  if (!seen || seen.digest !== item.digest) seenRequests.set(item.id, seen = { digest: item.digest, files: new Set(), boxes: new Set() });
+  if (!seen || seen.digest !== item.digest) seenRequests.set(item.id, seen = { digest: item.digest, ...nothingSeen() });
   return seen;
 }
 /** The boxes of a request that scroll when they hold more than fits. */
 const scrollBoxes = '.decision-command, .markdown, .decision-diff';
-/** Whether the last line of a box is in view; a part of a pixel or two is lost to rounding. */
-const atEnd = (box: HTMLElement) => box.scrollHeight - box.scrollTop - box.clientHeight <= 2;
-/** Watches the boxes in `body` being scrolled. Returns whether one still holds lines nobody scrolled down to. */
-function watchBoxes(body: HTMLElement, seen: Set<number>): () => boolean {
+/** Where a box holds more than it shows; a part of a pixel or two is lost to rounding. */
+const hiddenIn = (box: HTMLElement) => box.scrollHeight - box.scrollTop - box.clientHeight > 2 ? 'below'
+  : box.scrollWidth - box.scrollLeft - box.clientWidth > 2 ? 'to the right' : '';
+/** Watches the boxes in `body` being scrolled. Returns where one still holds something nobody scrolled to. */
+function watchBoxes(body: HTMLElement, seen: Set<number>): () => string {
   const boxes = [...body.querySelectorAll<HTMLElement>(scrollBoxes)];
-  for (const [index, box] of boxes.entries()) box.addEventListener('scroll', () => { if (atEnd(box)) seen.add(index); });
-  return () => boxes.some((box, index) => !seen.has(index) && !atEnd(box));
+  for (const [index, box] of boxes.entries()) box.addEventListener('scroll', () => { if (!hiddenIn(box)) seen.add(index); });
+  return () => boxes.map((box, index) => seen.has(index) ? '' : hiddenIn(box)).find(Boolean) ?? '';
+}
+/** What was seen of the request each pending card shows. */
+const cards = new WeakMap<Element, Seen>();
+/** Notes which ends of the pending cards are on screen. Call when the conversation has come to rest: a card gliding past wasn't read. */
+export function noteDecisionsInView() {
+  for (const card of elements.conversation.querySelectorAll('[data-decision="pending"]')) noteInView(card);
+}
+function noteInView(card: Element): Seen | undefined {
+  const seen = cards.get(card), head = card.querySelector('.decision-head'), body = card.querySelector('.decision-body');
+  if (!seen || !head || !body) return seen;
+  const view = elements.conversation.getBoundingClientRect();
+  const visible = (element: Element) => { const { bottom } = element.getBoundingClientRect(); return bottom >= view.top && bottom <= view.bottom; };
+  seen.start ||= visible(head);
+  seen.end ||= visible(body);
+  return seen;
+}
+/** Where a card taller than the conversation has an end nobody has had on screen. One that fits shows both at once. */
+export function cardUnread(card: Element): string {
+  const seen = noteInView(card);
+  return !seen ? '' : !seen.start ? 'above' : !seen.end ? 'below' : '';
 }
 const fileVerbs: Record<string, string> = { create: 'Create', overwrite: 'Overwrite', edit: 'Edit', 'notebook-cell': 'Edit notebook', add: 'Create', delete: 'Delete', update: 'Edit' };
 

@@ -13,6 +13,8 @@ let state: typeof import("./state.js").state;
 beforeAll(async () => {
   // The webview's VS Code handle, before vscode-api.ts acquires it.
   (globalThis as { acquireVsCodeApi?: unknown }).acquireVsCodeApi = () => ({ postMessage: (message: unknown) => posted.push(message), getState: () => undefined, setState: () => undefined });
+  // What the cards use of the page.
+  document.body.innerHTML = '<main id="conversation"></main><div id="announcer"></div>';
   ({ renderApproval, renderInput } = await import("./decisions.js"));
   ({ state } = await import("./state.js"));
 });
@@ -140,12 +142,88 @@ describe("renderApproval's scrolling boxes", () => {
     expect(box.isConnected).toBe(false);
   });
 
+  it("asks twice for what lies past a box's right edge", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const card = renderApproval(request(plan, { id: "s6", planHtml: "<table></table>" }), false), allow = buttons(card)[0] as HTMLButtonElement;
+    Object.defineProperties(card.querySelector(".markdown"), { clientWidth: { value: 100 }, scrollWidth: { value: 300 } });
+    allow.click();
+    expect(posted).toEqual([]);
+    expect(allow.textContent).toBe("There is more to the right. Click again to allow");
+  });
+
+  it("scrolls a plan only as a whole, so a box inside it can't hold lines of its own back", () => {
+    expect(chatViewStyles).toMatch(/\.decision \.markdown \{ max-height: 320px; overflow: auto; overflow-wrap: anywhere; \}/);
+    expect(chatViewStyles).toMatch(/\.decision \.markdown :is\(pre, table\) \{ max-height: none; overflow: visible; \}/);
+    expect(chatViewStyles).toMatch(/\.decision \.markdown :is\(pre, pre code\) \{ white-space: pre-wrap; \}/);
+  });
+
   it("shows where a file moves to, wrapped and in the tooltip", () => {
     const card = renderApproval(request({ command: undefined, files: [{ path: "a/long/way/down.ts", change: "patch", operation: "update", diff: "", movePath: ".husky/pre-commit" }] }), false);
     const heading = card.querySelector(".decision-file-path") as HTMLElement;
     expect(heading.textContent).toBe("Edit: a/long/way/down.ts → .husky/pre-commit");
     expect(heading.title).toBe(heading.textContent);
     expect(chatViewStyles).toMatch(/\.decision\.pending \.decision-meta[^{]*\{ white-space: pre-wrap; overflow-wrap: anywhere; \}/);
+  });
+});
+
+describe("renderApproval's tall cards", () => {
+  /** happy-dom lays nothing out: a conversation 500 pixels high, and a card whose first line and last line are at these heights in it. */
+  const place = (card: HTMLElement, start: number, end: number) => {
+    const at = (element: Element | null, top: number, bottom: number) => { (element as HTMLElement).getBoundingClientRect = () => ({ top, bottom }) as DOMRect; };
+    at(document.querySelector("#conversation"), 0, 500);
+    at(card.querySelector(".decision-head"), start, start + 20);
+    at(card.querySelector(".decision-body"), start, end);
+  };
+  const files = Array.from({ length: 13 }, (_, index) => ({ path: `f${index}.ts`, change: "create", content: "x" }));
+  const request = (id: string, digest = "d1") => ({ ...item({ kind: "file-change", heading: "Create 13 files?", command: undefined, files }), id, digest });
+  const show = (id: string, digest?: string) => {
+    const card = renderApproval(request(id, digest), false);
+    document.querySelector("#conversation")?.replaceChildren(card);
+    return { card, allow: buttons(card)[0] as HTMLButtonElement };
+  };
+
+  it("take two clicks until their first line was on screen, and one from then on", async () => {
+    const { noteDecisionsInView } = await import("./decisions.js");
+    state.canApprove = true;
+    posted.length = 0;
+    const { card, allow } = show("t1");
+    place(card, -2_000, 400);
+    noteDecisionsInView();
+    allow.click();
+    expect(posted).toEqual([]);
+    expect(allow.textContent).toBe("There is more above. Click again to allow");
+    // Scrolled up to the first line and back down, and drawn again since.
+    place(card, 10, 2_410);
+    noteDecisionsInView();
+    const again = show("t1");
+    place(again.card, -2_000, 400);
+    again.allow.click();
+    expect(posted).toHaveLength(1);
+    // Another request in its place has not been read.
+    const changed = show("t1", "d2");
+    place(changed.card, -2_000, 400);
+    changed.allow.click();
+    expect(posted).toHaveLength(1);
+  });
+
+  it("take two clicks from the keyboard until their last line was on screen", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const { card, allow } = show("t2");
+    place(card, 10, 2_410);
+    allow.click();
+    expect(posted).toEqual([]);
+    expect(allow.textContent).toBe("There is more below. Click again to allow");
+  });
+
+  it("take one click when they fit", () => {
+    state.canApprove = true;
+    posted.length = 0;
+    const { card, allow } = show("t3");
+    place(card, 10, 400);
+    allow.click();
+    expect(posted).toHaveLength(1);
   });
 });
 
