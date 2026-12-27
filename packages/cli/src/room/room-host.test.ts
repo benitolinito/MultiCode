@@ -1763,6 +1763,26 @@ describe("RoomHost over the relay", () => {
     expect(await back.next("room.error")).toMatchObject({ code: closeCode.full });
   });
 
+  it("gives nobody's place in a full room to someone the host stopped", async () => {
+    const { room, join, relayUrl, code, key } = await setUp({ maxParticipants: 2 });
+    const [stopped, other] = [newRejoinIdentity(), newRejoinIdentity()];
+    const names = () => room.participants().map(({ name }) => name).sort();
+    const mallory = await join("Mallory", undefined, undefined, { rejoin: stopped }), again = await join("Mallory too", undefined, undefined, { rejoin: other });
+    again.socket.terminate();
+    await vi.waitFor(() => expect(names()).toEqual(["Mallory"]));
+    await join("Grace");
+    room.setParticipantCapabilities((await mallory.welcome).selfId, ["viewer"]);
+    mallory.socket.terminate();
+    await vi.waitFor(() => expect(names()).toEqual(["Grace"]));
+    room.setParticipantCapabilities((await (await join("Lin")).welcome).selfId, ["viewer", "prompter"]);
+    // Nor to whoever was away then, who may be the same person.
+    for (const rejoin of [stopped, other]) {
+      const back = await Client.connect(roomJoinUrl(relayUrl, code), key, "Mallory", undefined, undefined, { rejoin });
+      expect(await back.next("room.error")).toMatchObject({ fatal: true, code: closeCode.full });
+    }
+    expect(names()).toEqual(["Grace", "Lin"]);
+  });
+
   it("warns once about frames it can't read, and has a connection that only sends them start over", async () => {
     const onWarning = vi.fn();
     const { room, join } = await setUp({ onWarning });

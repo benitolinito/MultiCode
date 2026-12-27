@@ -72,13 +72,17 @@ export class ReturningParticipants {
 
   /**
    * How well the room knows whoever holds a rejoin key, lower for better: people the host gave a role come first, then
-   * everyone in the order the room met them, then those it doesn't remember.
+   * everyone else, then those `held` from prompting, each in the order the room met them. Last come those it doesn't
+   * remember and those the host lets only watch, who never take anyone's place.
    */
-  standingOf(rejoinKey: string | undefined): number {
+  standingOf(rejoinKey: string | undefined, newcomersView: boolean): number {
     const remembered = this.get(rejoinKey);
     if (!remembered) return Infinity;
-    const chosen = remembered.capabilities.includes("reviewer") || (remembered.byHost === true && remembered.capabilities.includes("prompter"));
-    return [...this.byKey.keys()].indexOf(rejoinKey as string) + (chosen ? 0 : maxReturningParticipants + 1);
+    const { capabilities, byHost, held, reviewerRevoked } = remembered;
+    const reviews = capabilities.includes("reviewer"), prompts = capabilities.includes("prompter");
+    if (byHost && !reviews && !prompts) return Infinity;
+    const group = reviews || (byHost && !reviewerRevoked) ? 0 : held && newcomersView ? 2 : 1;
+    return [...this.byKey.keys()].indexOf(rejoinKey as string) + group * (maxReturningParticipants + 1);
   }
 
   /** Whether someone the room remembers had this role when they were last here. */

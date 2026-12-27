@@ -1365,10 +1365,10 @@ export class RoomHost {
    * room the least known of those here makes room for someone the room knows better.
    */
   private takePlace(rejoinKey: string | undefined): boolean {
-    const here = [...this.connections].flatMap(([conn, connection]) => connection.stage === "admitted" && !connection.participant.hostWindow ? [{ conn, connection, standing: this.returning.standingOf(connection.rejoinKey) }] : []);
+    const here = [...this.connections].flatMap(([conn, connection]) => connection.stage === "admitted" && !connection.participant.hostWindow ? [{ conn, connection, standing: this.returning.standingOf(connection.rejoinKey, this.newcomersView()) }] : []);
     if (here.length < this.maxParticipants) return true;
     const last = here.reduce((least, other) => other.standing >= least.standing ? other : least);
-    if (last.standing <= this.returning.standingOf(rejoinKey)) return false;
+    if (last.standing <= this.returning.standingOf(rejoinKey, this.newcomersView())) return false;
     const { name } = last.connection.participant;
     this.sendTo(last.conn, { type: "room.error", message: "The room is full, and someone it knew before you came back.", fatal: true, code: closeCode.full });
     this.disconnected(last.conn);

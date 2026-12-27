@@ -75,6 +75,20 @@ describe("returning participants", () => {
     expect(returning.get("away")).not.toHaveProperty("held");
   });
 
+  it("knows people the host gave a role best, then whoever it met first, and nobody the host stopped", () => {
+    const returning = new ReturningParticipants();
+    for (const id of ["stopped", "early", "late", "chosen", "demoted", "watcher"]) returning.admitted(id, person(id, ["viewer", "prompter"]), plain);
+    returning.rolesChanged("stopped", ["viewer"], false);
+    returning.rolesChanged("chosen", ["viewer", "prompter"], false);
+    returning.rolesChanged("demoted", ["viewer", "prompter"], true);
+    returning.admitted("held", person("held", ["viewer"]), { reviewerByInvite: false, held: true });
+    returning.admitted("last", person("last", ["viewer", "prompter"]), plain);
+    const order = (newcomersView: boolean) => ["last", "held", "watcher", "demoted", "chosen", "late", "early"].sort((a, b) => returning.standingOf(a, newcomersView) - returning.standingOf(b, newcomersView));
+    expect(order(false)).toEqual(["chosen", "early", "late", "demoted", "watcher", "held", "last"]);
+    expect(order(true)).toEqual(["chosen", "early", "late", "demoted", "watcher", "last", "held"]);
+    for (const key of ["stopped", "unknown", undefined]) expect(returning.standingOf(key, true)).toBe(Infinity);
+  });
+
   it("forgets newcomers before the people it knows, however many keys someone joins with", () => {
     const connected = new Set(["decided", "prompted"]);
     const returning = new ReturningParticipants([], { connected: (id) => connected.has(id), prompted: (id) => id.startsWith("prompted") });
