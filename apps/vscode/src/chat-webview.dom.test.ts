@@ -1234,6 +1234,16 @@ describe("changes", () => {
 
   it("accepts, reverts, undoes and opens a pull request from the latest card", async () => {
     const m = await mountRoom();
+  it("offers Accept again once a turn that changed nothing else on the card is over", async () => {
+    const m = await mountRoom();
+    // The card's own state is the same before, during and after the turn: nothing to undo, nothing staged.
+    await m.room(...changedTurn(), { type: "agent.event", event: { type: "workspace.undoable", turnId: null } });
+    for (const accept of ["offered", "gone", "offered"]) {
+      expect(document.querySelector('[aria-label="Accept src/a.ts"]') ? "offered" : "gone").toBe(accept);
+      await m.room(accept === "offered" ? turnStarted("t2") : turnCompleted("t2"));
+    }
+  });
+
     await m.room(...changedTurn());
     const card = $("#conversation .changes");
     expect(text($(".changes-title", card))).toBe("2 files changed");

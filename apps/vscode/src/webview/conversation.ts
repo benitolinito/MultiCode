@@ -162,12 +162,13 @@ function renderItem(item: WebviewTimelineItem, latestChanges: string | undefined
   const role = author?.self ? 'You' : author?.host ? 'Host' : '';
   const wrap = node('article', 'item ' + item.kind + (item.kind === 'system' && item.status === 'warning' ? ' warning' : ''));
   wrap.dataset.timelineKey = item.id;
+  const busy = Boolean(state.activeTurnIds?.length);
   const forgotten = Boolean(item.turnId && state.forgottenTurnIds?.includes(item.turnId));
   // A rewind to a prompt goes back to before its turn: offered once the turn is over, while nothing runs.
   const rewindable = item.kind === 'user' && Boolean(item.turnId) && item.status !== 'steered' && !forgotten && state.canRewindConversation
-    && state.connection === 'connected' && !state.activeTurnIds?.length;
+    && state.connection === 'connected' && !busy;
   signElement(wrap, [item, continued, role, state.agentConfig?.displayName, item.id === latestChanges, state.canApprove, forgotten, rewindable,
-    item.kind === 'diff' ? [state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles] : item.kind === 'approval' ? state.canRequestPlanChanges : null]);
+    item.kind === 'diff' ? [state.connection, busy, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles] : item.kind === 'approval' ? state.canRequestPlanChanges : null]);
   if (forgotten) wrap.classList.add('forgotten');
   enterOnce(wrap, seenTimelineItems, item.id);
   if (item.kind === 'input') { wrap.append(renderInput(item)); return wrap; }
@@ -381,7 +382,7 @@ export function renderConversation() {
         const changesKey = activityId + ':changes';
         const wrap = node('article', 'item diff');
         wrap.dataset.timelineKey = changesKey;
-        signElement(wrap, [activity.filter(item => item.kind === 'diff'), latestChanges, state.canApprove, state.connection, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles]);
+        signElement(wrap, [activity.filter(item => item.kind === 'diff'), latestChanges, state.canApprove, state.connection, active.size > 0, state.undoableTurnId, state.undoneTurnIds, state.acceptedFiles]);
         enterOnce(wrap, seenTimelineItems, changesKey);
         wrap.append(changes);
         desiredChildren.push(wrap);
