@@ -20,6 +20,7 @@ export const relayText = Object.freeze({
   setupTimedOut: "Room setup timed out",
   badSetup: "Expected a room create or resume request",
   createRefused: "Could not create the room; try again",
+  networkBusy: "This network has made too many connections to the relay; try again in a minute",
   networkFull: (limit: number) => `This network already has ${limit} open rooms`,
   hostReconnecting: "The host is reconnecting; that message was not delivered.",
   rateLimited: "Rate limit exceeded",

@@ -31,8 +31,13 @@ import { HeldBacklogs, type HeldState } from "./held.js";
 export interface Env {
   ROOMS: DurableObjectNamespace<Room>;
   NETWORKS: DurableObjectNamespace<Network>;
-  /** Per network: connections, and a browser viewer's reads. Optional, so a relay configured without them still runs. */
+  /**
+   * How often a network may connect, and an IPv6 one's wider network; how many hosts that say they hold their room are let
+   * on past those; and a browser viewer's reads. Optional, so a relay configured without them still runs.
+   */
   CONNECTION_RATE?: RateLimit;
+  WIDE_CONNECTION_RATE?: RateLimit;
+  RESUME_RATE?: RateLimit;
   VIEWER_RATE?: RateLimit;
   MAX_ROOMS_PER_IP?: string;
   MAX_PARTICIPANTS_PER_ROOM?: string;
@@ -65,6 +70,13 @@ const heldBacklogMs = 15 * 60_000;
 const maxIdle = { participant: 512, host: 640 } as const;
 
 // The Workers runtime only accepts 1000 and 3000–4999 as close codes; every code in `closeCode` is in that range.
+
+/**
+ * How many of the hosts that say they hold their room (`resumeProofHeader`) go on to it from a network that has used up its
+ * connections. Only the room can tell whether it is true, and waking rooms is what those limits are for. A host retries for
+ * minutes, so it gets in, while anyone who makes proofs up has to send several for each room they wake.
+ */
+const resumeChance = 1 / 4;
 
 /** Why a room turned a connection away. The Worker says so on a socket of its own, so none is attached to the room. */
 interface Refusal { reason: string; code: number; fatal: boolean }
@@ -118,6 +130,14 @@ async function withinRate(limiter: RateLimit | undefined, network: string): Prom
   try { return (await limiter.limit({ key: network })).success; } catch { return true; }
 }
 
+/** Whether a connection may go on to its room, by how many its network made lately. `proof`: its host says it holds the room. */
+async function mayConnect(env: Env, { ip, intent }: Route, proof: boolean): Promise<boolean> {
+  const group = networkGroup(ip);
+  if (await withinRate(env.CONNECTION_RATE, ip) && (group === ip || await withinRate(env.WIDE_CONNECTION_RATE ?? env.CONNECTION_RATE, group))) return true;
+  // Without a limit of its own, this would be a way around the others.
+  return env.RESUME_RATE !== undefined && proof && intent === "resume" && Math.random() < resumeChance && await withinRate(env.RESUME_RATE, ip);
+}
+
 /** Refuse a connection the Worker itself answers, without involving a room. */
 function refuseUpgrade(build: (socket: WebSocket) => void): Response {
   const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
@@ -155,12 +175,14 @@ export default {
       });
     }
     const ip = networkKey(request.headers.get("CF-Connecting-IP") ?? "unknown");
-    if (!await withinRate(env.CONNECTION_RATE, networkGroup(ip))) return refuseUpgrade((socket) => closeSocket(socket, closeCode.busy, relayText.placesBusy));
     let route: Route;
     if (upgradeRoute.kind === "participant") route = { role: "participant", code: upgradeRoute.code, ip };
     else {
       const resumeCode = canonicalRoomCode(url.searchParams.get("room") ?? "");
       route = resumeCode ? { role: "host", code: resumeCode, ip, intent: "resume" } : { role: "host", code: generateRoomCode(), ip, intent: "create" };
+    }
+    if (!await mayConnect(env, route, request.headers.has(resumeProofHeader))) {
+      return refuseUpgrade((socket) => closeSocket(socket, closeCode.busy, route.intent === "create" ? relayText.networkBusy : relayText.placesBusy));
     }
     const headers = new Headers(request.headers);
     headers.set(routeHeader, JSON.stringify(route));
