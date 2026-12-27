@@ -1133,12 +1133,13 @@ describe("CodexAppServerAdapter permission profile", () => {
 
   /**
    * Answers the adapter's requests by method until `threads` thread/start or thread/resume requests are
-   * answered, and after a resumed thread, its thread/memoryMode/set.
+   * answered, and after each the config/read that follows, and after a resumed thread its thread/memoryMode/set.
    */
   async function answer(fake: ScriptedCodex, handlers: Handlers, threads = 1): Promise<void> {
     let answered = 0;
     let resumed = false;
-    while (answered < threads || resumed) {
+    let opened = false;
+    while (answered < threads || resumed || opened) {
       const message = await fake.nextWrite();
       if (message.id === undefined || !message.method) continue;
       const handler = handlers[message.method] ?? defaultHandlers[message.method];
@@ -1148,6 +1149,8 @@ describe("CodexAppServerAdapter permission profile", () => {
       if (reply) fake.send({ id: message.id, ...reply });
       if (message.method === "thread/start" || message.method === "thread/resume") answered += 1;
       if (message.method === "thread/resume") resumed = reply !== null && "result" in reply;
+      if (message.method === "thread/start" || message.method === "thread/resume") opened = reply !== null && "result" in reply;
+      if (message.method === "config/read") opened = false;
       if (message.method === "thread/memoryMode/set") resumed = false;
     }
   }
@@ -1439,13 +1442,17 @@ describe("CodexAppServerAdapter permission profile", () => {
     const cwd = path.join(link, "app");
     await mkdir(cwd);
     const projects = untrustedProjects(cwd);
-    const key = (folder: string) => process.platform === "win32" ? folder.toLowerCase() : folder;
+    const key = (folder: string) => process.platform === "win32" ? folder.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : folder;
     // The room's folder and those above it, by its real path and by the one given.
     for (const folder of [path.join(workspace, "app"), workspace, path.dirname(workspace), path.parse(workspace).root, cwd, link]) expect(projects[key(folder)]).toEqual({ trust_level: "untrusted" });
     // Codex has a drive's paths in lower case under WSL.
     if (process.platform !== "win32") {
       expect(Object.keys(untrustedProjects("/mnt/d/Work/App", "linux"))).toEqual(expect.arrayContaining(["/mnt/d/Work/App", "/mnt/d/work/app", "/mnt/d/work"]));
       expect(untrustedProjects("/mnt/d/Work/App", "darwin")).not.toHaveProperty(["/mnt/d/work/app"]);
+      expect(untrustedProjects("/mnt/d/\u00dcBER/App", "linux")).toHaveProperty(["/mnt/d/\u00dcber/app"]);
+    } else {
+      // It leaves other capitals as they are.
+      expect(untrustedProjects(path.join(workspace, "\u00dcBER"))).toHaveProperty([path.join(key(workspace), "\u00dcber")]);
     }
   });
 
@@ -1460,6 +1467,15 @@ describe("CodexAppServerAdapter permission profile", () => {
     await expect(started).rejects.toThrow(/^Codex loads the project's .*\.codex although MultiCode told it not to/);
     expect(sent(fake, "thread/start")).toEqual([]);
     await adapter.stop();
+    // Nor when it does so only once the thread is open.
+    let reads = 0;
+    const later = scriptedCodex();
+    const opened = new CodexAppServerAdapter({ spawnProcess: later.spawn, policy: { ...paths.policy, platform: "linux" }, onDiagnostic: () => undefined });
+    const opening = opened.start({ cwd: paths.workspace });
+    void answer(later, { "config/read": () => configRead((reads += 1) === 1 ? "marked as untrusted" : undefined)() }).catch(() => undefined);
+    await expect(opening).rejects.toThrow(/^Codex loads the project's .*\.codex although MultiCode told it not to/);
+    expect(sent(later, "thread/start")).toHaveLength(1);
+    await opened.stop();
     const untrusted = await startProfiled(await profileFixture(), { handlers: { "config/read": configRead("marked as untrusted") } });
     expect(sent(untrusted.fake, "thread/start")).toHaveLength(1);
     await untrusted.adapter.stop();
@@ -1533,7 +1549,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     const paths = await profileFixture();
     const configRead = { result: { config: { mcp_servers: { payroll: { command: "node", args: ["payroll.mjs"], enabled: true }, "docs.search": { url: "https://mcp.example.invalid", enabled: false } } }, origins: {}, layers: null } };
     const { adapter, fake } = await startProfiled(paths, { handlers: { "config/read": () => configRead } });
-    expect(sent(fake, "config/read").map((message) => message.params)).toEqual([{ includeLayers: true, cwd: paths.workspace }]);
+    // Once before the thread opens and once after, when Codex could have loaded the project's own.
+    expect(sent(fake, "config/read").map((message) => message.params)).toEqual(Array(2).fill({ includeLayers: true, cwd: paths.workspace }));
     const config = { mcp_servers: { payroll: { enabled: false }, "docs.search": { enabled: false } }, features: { apps: false, plugins: false, write_stdin_approval: true } };
     expect(sent(fake, "thread/start")[0]?.params).toMatchObject({ permissions: "multicode-room", config });
     // config/read comes before the thread opens, after the sandbox checks.
@@ -2120,11 +2137,12 @@ describe("CodexAppServerAdapter permission profile", () => {
   });
 
   // Root lists any folder, and Windows has no such mode.
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("switches to ask mode when a command leaves a folder it can't look in, but not for one there before", async () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("names a new folder it can't look in, switches to ask mode if a command may have left it, and goes on checking", async () => {
     const paths = await profileFixture();
     const before = path.join(paths.workspace, "before");
     const after = path.join(paths.workspace, "after");
-    for (const folder of [before, after]) await mkdir(path.join(folder, ".git"), { recursive: true });
+    const database = path.join(paths.workspace, "database");
+    for (const folder of [before, after, database]) await mkdir(path.join(folder, ".git"), { recursive: true });
     await chmod(before, 0o311);
     try {
       const { adapter, fake } = await startProfiled(paths);
@@ -2133,15 +2151,28 @@ describe("CodexAppServerAdapter permission profile", () => {
       await events.next();
       fake.send(commandExited(paths, "cmd_1"));
       expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_1" });
+      const says = async (itemId: string) => {
+        fake.send(commandExited(paths, itemId));
+        expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId });
+        return ((await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>).text;
+      };
+      // One of another user, such as a container's database, isn't a command's doing.
+      const owner = vi.spyOn(process, "getuid").mockReturnValue((process.getuid?.() ?? 0) + 1);
+      await chmod(database, 0o311);
+      const foreign = await says("cmd_2");
+      owner.mockRestore();
+      expect(foreign).toMatch(/^MultiCode can't look inside new folders in the workspace.*: database$/);
+      expect(foreign).not.toContain("ask mode");
+      expect(adapter.configuration().permissionMode).toBe("sandboxed");
       await chmod(after, 0o311);
-      fake.send(commandExited(paths, "cmd_2"));
-      expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_2" });
-      const stopped = (await events.next()).value as Extract<AgentEvent, { type: "agent.status" }>;
-      expect(stopped.text).toMatch(/^MultiCode could not finish checking the workspace/);
+      expect(await says("cmd_3")).toMatch(/^MultiCode can't look inside new folders in the workspace.*switched the room to ask mode.*: after$/);
       expect(adapter.configuration().permissionMode).toBe("ask");
+      // What arrives later is still found.
+      await mkdir(path.join(paths.workspace, "late", ".vscode"), { recursive: true });
+      expect(await says("cmd_4")).toMatch(renamedPattern(path.join("late", ".vscode")));
       await adapter.stop();
     } finally {
-      for (const folder of [before, after]) await chmod(folder, 0o755);
+      for (const folder of [before, after, database]) await chmod(folder, 0o755);
     }
   });
 
@@ -2313,8 +2344,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     expect((await events.next()).value).toMatchObject({ type: "command.exited", itemId: "cmd_0" });
     await started.adapter.stop();
     expect(fake.killed).toEqual(["SIGTERM"]);
-    // The running walk and stop()'s, two clock reads each in this one-folder workspace.
-    expect(clockReads).toBeLessThanOrEqual(4);
+    // The running walk and stop()'s, four clock reads each in this workspace of one folder and one entry.
+    expect(clockReads).toBeLessThanOrEqual(8);
     const settled = clockReads;
     fake.send(commandExited(paths, "cmd_late"));
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -3137,8 +3168,8 @@ describe("CodexAppServerAdapter permission profile", () => {
     await expect(checked).resolves.toEqual({ enforcement: "full", warnings: [] });
     expect(fake.written().map((message) => message.method)).toEqual(["initialize", "initialized", "permissionProfile/list", "command/exec", "command/exec", "command/exec", "command/exec"]);
     expect(fake.killed).toEqual(["SIGTERM"]);
-    // Only the walk that builds the profile (two clock reads in this one-folder workspace): with no thread, stop() has nothing to look for.
-    expect(clockReads).toBe(2);
+    // Only the walk that builds the profile (four clock reads in this workspace of one folder and one entry): with no thread, stop() has nothing to look for.
+    expect(clockReads).toBe(4);
   });
 
   it("reports the sandbox unverified on Windows, where the self-test cannot run", async () => {
@@ -4042,6 +4073,20 @@ describe("Codex turns that overlap", () => {
     const stopped = mode === "ask" ? [{ threadId: "thr_child", turnId: "child_3" }] : [];
     expect(written(fake, "turn/interrupt").map((message) => message.params)).toEqual(stopped);
     expect(events.filter((event) => event.type === "agent.status" && event.text.includes("sub-agent from Sandboxed mode"))).toEqual(stopped.map(() => expect.objectContaining({ threadId: "thr_1", turnId: "turn_2", tone: "warning" })));
+    await adapter.stop();
+  });
+
+  it.each(["ask", "sandboxed"] as const)("stops a sub-agent from Sandboxed mode that still works when the room's turn goes on in a stricter one (%s)", async (mode) => {
+    const { fake, adapter, events, turn } = await running({ permissionMode: "sandboxed" });
+    turn("turn/completed", "thr_1", "turn_1", "completed");
+    await adapter.setPermissionMode(mode);
+    const steering = adapter.steer({ promptId: "prompt_2", text: "Also this" });
+    await reply(fake, "turn_2");
+    await steering;
+    await fake.flush();
+    const stopped = mode === "ask" ? [{ threadId: "thr_child", turnId: "child_1" }] : [];
+    expect(written(fake, "turn/interrupt").map((message) => message.params)).toEqual(stopped);
+    expect(events.filter((event) => event.type === "agent.status" && event.text.startsWith("A sub-agent from Sandboxed mode"))).toEqual(stopped.map(() => expect.objectContaining({ threadId: "thr_1", turnId: "turn_1", tone: "warning" })));
     await adapter.stop();
   });
 

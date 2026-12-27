@@ -25,7 +25,7 @@ import { type ItemOf, type JsonRpcMessage, type Loose, approvalNotShown, codexMo
 import { type CodexPathContext, followedTarget, requestedPaths, resolvedPermissions, shownPermissions } from "./codex-permissions.js";
 import { type CodexAdapterPolicyState, type CodexSharedMcpServers, type CodexTurnPolicy, approvedRun, codexApprovalPolicy, codexPermissionModes, codexPlanApproval, codexPlanKind, codexProjectInstructions, codexRoomLaunchFlags, codexRoomThreadConfig, codexTurnPolicy, defaultCodexPermissionMode, implementPlanText, loadedProjectLayer, planDeclinedNotice, revisePlanText, refusedThreadPolicy, sandboxRetryNotice, widerThanWorkspace, workspaceSandboxConfig } from "./codex-policy.js";
 import { type CodexRoomProfile, codexRoomProfile, codexRoomProfileId, letsRenameHolders } from "./codex-profile.js";
-import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, linkedRepositoryWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, renamableHoldersWarning, sandboxReasons, scanTruncatedWarning, unreadableFoldersWarning } from "./codex-sandbox.js";
+import { type CodexSandboxStatus, credentialReadWarning, credentialSnapshotWarning, linkedRepositoryWarning, linksUncheckedWarning, movedPathsStopped, movedPathsWarning, nestedArrivedWarning, nestedQuarantinedWarning, nestedUncheckableWarning, nestedUncheckedWarning, nestedUnguardedWarning, noticePath, profileRefusedWarning, quarantineArrival, quarantineHead, renamableHoldersWarning, sandboxReasons, scanTruncatedWarning, unreadableArrivedWarning, unreadableFoldersWarning } from "./codex-sandbox.js";
 import { type JsonObject, object, string } from "./json.js";
 import { claudeToolArguments } from "./claude-normalize.js";
 import { mcpDisplayName, roomPath } from "./tools.js";
@@ -401,7 +401,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Commands of this Codex can rename a folder above a protected path (letsRenameHolders), so that is looked for too. */
   private renamableHolders = false;
   /** The nested protected names to look for after commands, and the workspace-relative copies already known. */
-  private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string>; links: Set<string>; unreadable: Set<string> } | undefined;
+  private nestedWatch: { names: Set<string>; known: Set<string>; repositories: Set<string>; links: Set<string>; unreadable: Set<string>; linksUnchecked: boolean } | undefined;
   /**
    * The running checkNestedArrivals walk; `again` asks it for one more, and `done` settles after the last.
    * `last` is set once stop() has asked for its final walk, after which no more are added.
@@ -555,9 +555,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const workspace = policy.workspace;
     let { sensitiveFiles, nestedProtected, nestedInSensitive, gitDirectories } = this.options;
     let truncated = false;
-    let links: { protectedLinks: string[]; outsideRepositories: string[]; unreadable: string[] } = { protectedLinks: [], outsideRepositories: [], unreadable: [] };
+    let links: { protectedLinks: string[]; outsideRepositories: string[]; uncheckedLinks: string[]; unreadable: string[] } = { protectedLinks: [], outsideRepositories: [], uncheckedLinks: [], unreadable: [] };
     if (!sensitiveFiles || !nestedProtected || !nestedInSensitive || !gitDirectories) {
-      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], gitDirectories: [], protectedLinks: [], outsideRepositories: [], unreadable: [], truncated: true }));
+      const scan = await scanWorkspaceSensitivePaths(policy.workspace, this.options.workspaceScanLimits).catch(() => ({ sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], gitDirectories: [], protectedLinks: [], outsideRepositories: [], uncheckedLinks: [], unreadable: [], truncated: true }));
       sensitiveFiles ??= scan.sensitiveFiles;
       nestedProtected ??= scan.nestedProtected;
       nestedInSensitive ??= scan.nestedInSensitive;
@@ -565,6 +565,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       truncated = scan.truncated;
       links = scan;
       if (scan.unreadable.length) this.warn(unreadableFoldersWarning(scan.unreadable.map((folder) => path.relative(workspace, folder) || ".")));
+      if (scan.uncheckedLinks.length) this.diagnose({ level: "notice", text: `${linksUncheckedWarning}.` });
       if (scan.truncated) {
         this.sandbox.warnings.push(scanTruncatedWarning);
         this.diagnose({ level: "notice", text: `${scanTruncatedWarning}.` });
@@ -581,7 +582,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     await policy.protectLinks(links.protectedLinks);
     const { TMPDIR } = policyOptions.environment;
-    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, nestedInSensitive, repositories, ...(TMPDIR && path.isAbsolute(TMPDIR) ? { temporary: [TMPDIR] } : {}) });
+    const profile = await codexRoomProfile({ policy, sensitiveFiles, nestedProtected, nestedInSensitive, repositories, environment: policyOptions.environment, ...(TMPDIR && path.isAbsolute(TMPDIR) ? { temporary: [TMPDIR] } : {}) });
     for (const warning of profile.warnings) this.warn(warning);
     if (profile.nestedUnguarded.length) {
       const warning = nestedUnguardedWarning(profile.nestedUnguarded, !truncated);
@@ -597,8 +598,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
         names: new Set([...profile.nestedGuarded, ...profile.nestedUnguarded]),
         known: new Set([...nestedProtected, ...nestedInSensitive].map(relative)),
         repositories: new Set(gitDirectories.map(relative)),
-        links: new Set(links.outsideRepositories.map(relative)),
+        // A link there was no time to follow isn't a new one when it is followed later.
+        links: new Set([...links.outsideRepositories, ...links.uncheckedLinks].map(relative)),
         unreadable: new Set(links.unreadable.map(relative)),
+        linksUnchecked: links.uncheckedLinks.length > 0,
       };
     }
     return profile;
@@ -617,7 +620,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
    * waits for at most the running walk and one more, and the commands Codex reports meanwhile add none. A walk
    * that stops early (too many files, too slow) or fails can't show what is missing, so the room and the host
    * are told once that checking has stopped, with whatever that walk did find, nothing is checked after it, and
-   * a sandboxed or auto-edit room stops its turn and switches to ask mode.
+   * a sandboxed or auto-edit room stops its turn and switches to ask mode. So does one where a folder can no longer
+   * be listed, which is named, and checking the rest goes on.
    */
   private checkNestedArrivals(turnId: string | undefined, last = false): Promise<void> {
     const watch = this.nestedWatch;
@@ -665,14 +669,24 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // Only a warning: what a link leads to is not in the workspace, so not MultiCode's to rename.
         const linked = (scan?.outsideRepositories ?? []).map((file) => path.relative(workspace, file)).filter((file) => !watch.links.has(file));
         for (const file of linked) watch.links.add(file);
-        // A folder that can no longer be listed (`chmod 311`) can still be opened by name, and hold a repository.
-        const complete = scan !== undefined && !scan.truncated && scan.unreadable.every((folder) => watch.unreadable.has(path.relative(workspace, folder)));
+        if (scan?.uncheckedLinks.length && !watch.linksUnchecked) {
+          watch.linksUnchecked = true;
+          this.diagnose({ level: "notice", text: `${linksUncheckedWarning}.` });
+        }
+        const complete = scan !== undefined && !scan.truncated;
         if (!complete) this.nestedWatch = undefined;
+        // A folder that can no longer be listed (`chmod 311`) can still be opened by name, and hold a repository. One that
+        // belongs to another user, such as a database's in a container, isn't a sandboxed command's doing, which has no
+        // other user's rights: that one is only named. Each is new again once it could be listed in between.
+        const unreadable = (scan?.unreadable ?? []).map((folder) => path.relative(workspace, folder));
+        const closed = unreadable.filter((folder) => !watch.unreadable.has(folder));
+        if (complete) watch.unreadable = new Set(unreadable);
+        const own = await Promise.all(closed.map((folder) => this.ownedByHost(path.join(workspace, folder))));
         // Unchecked, sandboxed commands and auto-edit's patches (which may write a HEAD, objects and refs anywhere) could
         // bring a repository in unseen for the rest of the room, and a command or patch can stop the walk on purpose (by
         // making 50,000 files first): so the room fails closed, to asking before each command and file change, and the
         // turn that may be doing it stops. Ask asks already, plan allows nothing; once Codex is stopped nothing runs.
-        const heldBack = !complete && !this.stopping && (this.permissionMode === "sandboxed" || this.permissionMode === "auto-edit");
+        const heldBack = (!complete || own.includes(true)) && !this.stopping && (this.permissionMode === "sandboxed" || this.permissionMode === "auto-edit");
         if (heldBack) {
           // Set before the notice below, an agent.status, which is when the host republishes the agent's mode.
           this.permissionMode = "ask";
@@ -682,6 +696,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           ...quarantined.length ? [nestedQuarantinedWarning(quarantined)] : [],
           ...left.length ? [nestedArrivedWarning(left)] : [],
           ...linked.length ? [linkedRepositoryWarning(linked)] : [],
+          ...closed.length ? [unreadableArrivedWarning(closed, heldBack)] : [],
           ...complete ? [] : [nestedUncheckableWarning(heldBack)],
         ];
         for (const text of warnings) {
@@ -693,6 +708,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.nestedCheck = undefined;
     })();
     return check.done;
+  }
+
+  /** Whether `folder` is the host user's, or may be: Windows doesn't say, nor does a folder that can't be looked at. */
+  private async ownedByHost(folder: string): Promise<boolean> {
+    const user = process.getuid?.();
+    return user === undefined || await lstat(folder).then((entry) => entry.uid === user, () => true);
   }
 
   /** What is looked at after a command ends, when a turn ends and once Codex is stopped. */
@@ -1124,6 +1145,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const thread = object(result.thread);
     const threadId = string(thread?.id);
     if (!threadId) throw new Error("Codex returned no thread ID");
+    // Looked at again: opening the thread is when Codex would come to trust the project, and load its .codex folder.
+    if (this.policy) {
+      const { layers } = await this.request("config/read", { includeLayers: true, cwd: options.cwd } satisfies ConfigReadParams);
+      const trusted = loadedProjectLayer(layers);
+      if (trusted) throw new Error(trusted);
+    }
     // Fail closed: a room whose mode Codex would not keep must not open.
     const refused = refusedThreadPolicy(result, codexApprovalPolicy(mode), this.profileActive && applied(result));
     if (refused) throw new Error(refused);
@@ -1246,6 +1273,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Records the policy the turn Codex just started runs under, and says so if the room's mode changed meanwhile. */
   private turnApplied(state: CodexAdapterPolicyState): void {
     this.applied = state;
+    // One still working from an earlier Codex turn of the room's turn would go on without asking.
+    if (state.approval !== "on-request") {
+      const free = [...this.childTurns].filter(([, child]) => this.childApprovals.get(child.threadId) === "on-request");
+      for (const [turnId, child] of free) this.stopSubagent(child.threadId, turnId);
+      if (free.length) this.eventQueue.push(this.aliased(agentStatus(this.threadId ?? "", "warning", "A sub-agent from Sandboxed mode was still working without asking, so it was stopped. Codex can start a new one.", { turnId: free[0]?.[0], tone: "warning" })));
+    }
     if (state.mode !== undefined && state.mode !== this.permissionMode) this.noteModeLater();
   }
 

@@ -322,6 +322,8 @@ const otherModeWhy = "This change comes from an agent that runs in a mode of its
 
 /** Why the room is asked about a Monitor that opens a WebSocket rather than running a command. */
 const monitorWhy = "MultiCode asks the room before every Monitor, including one that only watches a WebSocket.";
+/** Host only: a folder that Claude can change is protected by its name, and a link to it only once it is found. */
+const linksUncheckedWarning = "MultiCode could not look through the whole workspace (too many files, too slow, or an error), so when a protected name in a subfolder, such as pkg/.vscode, is a link, Claude's changes where it leads may not ask the room";
 /** Why the room is asked about a tool Claude Code has and MultiCode doesn't know. */
 const unknownToolWhy = "MultiCode doesn't know this tool, so it asks the room first.";
 /** Why a call to a shared MCP server's tool or resources asks the room. */
@@ -642,8 +644,10 @@ export class ClaudeAgentAdapter implements AgentAdapter {
         return skillShellDecision("deny", `MultiCode could not check this command: ${error instanceof Error ? error.message : String(error)}`);
       }
     };
-    // Beside the launch, which takes longer. Best effort: a workspace too large to walk whole has the root's links only.
-    const linksProtected = scanWorkspaceSensitivePaths(this.cwd, { maxResults: Infinity }).then((scan) => policy.protectLinks(scan.protectedLinks)).catch(() => undefined);
+    // Beside the launch, which takes longer. In a workspace too large to walk whole, only the links found are protected.
+    const linksProtected = scanWorkspaceSensitivePaths(this.cwd, { maxResults: Infinity, linkTimeMs: 0 })
+      .then(async (scan) => { await policy.protectLinks(scan.protectedLinks); return !scan.truncated; }).catch(() => false)
+      .then((complete) => { if (!complete) this.diagnose({ level: "notice", text: linksUncheckedWarning }); });
     const loadProjectSettings = this.options.loadProjectSettings === true;
     const instructions = loadProjectSettings ? undefined : await projectInstructions(this.cwd, policy);
     // MultiCode owns its stable thread identity just as it owns turn IDs, and

@@ -196,10 +196,13 @@ export function untrustedProjects(cwd: string, platform: string = process.platfo
   const folders = new Set<string>();
   for (const start of [real, given]) {
     for (let folder = start; ; folder = path.dirname(folder)) {
-      // Codex compares paths in lower case on Windows, and on a Windows drive under WSL.
-      if (platform === "win32") folders.add(folder.toLowerCase());
-      else folders.add(folder);
-      if (platform === "linux" && /^\/mnt\/[a-z](?:\/|$)/i.test(folder)) folders.add(folder.toLowerCase());
+      folders.add(folder);
+      // Codex compares paths in lower case on Windows, and on a Windows drive under WSL: of ASCII letters alone, so
+      // `É` stays as it is. The whole path in lower case is for a Codex that would do that.
+      if (platform === "win32" || (platform === "linux" && /^\/mnt\/[a-z](?:\/|$)/i.test(folder))) {
+        folders.add(folder.replace(/[A-Z]/g, (letter) => letter.toLowerCase()));
+        folders.add(folder.toLowerCase());
+      }
       if (folder === path.dirname(folder)) break;
     }
   }

@@ -1,8 +1,9 @@
 import { lstat, stat } from "node:fs/promises";
 import path from "node:path";
-import { isSensitiveWorkspacePath, normalizePolicySegment } from "@multicode/protocol";
+import { isCredentialPath, isSensitiveWorkspacePath, normalizePolicySegment } from "@multicode/protocol";
 import { followedTarget } from "./codex-permissions.js";
-import { credentialLinksLeftWarning, profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
+import { isVirtualEnvironment, linkTargetsToLeave } from "./codex-hidden-links.js";
+import { credentialLinkFoldersWarning, credentialLinksLeftWarning, profileCollapsedWarning, profileCredentialsLeftWarning, profileCredentialsWidenedWarning, profileReadOnlyWarning } from "./codex-sandbox.js";
 import type { JsonObject } from "./json.js";
 import { type AgentPolicy, codexProtectedPaths, nestedGlobbedNames, presentProtectedPaths } from "./policy.js";
 import { compareVersions } from "./versions.js";
@@ -183,6 +184,8 @@ interface CodexRoomProfileInput {
   repositories?: readonly string[];
   /** The temporary folders commands can write in, besides `/tmp`. */
   temporary?: readonly string[];
+  /** Codex's environment, which says where the host's programs are. */
+  environment?: NodeJS.ProcessEnv;
 }
 
 export interface CodexRoomProfile {
@@ -407,9 +410,6 @@ const kindOf = (file: string): Promise<Kind> => stat(file).then((entry) => entry
 /** What a folder is whatever it is named: undefined when nothing is there. */
 const identityOf = (folder: string): Promise<string | undefined> => lstat(folder, { bigint: true }).then((entry) => `${entry.dev}:${entry.ino}`, () => undefined);
 
-/** Linux's own folders: commands don't run without them, and they hold no credentials of the host's. */
-const systemFolders = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/nix", "/dev", "/proc", "/sys"];
-
 /**
  * The paths that stand for `target` in the profile: as configured, and where it really is.
  *
@@ -516,37 +516,45 @@ export async function codexRoomProfile(input: CodexRoomProfileInput): Promise<Co
   /** Paths to list whatever their names: a glob hides neither what is in a folder nor what a link leads to. */
   const exact = new Set<string>();
   const leftLinks: string[] = [];
+  /** The links that hide a folder whose own name says nothing of credentials. */
+  const folderLinks: string[] = [];
+  const staysOpen = await linkTargetsToLeave({
+    policy, environment: input.environment ?? {}, writable,
+    readOnly: [...[...fixed].flatMap(([target, access]) => access === "read" ? [target] : []), ...[...input.nestedProtected ?? [], ...input.repositories ?? []].map((file) => path.resolve(workspace, file))],
+  });
   const sensitiveFiles = [...new Set((await Promise.all((input.sensitiveFiles ?? []).map(async (file) => {
     const target = path.resolve(workspace, file);
     const { linked, real } = await lead(target);
     if (!linked) {
-      // A virtual environment is often named `.env` too, and commands need it.
-      if (await kindOf(target) !== "folder" || await kindOf(path.join(target, "pyvenv.cfg")) === "file") return [target];
+      if (await kindOf(target) !== "folder") return [target];
+      if (await isVirtualEnvironment(target)) return [];
       hiddenFolders.add(target);
       exact.add(target);
       return [target];
     }
     const kind = real === undefined ? undefined : await kindOf(real);
     linkedKinds.set(target, kind);
-    if (real === "/dev/null") return [];
+    if (real === "/dev/null" || (real !== undefined && kind === "folder" && await isVirtualEnvironment(real))) return [];
     // Elsewhere Codex follows an entry's link itself, so one that leads to nothing yet is hidden once it does.
     if (policy.platform !== "linux" && kind === undefined) {
       exact.add(target);
       return [target];
     }
-    // Anyone in the room can make a link, which must not keep commands from running.
-    const needed = (folder: string) => [...writable, "/etc"].some((held) => policy.isWithin(folder, held)) || systemFolders.some((system) => policy.isWithin(system, folder) || policy.isWithin(folder, system));
-    if (real === undefined || (kind !== "file" && kind !== "folder") || needed(real)) {
+    if (real === undefined || (kind !== "file" && kind !== "folder") || await staysOpen(real)) {
       leftLinks.push(target);
       return [];
     }
-    if (kind === "folder") hiddenFolders.add(real);
+    if (kind === "folder") {
+      hiddenFolders.add(real);
+      if (!isCredentialPath(path.basename(real), policy.platform)) folderLinks.push(target);
+    }
     exact.add(real);
     if (policy.platform === "linux") return [real];
     exact.add(target);
     return [real, target];
   }))).flat())];
   if (leftLinks.length) warnings.push(credentialLinksLeftWarning(relative(leftLinks.sort())));
+  if (folderLinks.length) warnings.push(credentialLinkFoldersWarning(relative(folderLinks.sort())));
   const sensitive = await sensitiveEntries(sensitiveFiles, exact, policy, limits);
   warnings.push(...sensitive.warnings);
   for (const file of sensitive.listed) add(file, "none", found);

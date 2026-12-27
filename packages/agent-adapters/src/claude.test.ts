@@ -34,6 +34,12 @@ import { agentPolicySummary, claudeSandboxUnavailableWarning } from "./policy.js
 import { readProjectCommands } from "./project-commands.js";
 import { FakeQuery, fakeQueryFactory } from "./testing/fake-claude.js";
 import { agentVersionContracts, compareVersions } from "./versions.js";
+import { scanWorkspaceSensitivePaths } from "./workspace-scan.js";
+
+vi.mock("./workspace-scan.js", async (original) => {
+  const actual = await original<typeof import("./workspace-scan.js")>();
+  return { ...actual, scanWorkspaceSensitivePaths: vi.fn(actual.scanWorkspaceSensitivePaths) };
+});
 
 describe("normalizeClaudeMessage", () => {
   it("turns TodoWrite into a checklist instead of a tool step", () => {
@@ -568,6 +574,18 @@ describe("ClaudeAgentAdapter", () => {
       const turnId = await run("Fix the build");
       if (refuses) await expect(adapter.steer({ promptId: "00000000-0000-4000-8000-000000000202", text: "and read @~/.aws/credentials" }), label).rejects.toThrow(/may read files named with @/);
       await finish(turnId);
+      await adapter.stop();
+    }
+  });
+
+  it("tells the host when the workspace couldn't be looked through for links with protected names", async () => {
+    const scan = { sensitiveFiles: [], nestedProtected: [], nestedInSensitive: [], gitDirectories: [], protectedLinks: [], outsideRepositories: [], uncheckedLinks: [], unreadable: [], truncated: false };
+    for (const [outcome, told] of [[async () => scan, false], [async () => ({ ...scan, truncated: true }), true], [async () => { throw new Error("gone"); }, true]] as const) {
+      vi.mocked(scanWorkspaceSensitivePaths).mockImplementationOnce(outcome);
+      const diagnostics: AgentDiagnostic[] = [];
+      const adapter = new ClaudeAgentAdapter({ queryFactory: fakeQueryFactory().factory, onDiagnostic: (entry) => { diagnostics.push(entry); } });
+      await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-links-")) });
+      expect(diagnostics.filter((entry) => entry.level === "notice" && entry.text.includes("could not look through the whole workspace"))).toHaveLength(told ? 1 : 0);
       await adapter.stop();
     }
   });

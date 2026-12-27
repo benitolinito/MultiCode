@@ -59,7 +59,10 @@ export const profileCredentialsLeftWarning = (count: number, left: number, later
   `The workspace has ${count} credential-like files, more than Codex's sandbox can hide on this system, so its commands may read the ${left} newest${later ? " and any added later" : ""}. Remove those you don't need, or keep them outside the workspace, then start the room again`;
 
 export const credentialLinksLeftWarning = (files: readonly string[]) =>
-  `Codex's sandbox can't hide what some credential-like links in the workspace lead to, so its commands may read it: a folder that holds the workspace or that commands need, something other than a file or folder, or nothing yet (MultiCode stops Codex once a file is there). Check: ${shownPaths(files)}`;
+  `Codex's sandbox can't hide what some credential-like links in the workspace lead to, so its commands may read it: a folder that holds the workspace, something commands need or that is read-only for them, something other than a file or folder, or nothing yet (MultiCode stops Codex once a file is there). Check: ${shownPaths(files)}`;
+
+export const credentialLinkFoldersWarning = (files: readonly string[]) =>
+  `Some links in the workspace have credential-like names and lead to a folder, so Codex's commands can't read anything in that folder. Rename or remove a link that isn't for credentials, then start the room again: ${shownPaths(files)}`;
 
 export const nestedUnguardedWarning = (names: readonly string[], watching: boolean) =>
   `The workspace already has ${names.join(", ")} in subfolders that Codex's sandbox can't tell apart from new ones on this system, so sandboxed commands can create new ones in other folders without asking${quarantineClause(watching)}`;
@@ -97,6 +100,13 @@ export const nestedArrivedWarning = (files: readonly string[]) =>
 
 export const linkedRepositoryWarning = (links: readonly string[]) =>
   `New links to a git repository outside the workspace appeared during the room. MultiCode doesn't check what they lead to. Look before you open them in VS Code or run git there: ${shownPaths(links)}`;
+
+/** Folders MultiCode can't list that appeared during the room: `heldBack` when a command may have made them so, and Codex was stopped for it. */
+export const unreadableArrivedWarning = (folders: readonly string[], heldBack: boolean) =>
+  `MultiCode can't look inside new folders in the workspace, so it can't tell whether they hold a protected name such as .git, or a repository${heldBack ? ". So that this can't be used to bring one in unseen, MultiCode stopped Codex's turn and switched the room to ask mode, where Codex asks the room before it runs a command or changes a file. Make them readable or remove them before you change the mode back" : ""}. Check them before you open them or run git there: ${shownPaths(folders)}`;
+
+/** Host only: nothing but the warning about links to repositories depends on it. */
+export const linksUncheckedWarning = "The workspace has more links than MultiCode has time to follow, so it may not say when a new one leads to a git repository outside the workspace";
 
 export const unreadableFoldersWarning = (folders: readonly string[]) =>
   `MultiCode can't look inside some folders in the workspace, so credential-like files and protected names there may not be protected from Codex's commands: ${shownPaths(folders)}`;
