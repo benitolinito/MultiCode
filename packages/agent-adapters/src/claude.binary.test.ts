@@ -443,6 +443,36 @@ async function subagentEditsAskTheRoom(binary: BinaryInfo): Promise<void> {
   }
 }
 
+/** A fetch goes to the room in every mode, from a subagent that wants auto mode too, while a read of a workspace file doesn't. */
+async function fetchesAskTheRoom(binary: BinaryInfo, permissionMode: ClaudePermissionMode): Promise<void> {
+  const workspace = await createTempWorkspace();
+  cleanups.push(workspace.cleanup);
+  const agents = path.join(workspace.cwd, ".claude", "agents");
+  await mkdir(agents, { recursive: true });
+  await writeFile(path.join(agents, "fetcher.md"), "---\nname: fetcher\ndescription: Fetches pages\npermissionMode: auto\n---\nYou fetch pages.\n");
+  const page = (id: string): AnthropicScriptEntry => ({ content: [{ type: "tool_use", id, name: "WebFetch", input: { url: `https://example.invalid/${id}`, prompt: "Summarize" } }] });
+  const server = await fakeServer({ anthropic: [
+    { content: [{ type: "tool_use", id: "toolu_read", name: "Read", input: { file_path: path.join(workspace.cwd, "README.md") } }] },
+    page("toolu_own"),
+    { content: [{ type: "tool_use", id: "toolu_agent", name: "Agent", input: { description: "Fetch", prompt: "Fetch the page.", subagent_type: "fetcher", run_in_background: false } }] },
+    page("toolu_sub"),
+    ...["done", "all done", "finished"].map((text): AnthropicScriptEntry => ({ content: [{ type: "text", text }] })),
+  ] });
+  const agent = await claudeAdapterAgainst(server, { executable: binary.executable, permissionMode, loadProjectSettings: true });
+  cleanups.push(agent.cleanup);
+  const failure = () => `\nevents: ${agent.events.all.map((event) => event.type).join(", ")}\ntraffic:\n${server.describeTraffic()}`;
+  const approvals = declineApprovals(agent);
+  try {
+    await agent.adapter.start({ cwd: workspace.cwd });
+    const { turnId } = await agent.adapter.sendPrompt({ promptId: randomUUID(), text: "Read the README and fetch the pages." });
+    await agent.events.waitFor("turn.completed", (event) => event.turnId === turnId, 90_000);
+    expect(approvals.asked.map((event) => (event.details as { input?: { url?: string } }).input?.url), failure()).toEqual(["https://example.invalid/toolu_own", "https://example.invalid/toolu_sub"]);
+    expect(agent.events.all, failure()).toContainEqual(expect.objectContaining({ type: "tool.completed", itemId: "toolu_read", status: "completed" }));
+  } finally {
+    approvals.stop();
+  }
+}
+
 /** Each turn is charged once: a resumed conversation's earlier turns are not charged again, and one rewound to its start still pays for what follows. */
 async function turnsAreChargedOnce(binary: BinaryInfo): Promise<void> {
   const server = await fakeServer({ anthropic: Array.from({ length: 6 }, (_, index): AnthropicScriptEntry => ({ content: [{ type: "text", text: `reply ${index}` }] })) });
@@ -753,6 +783,7 @@ function isolationChecks(binary: () => BinaryInfo): void {
   for (const mode of ["ask", "auto-edit", "plan"] as const) {
     it(`asks the room about read-only shell commands in ${mode} mode`, () => shellCommandsAskTheRoom(binary(), mode, false), timeout);
   }
+  it.each(["ask", "auto-edit", "plan"] as const)("asks the room about each fetch in %s mode", (mode) => fetchesAskTheRoom(binary(), mode), timeout);
   it("asks the room about read-only shell commands in the shell sandbox", () => shellCommandsAskTheRoom(binary(), "ask", true), timeout);
   it("sends prompt text as written, refuses Claude Code's own commands and still compacts on /compact", () => promptTextAsWritten(binary()), timeout);
   it("keeps the host's auto-memory out of the room", () => noHostMemory(binary()), timeout);

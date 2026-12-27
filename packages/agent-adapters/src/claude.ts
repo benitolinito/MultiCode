@@ -39,7 +39,7 @@ import type {
   PromptImage,
   ResolveDecisionOptions,
 } from "@multicode/protocol";
-import { agentStatus, isGitMetadataPath } from "@multicode/protocol";
+import { agentStatus, isGitMetadataPath, PromptStoppedError } from "@multicode/protocol";
 import { AsyncQueue } from "./async-queue.js";
 import { type AgentDiagnosticSink, deliverDiagnostic, diagnosticOutputLine, redactRequestSecrets, stripAnsi, terminalDiagnostics } from "./diagnostics.js";
 import { AgentPolicy, type AgentPolicyOptions, claudeSandboxUnavailableWarning, openedTarget, type PolicyVerdict, resolveRealTarget } from "./policy.js";
@@ -256,7 +256,14 @@ function claudeSandboxSettings(policy: AgentPolicy, environment: NodeJS.ProcessE
   };
 }
 
-const secretVariableName = /(?:token|secret|password|passwd|passphrase|credential|api_?key|access_?key|private_?key)s?(?=_|$)|_(?:pass|pwd)$/i;
+const secretVariableName = new RegExp([
+  "(?:token|secret|password|passwd|passphrase|credential|connection_?string|(?:api|access|private|secret|auth|account)_?key)s?(?=_|$)",
+  "(?:^|_)(?:pat|auth|dsn|auth_config|webhook(?:_ur[il])?)$",
+  "_(?:pass|pwd|keys?|sk)$",
+  "^sshpass$",
+].join("|"), "i");
+/** Named like the ones above, but meant to be known. */
+const publicVariableName = /(?:public|publishable)_keys?$/i;
 
 /**
  * The variables of `environment` that hold a secret by their name, or a password in a URL. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
@@ -265,7 +272,7 @@ const secretVariableName = /(?:token|secret|password|passwd|passphrase|credentia
  */
 export function secretVariables(environment: NodeJS.ProcessEnv): string[] {
   return Object.entries(environment).flatMap(([name, value]) =>
-    value && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/_proxy$/i.test(name) && (secretVariableName.test(name) || /:\/\/[^/\s:@]*:[^/\s@]+@/.test(value)) ? [name] : []);
+    value && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/_proxy$/i.test(name) && ((secretVariableName.test(name) && !publicVariableName.test(name)) || /:\/\/[^/\s:@]*:[^/\s@]+@/.test(value)) ? [name] : []);
 }
 
 /**
@@ -453,6 +460,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   private consumeTask: Promise<void> | undefined;
   private threadId: string | undefined;
   private activeTurnId: string | undefined;
+  /** The prompt sendPrompt is preparing, and whether it was stopped meanwhile. */
+  private starting: { interrupt: boolean } | undefined;
   private interruptedTurnId: string | undefined;
   /**
    * The active turn's prompt, or the steering resent in its place, and whether Claude Code has started on it: it may still
@@ -679,7 +688,9 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       // outrank project settings, so a project cannot turn either back on. The host's claude.ai connectors stay out
       // too: settingSources below does not cover them, and on a Claude.ai plan Claude Code would otherwise connect
       // them, signed in as the host, and read their resources without asking the room.
-      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true },
+      // Without disableAutoMode, plan mode takes auto mode's rules, and so does a subagent that a project gives that mode:
+      // a check of Claude Code's own then decides on a WebFetch and the like, and the room never hears of it.
+      settings: { disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true, permissions: { disableAutoMode: "disable" } },
       // Without an explicit list the SDK loads user, project, and local
       // settings, whose allow rules would skip the room's approvals.
       settingSources: loadProjectSettings ? ["project"] : [],
@@ -1081,6 +1092,20 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   async sendPrompt(given: AgentPrompt): Promise<{ turnId: string }> {
+    if (this.starting) throw new Error("A Claude turn is already starting; queue or interrupt it first");
+    const starting = this.starting = { interrupt: false };
+    try {
+      const prompt = await this.preparePrompt(given);
+      // Claude Code has nothing to interrupt yet, so the prompt must not reach it.
+      if (starting.interrupt) throw new PromptStoppedError("The prompt was stopped before Claude got it");
+      return this.startTurn(prompt);
+    } finally {
+      this.starting = undefined;
+    }
+  }
+
+  /** The prompt as Claude gets it, once Claude Code is ready for it and has taken its model and effort. */
+  private async preparePrompt(given: AgentPrompt): Promise<AgentPrompt> {
     if (this.relaunching) await this.relaunching;
     if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
     if (this.activeTurnId) throw new Error("A Claude turn is already active; queue or interrupt it first");
@@ -1093,8 +1118,12 @@ export class ClaudeAgentAdapter implements AgentAdapter {
       await this.query.applyFlagSettings({ effortLevel: claudeEffort(prompt.effort) }).catch(redacted);
       this.config.effort = prompt.effort;
     }
+    return prompt;
+  }
+
+  private startTurn(prompt: AgentPrompt): { turnId: string } {
     // Claude may have exited while the model or effort change was awaited.
-    if (!this.query) throw new Error("Claude adapter is not started");
+    if (!this.query || !this.threadId) throw new Error("Claude adapter is not started");
     const turnId = randomUUID();
     this.activeTurnId = turnId;
     this.normalizer.turnId = turnId;
@@ -1224,6 +1253,8 @@ export class ClaudeAgentAdapter implements AgentAdapter {
   }
 
   async interrupt(): Promise<void> {
+    // sendPrompt has not handed the prompt over yet, and doesn't once it sees this.
+    if (this.starting) { this.starting.interrupt = true; return; }
     if (!this.query || !this.activeTurnId) return;
     this.pendingSteers.length = 0;
     this.interruptedTurnId = this.activeTurnId;
@@ -1532,7 +1563,7 @@ export class ClaudeAgentAdapter implements AgentAdapter {
     // Refusals, not errors: a throw means the relaunch failed and the agent is gone.
     if (this.relaunching) return { rewound: false, reason: "Claude's conversation was already being rewound" };
     if (!this.query || !this.threadId) return { rewound: false, reason: "Claude isn't running" };
-    if (this.activeTurnId) return { rewound: false, reason: "a turn started before Claude's conversation could be rewound" };
+    if (this.activeTurnId || this.starting) return { rewound: false, reason: "a turn started before Claude's conversation could be rewound" };
     const index = this.conversation.findIndex((turn) => turn.turnId === turnId);
     if (index < 0) return { rewound: false, reason: `the host has no record of that turn in Claude's conversation (it keeps the last ${maxConversationTurns})` };
     const target = this.conversation[index] as AgentConversationTurn;

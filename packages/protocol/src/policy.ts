@@ -235,9 +235,9 @@ export const protectedWorkspaceRules: readonly ProtectedWorkspaceRule[] = [
     ...named([".devcontainer", ".devcontainer.json"]),
   },
   {
-    id: "git-hooks", pattern: ".husky/, .pre-commit-config.yaml, lefthook.*, .lefthook.*, lefthook-local.*, .lefthook-local.* (any depth)",
+    id: "git-hooks", pattern: ".husky/, .pre-commit-config.yaml, *lefthook*.yml, *lefthook*.yaml, *lefthook*.toml, *lefthook*.json* (any depth)",
     why: "Git hooks defined here run on every commit or push.",
-    ...named([".husky", ".pre-commit-config.yaml", "lefthook.*", ".lefthook.*", "lefthook-local.*", ".lefthook-local.*"]),
+    ...named([".husky", ".pre-commit-config.yaml", "*lefthook*.yml", "*lefthook*.yaml", "*lefthook*.toml", "*lefthook*.json*"]),
   },
   {
     id: "multicode-settings", pattern: ".multicode/ (any depth)",

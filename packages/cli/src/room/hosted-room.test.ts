@@ -7,7 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
-import { clientFeature, closeCode, decisionDigest, decodeTransferPackage, delegatedHostIdentity, diffHunks, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent, type TransferOffer, type WorkspaceAction, type WorkspaceDiff } from "@multicode/protocol";
+import { PromptStoppedError, clientFeature, closeCode, decisionDigest, decodeTransferPackage, delegatedHostIdentity, diffHunks, HostIdentity, hostingClientFeatures, hostUiEnv, invitedHostKey, newRejoinIdentity, newReviewerSecret, parseInvite, reviewerSeed, sessionStatusFdEnv, type AgentAdapter, type AgentConfig, type AgentEvent, type HostControl, type HostDelegation, type QueuedPrompt, type RejoinIdentity, type RoomServerMessage, type SavedHostIdentity, type SessionStatusEvent, type TransferOffer, type WorkspaceAction, type WorkspaceDiff } from "@multicode/protocol";
 import { CodexAppServerAdapter, type CodexSpawn, createAgentAdapter, readProjectCommands } from "@multicode/agent-adapters";
 import { RelayServer } from "@multicode/relay";
 import { RoomClient, type RoomClientStatus } from "@multicode/room-client";
@@ -322,6 +322,24 @@ describe("HostedRoom", () => {
     await room.execute({ type: "interrupt" });
     await room.execute({ type: "prompt", text: "second" });
     await vi.waitFor(() => expect(agent.log).toEqual(["start", "prompt:second"]), { timeout: 5_000 });
+  });
+
+  it("(stop) charges nobody for a prompt the agent was stopped from taking, and tells the next one what that one would have said", async () => {
+    await freshRepo();
+    const agent = scriptedAgent();
+    const room = await open(agent);
+    await room.start();
+    await writeFile(path.join(repo, "README.md"), "# changed\n");
+    await room.execute({ type: "workspace.action", action: { action: "revert-file", path: "README.md" } });
+    const { sendPrompt } = agent.adapter;
+    const stopped = vi.fn<AgentAdapter["sendPrompt"]>().mockRejectedValue(new PromptStoppedError());
+    agent.adapter.sendPrompt = stopped;
+    await room.execute({ type: "prompt", text: "first" });
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    agent.adapter.sendPrompt = sendPrompt;
+    await room.execute({ type: "prompt", text: "second" });
+    await vi.waitFor(() => expect(agent.log.at(-1)).toMatch(/README\.md[^]*second$/), { timeout: 5_000 });
+    expect(room.room.usageReport().usage).toMatchObject([{ prompts: 1 }]);
   });
 
   it("(newcomers) tells the program that started it when newcomers start as viewers, after a restart too", async () => {

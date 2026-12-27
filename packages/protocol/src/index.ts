@@ -338,6 +338,11 @@ export class PromptNotSentError extends Error {
   override readonly name = "PromptNotSentError";
 }
 
+/** Thrown for a prompt someone stopped before the agent got it, by AgentAdapter.sendPrompt too: it leaves the room and counts for nobody. */
+export class PromptStoppedError extends Error {
+  override readonly name = "PromptStoppedError";
+}
+
 export interface AgentAdapter {
   readonly provider: AgentProvider;
   start(options: AgentStartOptions): Promise<{ threadId: string }>;

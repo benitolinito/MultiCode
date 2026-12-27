@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { HookCallbackMatcher, PermissionMode, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decisionDigest, type AgentEvent } from "@multicode/protocol";
+import { decisionDigest, PromptStoppedError, type AgentEvent } from "@multicode/protocol";
 import {
   ClaudeAgentAdapter,
   type ClaudeAgentAdapterOptions,
@@ -987,6 +987,30 @@ describe("ClaudeAgentAdapter", () => {
     });
     const cwd = await mkdtemp(path.join(tmpdir(), "multicode-claude-token-redaction-"));
     await expect(adapter.start({ cwd })).rejects.toThrow("Tokens [REDACTED] and [REDACTED] must stay private");
+  });
+
+  it("keeps back a prompt stopped while Claude Code takes its model or effort", async () => {
+    const fake = fakeQueryFactory();
+    const adapter = new ClaudeAgentAdapter({ queryFactory: fake.factory });
+    await adapter.start({ cwd: await mkdtemp(path.join(tmpdir(), "multicode-claude-early-stop-")) });
+    const events = adapter.events()[Symbol.asyncIterator](); await events.next();
+    let answer: (() => void) | undefined;
+    const answered = () => new Promise<void>((resolve) => { answer = resolve; });
+    fake.query.setModel = answered;
+    fake.query.applyFlagSettings = answered;
+    for (const change of [{ model: "claude-other" }, { effort: "low" }]) {
+      const sending = adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000c", text: "Stop me", ...change });
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      await adapter.interrupt();
+      answer!(); answer = undefined;
+      await expect(sending).rejects.toBeInstanceOf(PromptStoppedError);
+    }
+    expect(fake.query.interrupts).toBe(0);
+    // The stop was for that prompt alone, and nothing of it reached Claude or the room.
+    const { turnId } = await adapter.sendPrompt({ promptId: "00000000-0000-4000-8000-00000000000d", text: "Go on" });
+    expect((await fake.prompts().next()).value).toMatchObject({ message: { content: "Go on" } });
+    expect((await events.next()).value).toMatchObject({ type: "turn.started", turnId });
+    await adapter.stop();
   });
 
   it("validates effort levels before passing them to the SDK", async () => {
@@ -2647,8 +2671,10 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     expect(secretVariables({
       GITHUB_TOKEN: "t", NPM_TOKEN: "t", npm_config_authToken: "t", OPENAI_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "s", DB_PASSWORD: "p", MYSQL_PWD: "p", PGPASSWORD: "p", GOOGLE_APPLICATION_CREDENTIALS: "/x.json",
       DATABASE_URL: "postgres://app:pw@db/app", REDIS_URL: "redis://:pw@cache",
-      PATH: "/bin", PWD: "/w", OLDPWD: "/", HOME: "/h", SSH_AUTH_SOCK: "/s", GIT_ASKPASS: "/g", TOKENIZERS_PARALLELISM: "false", KEYBOARD: "us", API_URL: "https://example.invalid/a:b@c", HTTPS_PROXY: "http://u:p@proxy", EMPTY_TOKEN: "", "npm_config_//registry/:_authToken": "t",
-    })).toEqual(["GITHUB_TOKEN", "NPM_TOKEN", "npm_config_authToken", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "MYSQL_PWD", "PGPASSWORD", "GOOGLE_APPLICATION_CREDENTIALS", "DATABASE_URL", "REDIS_URL"]);
+      GITHUB_PAT: "t", OPENAI_KEY: "k", SUPABASE_SERVICE_ROLE_KEY: "k", STRIPE_SK: "k", NPM_AUTH: "t", DOCKER_AUTH_CONFIG: "{}", SSHPASS: "p", SENTRY_DSN: "d", AZURE_STORAGE_CONNECTION_STRING: "c", SLACK_WEBHOOK_URL: "w",
+      PATH: "/bin", PWD: "/w", OLDPWD: "/", HOME: "/h", SSH_AUTH_SOCK: "/s", GIT_ASKPASS: "/g", TOKENIZERS_PARALLELISM: "false", KEYBOARD: "us", KEYTIMEOUT: "1", XKB_DEFAULT_LAYOUT: "us", XAUTHORITY: "/x", GIT_AUTHOR_NAME: "Ada", PATHEXT: ".EXE", WEBHOOK_PORT: "80", STRIPE_PUBLISHABLE_KEY: "k", SSH_ASKPASS: "/a", SSLKEYLOGFILE: "/k", API_URL: "https://example.invalid/a:b@c", HTTPS_PROXY: "http://u:p@proxy", EMPTY_TOKEN: "", "npm_config_//registry/:_authToken": "t",
+    })).toEqual(["GITHUB_TOKEN", "NPM_TOKEN", "npm_config_authToken", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "MYSQL_PWD", "PGPASSWORD", "GOOGLE_APPLICATION_CREDENTIALS", "DATABASE_URL", "REDIS_URL",
+      "GITHUB_PAT", "OPENAI_KEY", "SUPABASE_SERVICE_ROLE_KEY", "STRIPE_SK", "NPM_AUTH", "DOCKER_AUTH_CONFIG", "SSHPASS", "SENTRY_DSN", "AZURE_STORAGE_CONNECTION_STRING", "SLACK_WEBHOOK_URL"]);
   });
 
   it("probes the platform for what the sandbox needs", async () => {
@@ -2707,7 +2733,7 @@ describe("Claude skill and slash-command shell", () => {
 
   it("starts with skill shell off and the hook registered, and turns it on once Claude Code shows it runs the hook", async () => {
     const { fake, matcher, diagnostics, finish } = await skillShell("enabled");
-    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
+    expect(fake.options().settings).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true, permissions: { disableAutoMode: "disable" } });
     // A slow room answer must not reach Claude Code's hook timeout, after which it would run the command.
     expect(matcher?.timeout).toBe(24 * 60 * 60);
     expect(matcher?.onFailure).toBeUndefined();
@@ -2730,7 +2756,7 @@ describe("Claude skill and slash-command shell", () => {
       const query = new FakeQuery();
       setup(query);
       const { fake, diagnostics, finish } = await skillShell("off", query);
-      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true });
+      expect(fake.options().settings, label).toEqual({ disableSkillShellExecution: true, autoMemoryEnabled: false, disableClaudeAiConnectors: true, permissions: { disableAutoMode: "disable" } });
       expect(fake.query.flagChanges, label).toEqual([]);
       expect(notices(diagnostics), label).toEqual([{ level: "notice", text: expect.stringMatching(why) }]);
       expect(notices(diagnostics)[0]?.text, label).toMatch(/^Shell commands in skills and slash commands are turned off/);

@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { planFileTarget } from "./claude-tool-access.js";
+import { planFileTarget, strictestVerdict } from "./claude-tool-access.js";
+import { claudeApprovalRequest } from "./claude-normalize.js";
+import { AgentPolicy } from "./policy.js";
 
 describe("planFileTarget", () => {
   let root = "";
@@ -49,5 +51,36 @@ describe("planFileTarget", () => {
     for (const [toolName, input] of cases) {
       expect(await planFileTarget(toolName, input as never, plans), `${toolName} ${JSON.stringify(input)}`).toBeUndefined();
     }
+  });
+});
+
+describe.runIf(process.platform === "win32")("A path as Git Bash writes it", () => {
+  const gitBash = (file: string) => `/${file[0]!.toLowerCase()}${file.slice(2).replaceAll("\\", "/")}`;
+
+  it("is judged and shown as the file Claude Code's tools open", async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "multicode-git-bash-")));
+    try {
+      const workspace = path.join(root, "work");
+      await mkdir(path.join(workspace, "src"), { recursive: true });
+      const policy = await AgentPolicy.create({ workspace, home: path.join(root, "home"), environment: {} });
+      const verdict = async (tool: string, input: Record<string, unknown>) => (await strictestVerdict(policy, tool, input as never))?.decision;
+      const inside = gitBash(workspace);
+      for (const [tool, input] of [
+        ["Read", { file_path: `${inside}/src/a.ts` }], ["Write", { file_path: `${inside}/src/a.ts` }], ["Edit", { file_path: `${inside}/src/a.ts` }],
+        ["Grep", { path: `${inside}/src`, glob: "a.ts" }], ["Glob", { path: inside, pattern: "*.ts" }], ["Glob", { pattern: `${inside}/src/*.ts` }],
+      ] as const) expect(await verdict(tool, input), JSON.stringify([tool, input])).toBeUndefined();
+      expect(await verdict("Write", { file_path: `${inside}/.git/config` })).toBe("ask");
+      expect(await verdict("Read", { file_path: `${inside}/.env` })).toBe("ask");
+      expect(await verdict("Grep", { path: inside, glob: ".env" })).toBe("ask");
+      expect(await verdict("Read", { file_path: `${gitBash(root)}/other.txt` })).toBe("deny");
+      // Another tool may not read such a path so.
+      expect(await verdict("mcp__files__write", { path: `${inside}/src/a.ts` })).toBe("deny");
+      expect(claudeApprovalRequest(workspace, "Write", { file_path: `${inside}/src/a.ts`, content: "" }, { runsIn: workspace }, false)).toMatchObject({ files: [{ path: "src/a.ts" }] });
+      // In a workspace that has a folder named after the drive, the path still leads out of it.
+      const drive = path.parse(root).root;
+      const other = drive[0]!.toLowerCase() === "q" ? "r" : "q";
+      const wide = await AgentPolicy.create({ workspace: drive, home: path.join(root, "home"), environment: {} });
+      expect((await strictestVerdict(wide, "Read", { file_path: `/${other}/notes.txt` }))?.decision).toBe("deny");
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

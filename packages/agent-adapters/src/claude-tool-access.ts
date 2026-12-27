@@ -69,6 +69,14 @@ function candidatePaths(toolName: string, input: JsonObject): string[] {
 /** One access a Claude tool call makes: a file access, or a shell command. */
 type ClaudeToolAccess = PolicyAccess | { operation: "command"; command: string; cwd?: string | undefined };
 
+/** The tools that take `/c/x` for `C:\x` on Windows, as Git Bash writes it, even where a folder `\c` is there (tried on 2.1.327 and 2.1.358). */
+const gitBashPathTools = new Set(["Read", "Write", "Edit", "NotebookEdit", "Grep", "Glob"]);
+
+/** `file` as Claude Code's `toolName` opens it, where that is certain; for any other, AgentPolicy judges every way to read it. */
+export function toolPath(toolName: string, file: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" && gitBashPathTools.has(toolName) && /^\/[A-Za-z]\//.test(file) ? `${file[1]}:${file.slice(2)}` : file;
+}
+
 const readTools = new Set(["Read", "NotebookRead", "LSP", "SendUserMessage", "Brief"]);
 const listTools = new Set(["Glob", "LS"]);
 
@@ -116,24 +124,25 @@ function globFolders(base: string, pattern: string): string[] | undefined {
  * and any tool not named here that takes a path count as writes, the
  * conservative reading for tools MultiCode does not know.
  */
-export function claudeToolAccesses(toolName: string, input: JsonObject, cwd?: string): ClaudeToolAccess[] {
+export function claudeToolAccesses(toolName: string, input: JsonObject, cwd?: string, platform?: NodeJS.Platform): ClaudeToolAccess[] {
   const from = cwd === undefined ? {} : { cwd };
+  const opened = (file: string) => toolPath(toolName, file, platform);
   if (shellTools.has(toolName)) {
     const command = shellCommand(toolName, input);
     return command === undefined ? [] : [{ operation: "command", command, ...from }];
   }
   if (toolName === "Grep") {
-    const base = text(input.path) ?? ".";
+    const base = opened(text(input.path) ?? ".");
     // A filter that names one file (no wildcards) is read like that file.
     const files = grepGlobs(text(input.glob)).filter((glob) => !/[*?[\]{}!]/.test(glob));
     return [{ operation: "search", path: base, ...from }, ...files.map((file) => ({ operation: "search" as const, path: path.join(base, file), ...from }))];
   }
   if (toolName === "Glob") {
-    const base = text(input.path) ?? ".";
-    return [...new Set([base, ...globFolders(base, text(input.pattern) ?? "") ?? []])].map((folder) => ({ operation: "list", path: folder, ...from }));
+    const base = opened(text(input.path) ?? ".");
+    return [...new Set([base, ...globFolders(base, opened(text(input.pattern) ?? "")) ?? []])].map((folder) => ({ operation: "list", path: folder, ...from }));
   }
   const operation = readTools.has(toolName) ? "read" : listTools.has(toolName) ? "list" : "write";
-  return candidatePaths(toolName, input).map((file) => ({ operation, path: file, ...from }));
+  return candidatePaths(toolName, input).map((file) => ({ operation, path: opened(file), ...from }));
 }
 
 const grepSensitiveWhy = "This search's file filter names credential-like files, which can hold secrets.";
@@ -208,7 +217,7 @@ export function grepWithoutSensitiveFiles(policy: AgentPolicy, toolName: string,
 
 /** The strictest verdict: any refusal, else the first that asks, else undefined (the provider decides). `cwd` as claudeToolAccesses takes it. */
 export async function strictestVerdict(policy: AgentPolicy, toolName: string, input: JsonObject, cwd?: string): Promise<PolicyVerdict | undefined> {
-  const verdicts = await Promise.all(claudeToolAccesses(toolName, input, cwd).map((access) =>
+  const verdicts = await Promise.all(claudeToolAccesses(toolName, input, cwd, policy.platform).map((access) =>
     access.operation === "command" ? policy.evaluateCommand(access.command, access.cwd) : policy.evaluate(access)));
   if (toolName === "Grep" && grepGlobNamesSensitive(text(input.glob))) {
     verdicts.push({ decision: "ask", rule: "sensitive-read", path: text(input.glob) ?? "", why: grepSensitiveWhy, sessionGrantable: false });
