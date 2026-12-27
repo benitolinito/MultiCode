@@ -256,7 +256,14 @@ function claudeSandboxSettings(policy: AgentPolicy, environment: NodeJS.ProcessE
   };
 }
 
-const secretVariableName = /(?:token|secret|password|passwd|passphrase|credential|api_?key|access_?key|private_?key)s?(?=_|$)|_(?:pass|pwd)$/i;
+const secretVariableName = new RegExp([
+  "(?:token|secret|password|passwd|passphrase|credential|connection_?string|(?:api|access|private|secret|auth|account)_?key)s?(?=_|$)",
+  "(?:^|_)(?:pat|auth|dsn|auth_config|webhook(?:_ur[il])?)$",
+  "_(?:pass|pwd|keys?|sk)$",
+  "^sshpass$",
+].join("|"), "i");
+/** Named like the ones above, but meant to be known. */
+const publicVariableName = /(?:public|publishable)_keys?$/i;
 
 /**
  * The variables of `environment` that hold a secret by their name, or a password in a URL. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
@@ -265,7 +272,7 @@ const secretVariableName = /(?:token|secret|password|passwd|passphrase|credentia
  */
 export function secretVariables(environment: NodeJS.ProcessEnv): string[] {
   return Object.entries(environment).flatMap(([name, value]) =>
-    value && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/_proxy$/i.test(name) && (secretVariableName.test(name) || /:\/\/[^/\s:@]*:[^/\s@]+@/.test(value)) ? [name] : []);
+    value && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/_proxy$/i.test(name) && ((secretVariableName.test(name) && !publicVariableName.test(name)) || /:\/\/[^/\s:@]*:[^/\s@]+@/.test(value)) ? [name] : []);
 }
 
 /**

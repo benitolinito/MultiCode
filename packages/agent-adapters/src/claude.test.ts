@@ -2647,8 +2647,10 @@ describe("Claude Bash sandbox (--claude-sandbox)", () => {
     expect(secretVariables({
       GITHUB_TOKEN: "t", NPM_TOKEN: "t", npm_config_authToken: "t", OPENAI_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "s", DB_PASSWORD: "p", MYSQL_PWD: "p", PGPASSWORD: "p", GOOGLE_APPLICATION_CREDENTIALS: "/x.json",
       DATABASE_URL: "postgres://app:pw@db/app", REDIS_URL: "redis://:pw@cache",
-      PATH: "/bin", PWD: "/w", OLDPWD: "/", HOME: "/h", SSH_AUTH_SOCK: "/s", GIT_ASKPASS: "/g", TOKENIZERS_PARALLELISM: "false", KEYBOARD: "us", API_URL: "https://example.invalid/a:b@c", HTTPS_PROXY: "http://u:p@proxy", EMPTY_TOKEN: "", "npm_config_//registry/:_authToken": "t",
-    })).toEqual(["GITHUB_TOKEN", "NPM_TOKEN", "npm_config_authToken", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "MYSQL_PWD", "PGPASSWORD", "GOOGLE_APPLICATION_CREDENTIALS", "DATABASE_URL", "REDIS_URL"]);
+      GITHUB_PAT: "t", OPENAI_KEY: "k", SUPABASE_SERVICE_ROLE_KEY: "k", STRIPE_SK: "k", NPM_AUTH: "t", DOCKER_AUTH_CONFIG: "{}", SSHPASS: "p", SENTRY_DSN: "d", AZURE_STORAGE_CONNECTION_STRING: "c", SLACK_WEBHOOK_URL: "w",
+      PATH: "/bin", PWD: "/w", OLDPWD: "/", HOME: "/h", SSH_AUTH_SOCK: "/s", GIT_ASKPASS: "/g", TOKENIZERS_PARALLELISM: "false", KEYBOARD: "us", KEYTIMEOUT: "1", XKB_DEFAULT_LAYOUT: "us", XAUTHORITY: "/x", GIT_AUTHOR_NAME: "Ada", PATHEXT: ".EXE", WEBHOOK_PORT: "80", STRIPE_PUBLISHABLE_KEY: "k", SSH_ASKPASS: "/a", SSLKEYLOGFILE: "/k", API_URL: "https://example.invalid/a:b@c", HTTPS_PROXY: "http://u:p@proxy", EMPTY_TOKEN: "", "npm_config_//registry/:_authToken": "t",
+    })).toEqual(["GITHUB_TOKEN", "NPM_TOKEN", "npm_config_authToken", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "MYSQL_PWD", "PGPASSWORD", "GOOGLE_APPLICATION_CREDENTIALS", "DATABASE_URL", "REDIS_URL",
+      "GITHUB_PAT", "OPENAI_KEY", "SUPABASE_SERVICE_ROLE_KEY", "STRIPE_SK", "NPM_AUTH", "DOCKER_AUTH_CONFIG", "SSHPASS", "SENTRY_DSN", "AZURE_STORAGE_CONNECTION_STRING", "SLACK_WEBHOOK_URL"]);
   });
 
   it("probes the platform for what the sandbox needs", async () => {
