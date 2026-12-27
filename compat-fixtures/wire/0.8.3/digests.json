@@ -1,0 +1,78 @@
+[
+  {
+    "kind": "approval",
+    "requestId": "approval-21608-1",
+    "digest": "sXceEFdpUVX4Myk6cDwC4BiwiqUjWH-73QCixpunKlY",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "approval-21608-1",
+      "approvalKind": "item/commandExecution/requestApproval",
+      "details": {
+        "threadId": "thr-21608-1",
+        "turnId": "turn-21608-3",
+        "itemId": "cmd-turn-21608-3",
+        "command": "echo approved",
+        "cwd": "D:\\claude\\tmp\\mc-repo-72ZUEB",
+        "reason": "e2e approval"
+      },
+      "request": {
+        "kind": "command",
+        "title": "Allow Codex to run a command?",
+        "command": "echo approved",
+        "cwd": "D:\\claude\\tmp\\mc-repo-72ZUEB",
+        "reason": "e2e approval",
+        "options": [
+          {
+            "id": "accept",
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "accept-session",
+            "decision": "accept",
+            "label": "Allow for this session",
+            "description": "This exact command in D:\\claude\\tmp\\mc-repo-72ZUEB, until the session ends or the host revokes it"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "kind": "approval",
+    "requestId": "approval-21608-1",
+    "digest": "sXceEFdpUVX4Myk6cDwC4BiwiqUjWH-73QCixpunKlY",
+    "event": {
+      "type": "approval.requested",
+      "requestId": "approval-21608-1",
+      "approvalKind": "item/commandExecution/requestApproval",
+      "details": {
+        "threadId": "thr-21608-1",
+        "turnId": "turn-21608-3",
+        "itemId": "cmd-turn-21608-3",
+        "command": "echo approved",
+        "cwd": "D:\\claude\\tmp\\mc-repo-72ZUEB",
+        "reason": "e2e approval"
+      },
+      "request": {
+        "kind": "command",
+        "title": "Allow Codex to run a command?",
+        "command": "echo approved",
+        "cwd": "D:\\claude\\tmp\\mc-repo-72ZUEB",
+        "reason": "e2e approval",
+        "options": [
+          {
+            "id": "accept",
+            "decision": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "accept-session",
+            "decision": "accept",
+            "label": "Allow for this session",
+            "description": "This exact command in D:\\claude\\tmp\\mc-repo-72ZUEB, until the session ends or the host revokes it"
+          }
+        ]
+      }
+    }
+  }
+]

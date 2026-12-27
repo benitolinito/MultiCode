@@ -229,6 +229,18 @@
       "appVersion": "0.8.2",
       "gitSha": "d76061fa99384471a039337bb1978425930bc7ca",
       "sameAs": "0.8.0"
+    },
+    {
+      "label": "0.8.3",
+      "appVersion": "0.8.3",
+      "gitSha": "ee73fe02dfed759be9b5cec23cfb1732381d9779",
+      "mode": "process",
+      "features": [
+        "reviewer-invite",
+        "digest",
+        "pause-resume"
+      ],
+      "expect": "accepted"
     }
   ]
 }

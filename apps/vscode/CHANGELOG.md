@@ -2,7 +2,7 @@
 
 All notable changes to the MultiCode VS Code extension are documented here.
 
-## Unreleased
+## 0.8.3
 
 - Security: update if you host rooms with people you don't fully trust. This release closes gaps in how credentials, approvals and undo are handled; the points below are the ones you may notice.
 - **Undo and rewind no longer delete or overwrite newer work** where a file and a folder swapped places in a turn, where git now ignores a file, or where only the case of a name changed and the file was edited since. Such files are left as they are and named.
