@@ -14,7 +14,7 @@
     "@multicode/relay": "0.1.0",
     "@multicode/room-client": "0.1.0",
     "@multicode/session-core": "0.1.0",
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/ws": "^8.18.2"
